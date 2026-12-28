@@ -62,6 +62,19 @@ pub fn pixels(p: &Picture, w: u32, h: u32) -> Pixels {
         },
     }
 }
+/// A strip across the middle of the picture, as wide as the picture and at most `w`, in the shape of `w`×`h`.
+pub fn strip(p: &Picture, w: u32, h: u32) -> Option<Pixels> {
+    let Picture::File(f) = p else { return None };
+    let mut i = image::load(f, w).ok()?;
+    if i.h > i.w {
+        // An upright one is cut on both ends, and has to be larger for that.
+        i = image::load(f, (w as f32 * i.h as f32 / i.w as f32) as u32).ok()?;
+    }
+    let high = (i.w * h / w.max(1)).clamp(1, i.h);
+    let row = (i.w * 4) as usize;
+    let from = ((i.h - high) / 2) as usize * row;
+    Some(Pixels { w: i.w, h: high, bgra: i.bgra[from..from + high as usize * row].to_vec() })
+}
 fn crop(i: &Pixels, w: u32, h: u32) -> Pixels {
     let k = (w as f32 / i.w as f32).max(h as f32 / i.h as f32);
     let (sw, sh) = ((w as f32 / k) as u32, (h as f32 / k) as u32);

@@ -1,6 +1,6 @@
 [package]
 name = "smooth-shell"
-description = "A shell for Windows 11: a floating bar of glass islands and a pill that turns into whatever you need"
+description = "A shell for Windows 11: a floating bar of glass islands, and a clock that opens your day"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,6 +20,10 @@ serde_json.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 windows-numerics.workspace = true
+
+[dev-dependencies]
+# To film what the compositor makes of it, without a window.
+windows = { workspace = true, features = ["Graphics_Capture", "Win32_System_WinRT_Direct3D11", "Win32_System_Performance"] }
 
 [build-dependencies]
 winresource = "0.1"

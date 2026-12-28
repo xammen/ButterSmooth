@@ -1,0 +1,96 @@
+<!doctype html><meta charset="utf-8"><title>YouTube Music</title>
+<!-- Invented. It has the shape of the real page as far as page.js knows it: the names of the parts, not what is in them.
+     Somebody is signed in here, which cannot be tried on the public page. -->
+<ytmusic-app></ytmusic-app><ytmusic-player-queue></ytmusic-player-queue><div id="movie_player"></div>
+<ytmusic-player-bar><ytmusic-like-button-renderer><div id="button-shape-like"><button></button></div></ytmusic-like-button-renderer></ytmusic-player-bar>
+<script>
+{
+  const q = new URLSearchParams(location.search);
+  const slow = +(q.get('slow') ?? 60), many = +(q.get('many') ?? 200), signed = q.get('signed') !== '0';
+  window.ytcfg = { get: k => ({ LOGGED_IN: signed })[k] };
+  const runs = (...t) => ({ runs: t.flat().map(x => (typeof x === 'string' ? { text: x } : x)) });
+  const link = (text, browseId) => ({ text, navigationEndpoint: { browseEndpoint: { browseId } } });
+  const type = t => ({ browseEndpointContextMusicConfig: { pageType: `MUSIC_PAGE_TYPE_${t}` } });
+  const picture = n => ({ musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url: `https://lh3.googleusercontent.com/made-${n}=w226-h226-l90-rj`, width: 226, height: 226 }] } } });
+  const names = ['Slow Light', 'Harbour', 'A very long title that somebody gave to a song because one word was not enough for them (Live at the Old Observatory)', 'Paper Boats', 'Nine Rooms', 'Rain on Tin'];
+  const makers = ['Ada Winter', 'The Quiet Hours', 'Bo & the Lanterns'];
+  const song = n => ({ id: `song${n}`, name: `${names[n % names.length]} ${n}`, by: makers[n % makers.length] });
+
+  // The queue, with its own store.
+  let state = { queue: { items: [], automixItems: [], selectedItemIndex: -1, shuffleEnabled: false, repeatMode: 'NONE', autoplay: true, nextQueueItemId: 1 }, likeStatus: { videos: {} }, player: { playerState: -1 } };
+  const ears = new Set();
+  const put = part => { state = { ...state, ...part }; for (const f of [...ears]) f(); };
+  const queued = (n, list) => {
+    const s = song(n);
+    return { playlistPanelVideoRenderer: { videoId: s.id, title: runs(s.name), longBylineText: runs(link(s.by, 'UCmade'), ' • ', link('Harbour Lights', 'MPREb_made1'), ' • ', '2024'), lengthText: runs('3:2' + n % 10), thumbnail: { thumbnails: [{ url: `https://lh3.googleusercontent.com/made-${n % 12}=w60-h60-l90-rj`, width: 60 }] }, selected: false, navigationEndpoint: { watchEndpoint: { videoId: s.id, playlistId: list } } } };
+  };
+  const of = i => i.playlistPanelVideoRenderer;
+  const at = (items, i) => items.map((x, k) => ({ playlistPanelVideoRenderer: { ...of(x), selected: k === i } }));
+  const heard = () => {
+    const v = of(state.queue.items[state.queue.selectedItemIndex]);
+    navigator.mediaSession.metadata = new MediaMetadata({ title: v.title.runs[0].text, artist: v.longBylineText.runs[0].text });
+    navigator.mediaSession.playbackState = 'playing';
+    put({ player: { playerState: 1 } });
+  };
+  const select = (items, i) => { put({ queue: { ...state.queue, items: at(items, i), selectedItemIndex: i } }); setTimeout(heard, 30); };
+  const $ = s => document.querySelector(s);
+  $('ytmusic-player-queue').queue = {
+    getCurrentItemIndex: () => state.queue.selectedItemIndex,
+    store: { store: {
+      getState: () => state, subscribe: f => (ears.add(f), () => ears.delete(f)),
+      dispatch: a => {
+        if (a.type === 'SET_INDEX') select(state.queue.items, a.payload);
+        if (a.type === 'ADD_ITEMS') { const items = [...state.queue.items]; items.splice(a.payload.index, 0, ...a.payload.items); put({ queue: { ...state.queue, items } }); }
+      },
+    } },
+  };
+  $('#movie_player').getVideoData = () => ({ video_id: of(state.queue.items[state.queue.selectedItemIndex] ?? { playlistPanelVideoRenderer: {} }).videoId });
+  $('#movie_player').playVideo = () => put({ player: { playerState: 1 } });
+  $('ytmusic-player-bar').onShuffleButtonClick = () => put({ queue: { ...state.queue, shuffleEnabled: !state.queue.shuffleEnabled } });
+  $('ytmusic-player-bar').onRepeatButtonClick = () => put({ queue: { ...state.queue, repeatMode: { NONE: 'ALL', ALL: 'ONE', ONE: 'NONE' }[state.queue.repeatMode] } });
+  const like = (id, on) => put({ likeStatus: { videos: { ...state.likeStatus.videos, [id]: on ? 'LIKE' : 'INDIFFERENT' } } });
+  $('#button-shape-like button').onclick = () => { const id = $('#movie_player').getVideoData().video_id; like(id, state.likeStatus.videos[id] !== 'LIKE'); };
+
+  // What it answers.
+  const row = n => { const s = song(n); return { musicResponsiveListItemRenderer: { playlistItemData: { videoId: s.id }, thumbnail: picture(n % 12), flexColumns: [runs({ text: s.name, navigationEndpoint: { watchEndpoint: { videoId: s.id, watchEndpointMusicSupportedConfigs: { watchEndpointMusicConfig: { musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' } } } } }), runs('Song', ' • ', link(s.by, 'UCmade'), ' • ', link('Harbour Lights', 'MPREb_made1'), ' • ', '3:20')].map(text => ({ musicResponsiveListItemFlexColumnRenderer: { text } })) } }; };
+  const page = (id, kind) => ({ browseEndpoint: { browseId: id, browseEndpointContextSupportedConfigs: type(kind) } });
+  const line = (id, kind, name, ...sub) => ({ musicResponsiveListItemRenderer: { navigationEndpoint: page(id, kind), thumbnail: picture(id.length % 12), flexColumns: [runs(name), runs(...sub)].map(text => ({ musicResponsiveListItemFlexColumnRenderer: { text } })) } });
+  const tile = (id, kind, name, n, ...sub) => ({ musicTwoRowItemRenderer: { title: runs(name), subtitle: runs(...sub), navigationEndpoint: page(id, kind), thumbnailRenderer: picture(n % 12) } });
+  const range = (from, to, f) => Array.from({ length: Math.max(0, to - from) }, (_, i) => f(from + i));
+  const chip = params => ({ chipCloudChipRenderer: { navigationEndpoint: { searchEndpoint: { params } } } });
+  const onwards = c => [{ nextContinuationData: { continuation: c } }];
+  const PART = 100;
+  const songs = (from, all, name) => ({ contents: range(from, Math.min(from + PART, all), row), ...(from + PART < all ? { continuations: onwards(`${name}|${from + PART}|${all}`) } : {}) });
+  const answer = (path, b) => {
+    if (path === '/search') {
+      if (/^zzz/.test(b.query)) return { contents: { sectionListRenderer: { contents: [{ itemSectionRenderer: {} }] } } };
+      const chips = { chipCloudRenderer: { chips: ['EgWKAQIIAWo', 'EgWKAQIYAWo', 'EgWKAQIgAWo', 'EgeKAQQoAEABag'].map(chip) } };
+      const of = { EgWKAQII: () => range(0, 20, row), EgWKAQIY: () => range(0, 20, n => line(`MPREb_made${n}`, 'ALBUM', `Album ${n}`, 'Album', ' • ', link('Ada Winter', 'UCmade'), ' • ', '2024')), EgWKAQIg: () => range(0, 6, n => line(`UCmade${n}`, 'ARTIST', makers[n % 3], 'Artist')), EgeKAQQo: () => range(0, 9, n => line(`VLmade${n}`, 'PLAYLIST', `List ${n}`, 'Playlist', ' • ', 'Ada')) };
+      if (b.params) return { contents: of[b.params.slice(0, 8)]() };
+      const top = { musicCardShelfRenderer: { title: runs('Ada Winter'), subtitle: runs('Artist'), onTap: page('UCmade', 'ARTIST'), thumbnail: picture(3), contents: range(0, 3, row) } };
+      return { contents: { header: chips, sectionListRenderer: { contents: [top, { itemSectionRenderer: { contents: Object.values(of).flatMap(f => f().slice(0, 4)) } }] } } };
+    }
+    if (path === '/music/get_queue') return { queueDatas: b.videoIds.map(v => ({ content: queued(+v.slice(4), 'RDAMVM') })) };
+    if (path.startsWith('/like/')) { like(b.target.videoId, path === '/like/like'); return {}; }
+    if (b.continuation) { const [name, from, all] = b.continuation.split('|'); return { continuationContents: { musicPlaylistShelfContinuation: songs(+from, +all, name) } }; }
+    const id = b.browseId;
+    if (id === 'FEmusic_liked_playlists') return { contents: { gridRenderer: { items: [tile('VLLM', 'PLAYLIST', 'Liked', 0, 'Playlist'), ...range(0, 23, n => tile(`VLmade${n}`, 'PLAYLIST', n % 5 ? `List ${n}` : 'Songs for a long drive through the mountains', n, 'Playlist'))] } } };
+    if (id === 'FEmusic_liked_albums') return { contents: { gridRenderer: { items: range(0, 8, n => tile(`MPREb_made${n}`, 'ALBUM', `Album ${n}`, n, 'Album', ' • ', link('Ada Winter', 'UCmade'), ' • ', '2024')) } } };
+    if (/^UC/.test(id)) return { header: { musicImmersiveHeaderRenderer: { title: runs('Ada Winter'), thumbnail: picture(3), playButton: { buttonRenderer: { navigationEndpoint: { watchEndpoint: { videoId: 'song1', playlistId: 'RDAOmade', params: 'x' } } } } } }, contents: { list: [{ musicShelfRenderer: { contents: range(0, 5, row) } }, { musicCarouselShelfRenderer: { contents: range(0, 9, n => tile(`MPREb_made${n}`, 'ALBUM', `Album ${n}`, n, 'Album', ' • ', '2024')) } }] } };
+    const album = /^MPREb/.test(id);
+    const head = { musicResponsiveHeaderRenderer: { title: runs(album ? 'Harbour Lights' : id === 'VLLM' ? 'Liked' : 'List'), straplineTextOne: runs(link('Ada Winter', 'UCmade')), subtitle: runs('Album', ' • ', '2024'), thumbnail: picture(4) } };
+    return { contents: { head, [album ? 'musicShelfRenderer' : 'musicPlaylistShelfRenderer']: { ...songs(0, album ? 11 : id === 'VLLM' ? 250 : many, id), playlistId: 'OLAKmade' } } };
+  };
+  $('ytmusic-app').networkManager = { fetch: (path, b) => new Promise(ok => setTimeout(() => ok(answer(path, b)), slow)) };
+  $('ytmusic-app').addEventListener('yt-navigate', e => {
+    const w = e.detail.endpoint.watchEndpoint, l = e.detail.endpoint.watchPlaylistEndpoint, list = (w ?? l)?.playlistId;
+    if (!list) return;
+    setTimeout(() => {
+      const mix = /^RDAMVM/.test(list), n = w ? +w.videoId.slice(4) : 0;
+      const items = mix ? [queued(n, list), ...range(300, 349, k => queued(k, list))] : range(0, Math.max(many, n + 1), k => queued(k, list));
+      select(items, mix ? 0 : n);
+    }, slow);
+  });
+  window.made = { state: () => state, next: () => select(state.queue.items, state.queue.selectedItemIndex + 1) };
+}
+</script>

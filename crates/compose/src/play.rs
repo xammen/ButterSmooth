@@ -1,6 +1,7 @@
 //! What makes the bar feel alive: coming out from under the pointer, icons that give way and hop,
 //! light spreading from a click. All of it runs in the compositor. Sizes are physical pixels.
-use crate::glass::{fade, go, scale, single, span, ui_color, Glass};
+use crate::cut::Clip;
+use crate::glass::{along, fade, go, put, scale, single, span, ui_color, Glass};
 use crate::{Bitmap, Gfx, Painter};
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
@@ -34,6 +35,22 @@ impl Carrier {
         visual.Children()?.InsertAtTop(&glass.root)?;
         glass.rest(&visual.cast()?)?;
         Ok(Carrier { visual, gone: Cell::new(None) })
+    }
+    /// Sway to both sides by `degrees` for as long as it is wanted, starting `phase` (0–1) of the way through.
+    /// `None`: come to rest.
+    pub fn sway(&self, how: Option<(f32, Duration, f32)>, rest: Option<Spring>) -> Result<()> {
+        const NAME: &HSTRING = h!("RotationAngleInDegrees");
+        let Some((degrees, period, phase)) = how else { return go(&self.visual, NAME, None, 0.0, rest, Duration::ZERO) };
+        let c = self.visual.Compositor()?;
+        let (a, even) = (c.CreateScalarKeyFrameAnimation()?, c.CreateLinearEasingFunction()?);
+        const KEYS: usize = 16;
+        for i in 0..=KEYS {
+            let t = i as f32 / KEYS as f32;
+            a.InsertKeyFrameWithEasingFunction(t, degrees * ((t + phase) * std::f32::consts::TAU).sin(), &even)?;
+        }
+        a.SetDuration(span(period))?;
+        a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+        self.visual.StartAnimation(NAME, &a)
     }
     /// Out of sight, at once.
     pub fn stow(&self) -> Result<()> {
@@ -81,6 +98,35 @@ pub fn hop(v: &Visual, up: f32, time: Duration) -> Result<()> {
     move_through(h!("Scale.X"), &[(0.08, 1.08, &fall), (0.24, 0.95, &rise), (0.60, 0.98, &fall), (0.70, 1.10, &rise), (1.0, 1.0, &rise)])?;
     move_through(h!("Scale.Y"), &[(0.08, 0.88, &fall), (0.24, 1.07, &rise), (0.60, 1.02, &fall), (0.70, 0.88, &rise), (1.0, 1.0, &rise)])
 }
+/// Up and down again once, as something light that nobody pushes: no squash here, whoever jumps has pictures for that.
+pub fn jump(v: &Visual, up: f32, time: Duration, after: Duration) -> Result<()> {
+    let c = v.Compositor()?;
+    let rise = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.33, Y: 0.67 }, Vector2 { X: 0.67, Y: 1.0 })?;
+    let fall = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.33, Y: 0.0 }, Vector2 { X: 0.67, Y: 0.33 })?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrame(0.0, 0.0)?;
+    a.InsertKeyFrameWithEasingFunction(0.5, -up, &rise)?;
+    a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &fall)?;
+    a.SetDuration(span(time))?;
+    a.SetDelayTime(span(after))?;
+    v.StartAnimation(h!("Offset.Y"), &a)
+}
+/// Come down by `far` pixels to where it stands, and be seen from the start: `gently`, or ever faster until it is there.
+pub fn fall(v: &Visual, far: f32, time: Duration, after: Duration, gently: bool) -> Result<()> {
+    fade(v, Some(0.0), 1.0, time.mul_f32(0.6), after)?;
+    if time.is_zero() {
+        return put(v, h!("Offset.Y"), 0.0);
+    }
+    let c = v.Compositor()?;
+    let on = along(&c, if gently { [(0.2, 0.7), (0.3, 1.0)] } else { [(0.5, 0.0), (0.85, 0.6)] })?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrame(0.0, -far)?;
+    a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &on)?;
+    a.SetDuration(span(time))?;
+    a.SetDelayTime(span(after))?;
+    a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+    v.StartAnimation(h!("Offset.Y"), &a)
+}
 /// Sink by about `down` pixels and come back up: what it stands for went away.
 pub fn dip(v: &Visual, down: f32, on: Option<Spring>) -> Result<()> {
     let Some(s) = on else { return Ok(()) };
@@ -109,9 +155,9 @@ fn afloat(gfx: &Rc<Gfx>, w: f32, h: f32, k: f32, draw: impl Fn(&mut Painter)) ->
     l.paint(w / k, h / k, k, draw)?;
     let shadow = c.CreateDropShadow()?;
     shadow.SetMask(l.brush())?;
-    shadow.SetBlurRadius(26.0 * k)?;
-    shadow.SetOffset(Vector3 { X: 0.0, Y: 8.0 * k, Z: 0.0 })?;
-    shadow.SetOpacity(0.45)?;
+    shadow.SetBlurRadius(24.0 * k)?;
+    shadow.SetOffset(Vector3 { X: 0.0, Y: 5.0 * k, Z: 0.0 })?;
+    shadow.SetOpacity(0.24)?;
     l.visual.SetShadow(&shadow)?;
     let v = c.CreateContainerVisual()?;
     v.Children()?.InsertAtTop(&l.visual)?;
@@ -197,26 +243,19 @@ pub fn fly(gfx: &Rc<Gfx>, b: &Bitmap, k: f32, from: Rect, to: Rect, radius: f32,
 /// Light that spreads from the point of a click inside a rounded place. Stays for `time`.
 pub fn bloom(gfx: &Gfx, r: Rect, radius: f32, at: (f32, f32), col: Color, time: Duration) -> Result<ContainerVisual> {
     let c = &gfx.compositor;
-    let spot = c.CreateContainerVisual()?;
-    spot.SetOffset(Vector3 { X: r.x, Y: r.y, Z: 0.0 })?;
-    spot.SetSize(Vector2 { X: r.w, Y: r.h })?;
-    let geo = c.CreateRoundedRectangleGeometry()?;
-    geo.SetSize(Vector2 { X: r.w, Y: r.h })?;
-    let q = radius.min(r.w / 2.0).min(r.h / 2.0);
-    geo.SetCornerRadius(Vector2 { X: q, Y: q })?;
-    spot.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
-    let (x, y) = (at.0 - r.x, at.1 - r.y);
+    let clip = Clip::still(c, r, radius)?;
+    let (x, y) = at;
     // As far as the furthest corner.
-    let reach = x.max(r.w - x).hypot(y.max(r.h - y)) * 1.35;
+    let reach = (x - r.x).max(r.right() - x).hypot((y - r.y).max(r.bottom() - y)) * 1.35;
     let v = c.CreateSpriteVisual()?;
     v.SetSize(Vector2 { X: reach * 2.0, Y: reach * 2.0 })?;
     v.SetOffset(Vector3 { X: x - reach, Y: y - reach, Z: 0.0 })?;
     v.SetCenterPoint(Vector3 { X: reach, Y: reach, Z: 0.0 })?;
     v.SetBrush(&light(c, col)?)?;
-    spot.Children()?.InsertAtTop(&v)?;
+    clip.inner.Children()?.InsertAtTop(&v)?;
     crate::glass::zoom(&v, Some(0.12), 1.0, time)?;
     shine(&v, &[(0.0, 0.7), (0.15, 1.0), (0.4, 0.75), (1.0, 0.0)], time)?;
-    Ok(spot)
+    Ok(clip.outer)
 }
 /// Brightness over time.
 fn shine(v: &SpriteVisual, keys: &[(f32, f32)], time: Duration) -> Result<()> {

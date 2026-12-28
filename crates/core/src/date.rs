@@ -57,6 +57,11 @@ impl Date {
     pub fn week_start(&self, monday: bool) -> Self {
         self.add(-(if monday { self.weekday() } else { (self.weekday() + 1) % 7 } as i64))
     }
+    /// Which week of the year it is, counted as almost everywhere: from Monday, and the first is the one with the first Thursday.
+    pub fn week(&self) -> u8 {
+        let thursday = self.add(3 - self.weekday() as i64);
+        ((thursday.days() - Date::new(thursday.y, 1, 1).days()) / 7 + 1) as u8
+    }
     pub fn at(&self, minutes: i64) -> i64 {
         self.days() * DAY + minutes * 60
     }
@@ -103,8 +108,8 @@ pub fn countdown(secs: i64) -> String {
     }
 }
 
-/// `4h 13m`, `8m`, `20s`.
-pub fn span(secs: i64) -> String {
+/// `4h 13m`, `8m`, `20s`. The same in the language of the user is in `i18n`.
+pub(crate) fn span(secs: i64) -> String {
     if (1..60).contains(&secs) {
         return format!("{secs}s");
     }
@@ -119,7 +124,7 @@ pub fn span(secs: i64) -> String {
 }
 
 /// The same without rounding, for what somebody has asked for: `1m 30s`.
-pub fn exact(secs: i64) -> String {
+pub(crate) fn exact(secs: i64) -> String {
     match secs {
         61..3600 if secs % 60 != 0 => format!("{}m {}s", secs / 60, secs % 60),
         _ => span(secs),
@@ -150,5 +155,11 @@ mod tests {
         assert_eq!(span(4 * 3600 + 13 * 60), "4h 13m");
         assert_eq!((span(0), span(4), span(59), span(61), exact(90)), ("0m".into(), "4s".into(), "59s".into(), "1m".into(), "1m 30s".into()));
         assert!(Date::parse("2026-02-30").is_none());
+    }
+    #[test]
+    fn weeks_of_the_year() {
+        for (y, m, d, week) in [(2026, 12, 28, 53), (2026, 1, 1, 1), (2027, 1, 3, 53), (2027, 1, 4, 1), (2024, 12, 30, 1), (2021, 1, 3, 53), (2025, 6, 15, 24)] {
+            assert_eq!(Date::new(y, m, d).week(), week, "{y}-{m}-{d}");
+        }
     }
 }

@@ -1,0 +1,32 @@
+name: something broke
+description: it crashed, it looks wrong, it does the thing it shouldn't
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        thanks for taking the time. btw the easy way is in the app: settings → about → report a bug, it fills this in for you.
+
+        issues are public, so leave out anything you wouldn't want a stranger to read (screenshots too, check what's in the background lol).
+  - type: textarea
+    id: what
+    attributes:
+      label: what happened
+      description: what you saw, and what you expected instead. a screenshot or a short clip helps a lot, just drop it in here.
+    validations:
+      required: true
+  - type: textarea
+    id: doing
+    attributes:
+      label: what were you doing
+      description: the steps to get there, if you know them. "no idea, it just did that" is a valid answer.
+    validations:
+      required: false
+  - type: textarea
+    id: details
+    attributes:
+      label: the technical bit
+      description: the app writes this part. no app? then your buttersmooth version, your windows version and how many screens you have is plenty.
+      render: text
+    validations:
+      required: false

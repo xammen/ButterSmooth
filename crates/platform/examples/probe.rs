@@ -52,10 +52,21 @@ fn main() {
                     println!("{id}: {:?} {:?}", apps::icon(&id, 64), t.elapsed());
                 }
             }
+            // Only how much and how long.
+            "threads" => {
+                let root = agents::root().unwrap();
+                let mut open = agents::Reader::new(root.clone());
+                for _ in 0..8 {
+                    let t = Instant::now();
+                    let n = open.read().map(|r| r.len());
+                    println!("{n:?} threads in {:?}, stamp {:?}", t.elapsed(), agents::stamp(&root).map(|s| s.0));
+                    wait(200);
+                }
+            }
             "audio" => {
-                let tx = audio::start(show("sound"));
+                let tx = audio::start(show("sound"), show("heard"), show("peaks"));
                 let _ = tx.send(audio::Cmd::Watch(true));
-                audio::listen(show("levels"));
+                audio::listen(String::new(), show("levels"));
                 wait(700);
                 audio::stop_listening();
             }
@@ -68,6 +79,17 @@ fn main() {
                 let _ = tx.send(net::Cmd::Scan);
                 wait(4000);
             }
+            // What is there once, and then what the service costs while nothing happens: `devices` watches for a while.
+            "devices" => {
+                println!("{:#?}", smooth_platform::devices::now());
+                let _tx = smooth_platform::devices::start(show("devices"));
+                wait(std::env::var("PROBE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(5000));
+            }
+            // What the receivers and dongles that are asked directly answer; with SMOOTH_HID_LOG set, every report sent and received.
+            "receivers" => {
+                let _tx = smooth_platform::devices::start(show("devices"));
+                wait(std::env::var("PROBE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(5000));
+            }
             "power" => {
                 println!("{:?} {:?}", power::battery(), power::mode());
                 println!("{:?}", power::plans());
@@ -77,13 +99,27 @@ fn main() {
             }
             "stats" => {
                 let mut s = stats::Sampler::default();
-                s.sample();
-                s.top(5, false);
+                s.sample(true, true);
+                s.top(5, false, &[]);
                 wait(500);
                 let t = Instant::now();
-                println!("{:?} in {:?}", s.sample(), t.elapsed());
+                println!("{:?} in {:?}", s.sample(true, true), t.elapsed());
                 let t = Instant::now();
-                println!("{:#?} in {:?}", s.top(4, false), t.elapsed());
+                println!("{:#?} in {:?}", s.top(4, false, &[]), t.elapsed());
+            }
+            // Which of the hungriest may be closed, and why not. Only looks.
+            "closable" => {
+                let mut s = stats::Sampler::default();
+                let t = Instant::now();
+                let v = s.top(60, true, &[]);
+                println!("{:?}, then {:?}", t.elapsed(), {
+                    let t = Instant::now();
+                    s.top(6, true, &[]);
+                    t.elapsed()
+                });
+                for p in v {
+                    println!("{:<6} {:<4} {:<24} hosts={:<5} {}", p.memory >> 20, p.ids.len(), format!("{:?}", p.no), p.hosts, p.exe);
+                }
             }
             "clip" => println!(
                 "{}",
@@ -106,9 +142,9 @@ fn main() {
                 for q in ["smooth", "zdj", "pdf"] {
                     let t = Instant::now();
                     let r = files::search(q, 8);
-                    println!("{q}: {:?} in {:?}", r.map(|v| v.len()), t.elapsed());
+                    println!("{q}: {:?} in {:?}", r.map(|v| v.0.len()), t.elapsed());
                     let t = Instant::now();
-                    println!("  elsewhere: {} in {:?}", files::elsewhere(q, 8).len(), t.elapsed());
+                    println!("  elsewhere: {} in {:?}", files::elsewhere(q, 8).0.len(), t.elapsed());
                 }
             }
             "tidy" => util::give_back(),

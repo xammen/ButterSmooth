@@ -1,8 +1,19 @@
 //! Gives the program its icon, its manifest and what Explorer says about it.
 fn main() {
     println!("cargo:rerun-if-changed=res");
+    // The whole program lies on the stack once while it starts, and that nearly fills the megabyte Windows gives by itself. More of it
+    // is only an address until it is used.
+    let msvc = std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "msvc");
+    println!("cargo:rustc-link-arg-bins={}", if msvc { "/STACK:4194304" } else { "-Wl,--stack,4194304" });
     let mut r = winresource::WindowsResource::new();
-    r.set_icon("res/smooth.ico").set_manifest_file("res/smooth.manifest").set("ProductName", "Smooth").set("FileDescription", "Smooth").set("LegalCopyright", "Smooth contributors, GPL-3.0");
+    r.set_icon("res/smooth.ico")
+        .set_manifest_file("res/smooth.manifest")
+        .set("ProductName", "ButterSmooth")
+        .set("FileDescription", "ButterSmooth")
+        .set("CompanyName", "ButterSmooth contributors")
+        .set("OriginalFilename", "smooth.exe")
+        .set("InternalName", "smooth")
+        .set("LegalCopyright", "fursonek and the contributors of Smooth and ButterSmooth, GPL-3.0");
     if let Err(e) = r.compile() {
         // The program works without it, for those who build without the resource compiler.
         println!("cargo:warning=no icon: {e}");

@@ -1,12 +1,13 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
 use smooth_core::agents::Agent;
+use smooth_core::closing::{Program, Rows};
 use smooth_core::color::Color;
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::{self, Event};
 use smooth_core::removal::Remove;
-use smooth_core::stash::{is_shot, Picture, StashKind};
+use smooth_core::stash::{is_shot, Picture, Source, StashKind};
 use smooth_core::usage::{self, Plan};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
@@ -14,7 +15,7 @@ use smooth_platform::util::{data_dir, hwnd, thread, to_local};
 use smooth_platform::Post;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -24,17 +25,65 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 pub enum Msg {
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
+    /// The words of the song somebody asked about, by the number it was asked with.
+    Lyrics(u64, crate::lyrics::Found),
+    Chat(crate::chat::News),
     Players(Vec<os::media::Player>),
-    Levels([f32; os::audio::BANDS]),
+    /// The two switches of Discord, and for which preview they were asked.
+    Discord(u64, os::discord::News),
+    /// The call in Discord, for its widget.
+    Call(os::calls::Tell),
+    /// And who is in it.
+    /// The sound of the call.
+    Line(smooth_platform::line::Tell),
+    Company(os::company::Event),
+    /// The words in a picture of the list.
+    Read(u64, Result<String, os::ocr::Failed>),
+    Levels(os::audio::Levels),
+    /// For picking up where somebody left off.
+    Resume(crate::resume::News),
+    /// The next picture on the screens begins.
+    Beat,
     Sound(os::audio::Sound),
+    /// How loud the app is that was asked about.
+    Heard(os::audio::Heard),
+    /// How loud each of them is right now, for the mixer.
+    Peaks(os::audio::Peaks),
+    Trumpet(os::trumpet::Event),
     Net(os::net::Net),
+    Devices(Vec<os::devices::Device>),
+    Mail((u64, os::mail::Event)),
+    /// Who takes the mail of a domain, if anybody could be asked.
+    Exchanges(String, Option<Vec<String>>),
+    Spotify(os::spotify::Event),
+    /// Our extension in the browser, about YouTube Music.
+    Tube(os::tube::Event),
     Screens(Vec<os::power::Screen>),
+    Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
     InUse(os::privacy::InUse),
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    /// All open windows, and how many times the interface had looked itself when it asked.
+    List(u64, Vec<os::wins::Win>),
+    /// The pictures and the sound of the very first opening are ready.
+    Poured(Box<crate::first::Poured>),
+    /// The taskbar of Windows is out of sight.
+    Gone,
+    /// Explorer has done all it was asked for at the start, and there is room for every bar.
+    Settled,
+    /// There is room for a bar now, or none any more.
+    Room,
+    /// And the hungriest programs, `true` by memory.
+    Stats(os::stats::Stats, Option<(bool, Vec<Program>)>),
+    Programs(crate::hungry::News),
     Copied(Copied),
+    /// The files of our extension for the browser are where they belong, or why not.
+    TubeFiles(Result<(), String>),
+    /// Why this copy could not be installed. If it could, another one is there instead.
+    NotInstalled(String),
+    /// This code was put into the clipboard without a click, or it did not work.
+    CodeCopied(String, bool),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
     /// It has been let go; `true` when somebody took it.
@@ -49,25 +98,66 @@ pub enum Msg {
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
     Recent(Vec<(String, String)>),
-    Files(String, Vec<os::files::Hit>),
+    Settings(smooth_core::search::Catalog),
+    Near(Vec<os::files::Near>),
+    Files(os::files::Found),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
-    Events(Vec<Event>),
+    /// What is in the calendars, and what each of them is called.
+    Events(Vec<Event>, Vec<String>),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
-    /// How much of the new version is here, 0–1.
-    Fetched(f32),
+    /// What is heard of the new version that is being fetched, and which attempt it was.
+    Fetched(u64, crate::update::Step),
     /// It is in place, or what went wrong.
-    Updated(Result<(), String>),
+    Updated(Result<(), smooth_core::release::Trouble>),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
+    /// A strip of the wallpaper of a screen, with its darkest and its lightest part. None if it is one colour.
+    Scene(isize, Option<(Pixels, smooth_core::cover::Ends)>),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
+    /// The fingerprint of the certificate in a file somebody chose: no file, no certificate, or the sum.
+    Certificate(Option<Option<String>>),
+    /// About what somebody puts over Start.
+    Back(crate::backs::Word),
+}
+
+impl Msg {
+    /// For the table of how long the start takes: those that change what the bar looks like.
+    pub fn name(&self) -> Option<&'static str> {
+        Some(match self {
+            Msg::Track(_) => "song",
+            Msg::Sound(_) | Msg::Heard(_) => "volume",
+            Msg::Trumpet(_) => "BetterTrumpet",
+            Msg::Net(_) => "network",
+            Msg::Devices(_) => "devices",
+            Msg::Mail(_) => "mail",
+            Msg::InUse(_) => "microphone and camera",
+            Msg::Notes(_) => "notifications",
+            Msg::Tray(_) => "notification area",
+            Msg::Icon(..) => "icon",
+            Msg::Apps(_) => "list of apps",
+            Msg::Pins(_) => "pins",
+            Msg::Room => "room for the bar",
+            Msg::Weather(_) => "weather",
+            Msg::Limits(..) => "AI limits",
+            Msg::Agents(_) => "agents",
+            Msg::List(..) => "open windows",
+            Msg::Wallpaper(..) => "wallpaper",
+            Msg::Scene(..) => "scene",
+            Msg::Stats(..) => "measurements",
+            Msg::Release(_) => "a new version",
+            Msg::Name(..) => "a name",
+            Msg::Screens(_) | Msg::Schemes(_) => "power",
+            _ => return None,
+        })
+    }
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -102,58 +192,81 @@ impl Link {
 }
 
 /// Loads pictures. Windows takes some 35 ms for one icon of a store app, hence several threads.
-pub struct Loader(Sender<String>);
+/// Those that come from the internet have threads of their own, so that a slow line holds up no icon.
+pub struct Loader(Sender<(String, Option<isize>)>, Sender<(String, Option<isize>)>);
 impl Loader {
     pub fn new(link: &Link) -> Loader {
-        let (tx, rx) = channel::<String>();
+        Loader(Self::threads(link, 4), Self::threads(link, 2))
+    }
+    fn threads(link: &Link, n: usize) -> Sender<(String, Option<isize>)> {
+        let (tx, rx) = channel::<(String, Option<isize>)>();
         let rx = Arc::new(Mutex::new(rx));
-        for _ in 0..4 {
+        for _ in 0..n {
             let (rx, link) = (rx.clone(), link.clone());
             thread("pictures", move || loop {
-                let Ok(key) = rx.lock().unwrap().recv() else { return };
-                let p = crate::icons::load(&key);
+                let Ok((key, window)) = rx.lock().unwrap().recv() else { return };
+                let p = crate::icons::load(&key, window);
                 link.send(Msg::Icon(key, p));
             });
         }
-        Loader(tx)
+        tx
     }
-    pub fn load(&self, key: String) {
-        let _ = self.0.send(key);
+    pub fn load(&self, key: String, window: Option<isize>) {
+        let _ = if [crate::icons::COVER, crate::icons::PIN, crate::icons::PERSON].iter().any(|p| key.starts_with(p)) { &self.1 } else { &self.0 }.send((key, window));
     }
 }
 
 pub struct Copied {
+    /// The program it was copied in.
+    pub source: Option<Source>,
     pub kind: StashKind,
     pub picture: Option<Picture>,
     /// A small version of a screenshot, to show at once.
     pub small: Option<Pixels>,
 }
 
+pub enum Copying {
+    /// Something was copied.
+    Look,
+    /// Put this there. `true`: read what is there now before it goes.
+    Put(String, bool),
+}
 /// Reads what was copied, when told that something was. Programs may take their time to hand it over,
 /// and a big picture takes a while to save.
-pub fn clips(link: &Link) -> Sender<()> {
-    let (tx, rx) = channel::<()>();
+pub fn clips(link: &Link) -> Sender<Copying> {
+    let (tx, rx) = channel::<Copying>();
     let link = link.clone();
     thread("clipboard", move || {
         let mut sequence = 0;
-        while rx.recv().is_ok() {
-            // Of several in a row only the last is still there.
-            while rx.try_recv().is_ok() {}
+        let mut look = |link: &Link| {
             // What we copied ourselves is already where it belongs.
             if os::clipboard::owner() == link.host {
-                continue;
+                return;
             }
             // Asked first: the program may be gone once its picture has been read.
             let from = os::clipboard::owner_program().unwrap_or_default();
-            let plain = |kind| Some(Copied { kind, picture: None, small: None });
+            let plain = |kind| Some(Copied { source: None, kind, picture: None, small: None });
             let c = os::clipboard::read_changed(0, &mut sequence).and_then(|c| match c {
                 os::clipboard::Clip::Text(t) => plain(StashKind::Text(t)),
                 os::clipboard::Clip::Files(f) => plain(StashKind::Files(f)),
                 os::clipboard::Clip::Image(p) => keep_picture(&p, None, &from),
                 os::clipboard::Clip::Png(b) => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), &from),
             });
-            if let Some(c) = c {
+            if let Some(mut c) = c {
+                // Many programs are described at length: what one says of itself is good to have, and is read here because it is slow.
+                c.source = (!from.is_empty()).then(|| Source { name: os::wins::describe(&from), program: from });
                 link.send(Msg::Copied(c));
+            }
+        };
+        while let Ok(first) = rx.recv() {
+            // Of several in a row only the last is still there.
+            let all: Vec<Copying> = std::iter::once(first).chain(rx.try_iter()).collect();
+            if all.iter().any(|c| matches!(c, Copying::Look | Copying::Put(_, true))) {
+                look(&link);
+            }
+            if let Some(Copying::Put(text, _)) = all.into_iter().rfind(|c| matches!(c, Copying::Put(..))) {
+                let done = os::clipboard::write(link.host, &os::clipboard::Clip::Text(text.clone()));
+                link.send(Msg::CodeCopied(text, done));
             }
         }
     });
@@ -187,30 +300,124 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     };
     let k = (BIG as f32 / p.w.max(p.h) as f32).min(1.0);
     Some(Copied {
+        source: None,
         picture: Some(Picture { w: p.w, h: p.h, bytes: path.metadata().map_or(0, |m| m.len()), shot }),
         small: shot.then(|| p.shrink((p.w as f32 * k) as u32, (p.h as f32 * k) as u32)),
         kind: StashKind::Image(path.to_string_lossy().into_owned()),
     })
 }
 
-/// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
-pub fn stats(link: &Link) -> Sender<Option<bool>> {
-    let (tx, rx) = channel::<Option<bool>>();
+/// For the thread that measures.
+pub enum Work {
+    Measure(StatsAsk),
+    /// Ask a program to close, see what has become of some, end one by force.
+    Ask(Program),
+    Look(Vec<Program>),
+    End(Program),
+}
+pub struct StatsAsk {
+    pub disks: bool,
+    pub disk_activity: bool,
+    /// The hungriest programs, `true` by memory, and those that are on show already.
+    pub top: Option<(bool, Vec<String>)>,
+}
+
+/// Measures the computer when asked, and closes programs.
+pub fn stats(link: &Link) -> Sender<Work> {
+    let (tx, rx) = channel::<Work>();
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
-        while let Ok(mut top) = rx.recv() {
-            while let Ok(t) = rx.try_recv() {
-                top = t;
+        while let Ok(first) = rx.recv() {
+            // Of several measurements the last one is enough.
+            let mut last = None;
+            for w in std::iter::once(first).chain(rx.try_iter()) {
+                match w {
+                    Work::Measure(ask) => last = Some(ask),
+                    w => crate::hungry::work(w).into_iter().for_each(|m| link.send(m)),
+                }
             }
-            let now = s.sample();
-            link.send(Msg::Stats(now, top.map(|m| s.top(6, m))));
+            let Some(ask) = last else { continue };
+            let now = s.sample(ask.disks, ask.disk_activity);
+            let list = match ask.top {
+                Some((m, keep)) => Some((m, s.top(Rows::MOST, m, &keep))),
+                None => {
+                    s.clear_top();
+                    None
+                }
+            };
+            link.send(Msg::Stats(now, list));
         }
     });
     tx
 }
 
 static APPS: AtomicU64 = AtomicU64::new(0);
+/// What the user keeps in files, and what else is asked of Windows once.
+#[derive(Default)]
+pub struct Lists {
+    pub user: String,
+    pub todos: Vec<smooth_core::store::Todo>,
+    pub own: Vec<smooth_core::store::OwnEvent>,
+    pub stash: smooth_core::stash::Stash,
+    pub screen: smooth_core::store::ScreenTime,
+    pub habits: smooth_core::habits::Habits,
+    pub memory: smooth_core::release::Memory,
+    pub claude_ready: bool,
+    pub autostart: bool,
+    pub backs: Vec<smooth_core::backdrop::Own>,
+}
+/// Which windows are open, and the bar of the last time.
+pub type Open = (os::wins::Lister, Vec<os::wins::Win>);
+/// The bar needs all of this, and all of it takes a while, so it is looked up beside the thread of the interface, which has
+/// enough to do meanwhile.
+pub struct Before {
+    pub lists: Receiver<Lists>,
+    pub open: Receiver<Open>,
+    pub bar: Receiver<crate::kept::Bar>,
+}
+pub fn before() -> Before {
+    let ((lists, a), (open, b), (bar, c)) = (channel(), channel(), channel());
+    os::util::urgent_thread("open windows", move || {
+        let lister = os::wins::Lister::default();
+        let all = lister.list();
+        let _ = open.send((lister, all));
+    });
+    os::util::urgent_thread("files", move || {
+        use smooth_core::store::load;
+        let _ = bar.send(crate::kept::read());
+        let file = |name: &str| data_dir().join(name);
+        let _ = lists.send(Lists {
+            user: os::util::user_name(),
+            todos: load(&file("todos.json")),
+            own: load(&file("events.json")),
+            stash: load(&file("stash.json")),
+            screen: load(&file("screen.json")),
+            habits: load(&file("habits.json")),
+            memory: load(&crate::update::memory_file()),
+            claude_ready: crate::install::claude_ready(),
+            autostart: crate::install::autostart(),
+            backs: smooth_core::backdrop::sound(load(&crate::backs::list())),
+        });
+    });
+    Before { lists: a, open: b, bar: c }
+}
+
+/// Lists the open windows when asked. All of them have to be looked at, one by one, and while Windows moves some of them every
+/// look takes its time.
+pub fn windows(link: &Link) -> Sender<u64> {
+    let (tx, rx) = channel::<u64>();
+    let link = link.clone();
+    os::util::urgent_thread("list of windows", move || {
+        let lister = os::wins::Lister::default();
+        while let Ok(first) = rx.recv() {
+            let turn = rx.try_iter().last().unwrap_or(first);
+            link.send(Msg::List(turn, lister.list()));
+        }
+    });
+    tx
+}
+
 pub fn apps(link: &Link) {
     let link = link.clone();
     let turn = APPS.fetch_add(1, SeqCst) + 1;
@@ -219,8 +426,12 @@ pub fn apps(link: &Link) {
         link.send(Msg::Pins(os::apps::taskbar_pins()));
         let mut v = os::apps::installed();
         for g in os::apps::steam() {
-            // Steam puts shortcuts of its own into the Start menu.
-            if !v.iter().any(|a| a.name == g.name) {
+            // Keep the Start shortcut and let the manifest supply the game folder.
+            if let Some(a) = v.iter_mut().find(|a| smooth_core::tasks::same_steam_game(&a.id, &a.name, &g.id, &g.name)) {
+                if a.id == g.id && a.place.is_empty() {
+                    a.place = g.place;
+                }
+            } else {
                 v.push(g);
             }
         }
@@ -270,6 +481,29 @@ pub fn recent(link: &Link) {
     let link = link.clone();
     thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
 }
+/// What can be found without asking the index.
+pub fn near(link: &Link, recent: bool) {
+    let link = link.clone();
+    thread("near", move || link.send(Msg::Near(os::files::near(recent))));
+}
+/// Once is enough: what Windows can do and its language change with a restart. It takes Windows seconds to say, so it is kept.
+pub fn settings(link: &Link) {
+    static READ: std::sync::Once = std::sync::Once::new();
+    READ.call_once(|| {
+        let link = link.clone();
+        thread("settings", move || {
+            use smooth_core::store::{load, save};
+            let (file, now) = (crate::app::file("windows-settings.json"), os::settings::stamp());
+            let (stamp, mut list): (String, Vec<_>) = load(&file);
+            if stamp != now || list.is_empty() {
+                list = os::settings::all();
+                // Next time it is read again if it cannot be kept.
+                let _ = save(&file, &(now, &list));
+            }
+            link.send(Msg::Settings(smooth_core::search::Catalog::new(list)));
+        });
+    });
+}
 pub fn wallpapers(link: &Link) {
     let link = link.clone();
     thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60))));
@@ -280,19 +514,35 @@ pub fn files(link: &Link, query: String) {
     let link = link.clone();
     let turn = QUERY.fetch_add(1, SeqCst) + 1;
     thread("files", move || {
-        const MAX: usize = 8;
+        // The newest of them. Which fit best is seen here.
+        const MAX: usize = 40;
         // Something else may be typed in the meantime.
         let current = || QUERY.load(SeqCst) == turn;
-        let mut hits = os::files::search(&query, MAX).unwrap_or_default();
-        if current() {
-            link.send(Msg::Files(query.clone(), hits.clone()));
+        let say = |hits: &[os::files::Hit], all| link.send(Msg::Files(os::files::Found { query: query.clone(), hits: hits.to_vec(), all }));
+        let (mut hits, mut all) = os::files::search(&query, MAX).unwrap_or_default();
+        if !current() {
+            return;
         }
-        if hits.len() < MAX && current() {
-            let more = os::files::elsewhere(&query, MAX - hits.len());
-            if !more.is_empty() && current() {
-                hits.extend(more);
-                link.send(Msg::Files(query, hits));
+        // Nothing takes the place of what is there before it is certain.
+        if !hits.is_empty() {
+            say(&hits, false);
+        }
+        // The rest is more work for the index, and only worth it once the fingers rest.
+        std::thread::sleep(Duration::from_millis(150));
+        for more in [os::files::accented, os::files::elsewhere] {
+            if hits.len() < MAX && current() {
+                let more = more(&query, MAX - hits.len());
+                hits.extend(more.0);
+                all &= more.1;
             }
+        }
+        if hits.is_empty() && current() {
+            hits = os::files::alike(&query, MAX);
+            // With another letter it may be something else.
+            all = false;
+        }
+        if current() {
+            say(&hits, all);
         }
     });
 }
@@ -305,8 +555,14 @@ pub fn weather(link: &Link, t: &Town) {
     let link = link.clone();
     thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
 }
+/// Somebody is waiting for it.
+pub fn read_picture(link: &Link, id: u64, path: String) {
+    let link = link.clone();
+    os::util::urgent_thread("read", move || link.send(Msg::Read(id, os::ocr::read(&path))));
+}
 pub fn towns(link: &Link, name: &str) {
-    let lang = if smooth_core::i18n::polish() { "pl" } else { "en" };
+    // It knows `zh`, but not `zh-tw`.
+    let lang = smooth_core::i18n::language_code().split('-').next().unwrap_or("en");
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
@@ -318,8 +574,8 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
         let today = Date::of(os::util::local_now());
         let dir = data_dir().join("calendars");
         let _ = std::fs::create_dir_all(&dir);
-        let mut all = vec![];
-        for u in &urls {
+        let (mut all, mut names) = (vec![], vec![]);
+        for (feed, u) in urls.iter().enumerate() {
             let copy = dir.join(format!("{:016x}.ics", hash(u)));
             let text = match os::web::get(u) {
                 Ok(t) if t.contains("BEGIN:VCALENDAR") => {
@@ -328,10 +584,11 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
                 }
                 _ => std::fs::read_to_string(&copy).unwrap_or_default(),
             };
-            all.extend(ics::events(&text, today.add(-60), today.add(370), &to_local));
+            all.extend(ics::events(&text, today.add(-60), today.add(370), &to_local).into_iter().map(|e| ics::Event { feed, ..e }));
+            names.push(ics::name(&text).unwrap_or_default());
         }
         all.sort_by_key(|e| e.start);
-        link.send(Msg::Events(all));
+        link.send(Msg::Events(all, names));
     });
 }
 fn hash(s: &str) -> u64 {
@@ -360,8 +617,14 @@ fn age(p: &std::path::Path) -> Option<i64> {
 /// What the search for limits came upon.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Found {
+    /// A change to local sign-in state can mean a different account.
+    pub codex_since: Option<i64>,
     /// Accounts T3 Code knows; `None` when it is not on this PC.
     pub t3: Option<usize>,
+    /// The Claude app writes its limits down here.
+    pub claude: bool,
+    /// Somebody has looked at all.
+    pub read: bool,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
 }
@@ -373,34 +636,64 @@ fn t3_files() -> Option<Vec<PathBuf>> {
     v.sort();
     Some(v)
 }
-pub fn agents(link: &Link) {
-    let link = link.clone();
-    thread("agents", move || {
-        let rows = os::agents::root().and_then(|r| os::agents::read(&r));
-        link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
-    });
+/// Whoever reads the threads of T3 Code. That happens every two seconds while something goes on there, so it is always the same
+/// one, from the first time on.
+#[derive(Default)]
+pub struct Threads(Option<Sender<()>>);
+impl Threads {
+    pub fn ask(&mut self, link: &Link) {
+        let tx = self.0.get_or_insert_with(|| {
+            let (tx, rx) = channel();
+            let link = link.clone();
+            thread("agents", move || {
+                let mut open = None;
+                loop {
+                    let wait = if open.is_some() { rx.recv_timeout(os::agents::Reader::LINGER) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+                    match wait {
+                        Ok(()) => {
+                            open = open.or_else(|| os::agents::root().map(os::agents::Reader::new));
+                            let rows = open.as_mut().and_then(os::agents::Reader::read);
+                            link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
+                        }
+                        Err(RecvTimeoutError::Timeout) => open = None,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+            });
+            tx
+        });
+        let _ = tx.send(());
+    }
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.
 pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
     let (link, cfg) = (link.clone(), cfg.clone());
     thread("limits", move || {
         let f = claude_file();
-        let mut all: Vec<Plan> = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)).into_iter().collect();
-        if cfg.codex {
-            all.extend(codex());
+        let app = claude_app_file();
+        let claude = app.is_some();
+        let mut all = vec![];
+        if cfg.claude {
+            all.extend(std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)));
+            all.extend(app.and_then(claude_app));
+        }
+        let home = cfg.codex.then(codex_home).flatten();
+        let codex_since = home.as_ref().and_then(|p| age(&p.join("auth.json")));
+        if let Some(home) = &home {
+            all.extend(codex(home.join("sessions"), codex_since));
         }
         let files = t3_files();
         let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
         // It reads all accounts together, so one that stayed behind was removed there.
         let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
         t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { t3: files.map(|_| t3.len()), own: vec![] };
+        let mut found = Found { codex_since, t3: files.map(|_| t3.iter().filter(|p| !p.windows.is_empty()).count()), claude, read: true, own: vec![] };
         if cfg.t3 {
             all.extend(t3);
         }
         for s in &cfg.sources {
             let own = match s.starts_with("https://") {
-                true => usage::own(&fetched(s), s, os::util::now()),
+                true => fetched(s).map(|(t, at)| usage::own(&t, s, at)).unwrap_or_default(),
                 false => std::fs::read_to_string(s).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default(),
             };
             found.own.push(own.len());
@@ -414,24 +707,60 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             "codex" => 1,
             _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
         });
-        link.send(Msg::Limits(all, found));
+        // A slow custom source may have kept this worker alive across an account switch.
+        if home.as_ref().and_then(|p| age(&p.join("auth.json"))) == codex_since {
+            link.send(Msg::Limits(all, found));
+        }
     });
 }
-/// A page, asked for at most every five minutes.
-fn fetched(url: &str) -> String {
-    static KEPT: Mutex<Vec<(String, Instant, String)>> = Mutex::new(vec![]);
+/// A page, asked for at most every five minutes, and when it came. If it does not answer, that is the last one it gave.
+fn fetched(url: &str) -> Option<(String, i64)> {
+    type Kept = (String, Option<Instant>, Option<(String, i64)>);
+    static KEPT: Mutex<Vec<Kept>> = Mutex::new(vec![]);
     let mut kept = KEPT.lock().unwrap();
-    if let Some(k) = kept.iter().find(|k| k.0 == url && k.1.elapsed().as_secs() < 290) {
-        return k.2.clone();
+    let i = kept.iter().position(|k| k.0 == url).unwrap_or_else(|| {
+        kept.push((url.into(), None, None));
+        kept.len() - 1
+    });
+    let k = &mut kept[i];
+    if k.1.is_none_or(|t| t.elapsed().as_secs() >= 290) {
+        k.1 = Some(Instant::now());
+        if let Ok(t) = os::web::get(url) {
+            k.2 = Some((t, os::util::now()));
+        }
     }
-    let text = os::web::get(url).unwrap_or_default();
-    kept.retain(|k| k.0 != url);
-    kept.push((url.into(), Instant::now(), text.clone()));
-    text
+    k.2.clone()
 }
-fn codex() -> Option<Plan> {
+type Dated = (std::time::SystemTime, PathBuf);
+/// In the folder of the Claude app: there is one for each edition of it.
+fn claude_app_file() -> Option<Dated> {
+    if os::util::guest() {
+        return None;
+    }
+    const NAME: &str = "plan-usage-history.json";
+    let dir = |v: &str| std::env::var_os(v).map(PathBuf::from);
+    let editions = std::fs::read_dir(dir("LOCALAPPDATA")?.join("Claude-Data")).into_iter().flatten().flatten().map(|e| e.path());
+    let files = editions.chain(dir("APPDATA").map(|d| d.join("Claude"))).map(|d| d.join(NAME));
+    files.filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f))).max_by_key(|f| f.0)
+}
+fn claude_app(f: Dated) -> Option<Plan> {
+    // It is written a few times an hour and looked at more often.
+    static KEPT: Mutex<Option<(Dated, String)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap();
+    if kept.as_ref().is_none_or(|k| k.0 != f) {
+        let text = std::fs::read_to_string(&f.1).ok()?;
+        *kept = Some((f, text));
+    }
+    usage::claude_app(&kept.as_ref()?.1, os::util::now())
+}
+fn codex_home() -> Option<PathBuf> {
+    if os::util::guest() {
+        return None;
+    }
+    std::env::var_os("CODEX_HOME").filter(|p| !p.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".codex")))
+}
+fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
     use std::io::{Read, Seek, SeekFrom};
-    let root = PathBuf::from(std::env::var_os("USERPROFILE")?).join(r".codex\sessions");
     // Year, month, day: the newest folders are the last ones by name.
     let newest = |p: &PathBuf| {
         let mut v: Vec<PathBuf> = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect();
@@ -442,14 +771,15 @@ fn codex() -> Option<Plan> {
     let days = newest(&root).into_iter().take(2).flat_map(|y| newest(&y).into_iter().take(2)).flat_map(|m| newest(&m).into_iter().take(4));
     let mut files: Vec<_> = days.take(6).flat_map(|d| newest(&d)).filter_map(|f| Some((age(&f)?, f))).collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    files.iter().take(5).find_map(|(at, f)| {
+    files.truncate(5);
+    usage::newest_codex(&files, since, |f| {
         // The limits are repeated all the time, so the end of the file is enough.
         let mut f = std::fs::File::open(f).ok()?;
         let len = f.metadata().ok()?.len();
         f.seek(SeekFrom::Start(len.saturating_sub(512 << 10))).ok()?;
         let mut b = vec![];
         f.read_to_end(&mut b).ok()?;
-        usage::codex(&String::from_utf8_lossy(&b), *at)
+        Some(b)
     })
 }
 
@@ -471,12 +801,42 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
     });
 }
 
+/// The middle of the wallpaper at a point of the desktop, `size` in pixels.
+pub fn scene(link: &Link, screen: isize, at: (i32, i32), size: (u32, u32)) {
+    let link = link.clone();
+    thread("scene", move || {
+        let strip = os::wallpaper::strip(&os::wallpaper::current(at.0, at.1), size.0, size.1);
+        link.send(Msg::Scene(screen, strip.and_then(|p| smooth_core::cover::ends(&p.bgra, p.w as usize, p.h as usize).map(|e| (p, e)))));
+    });
+}
+
 /// Let the user choose a picture for an app.
 pub fn choose_icon(link: &Link, id: String) {
     let link = link.clone();
     thread("icon", move || {
-        if let Some(p) = crate::pick::file() {
+        if let Some(p) = crate::pick::file(smooth_core::i18n::tr("Picture"), windows::core::w!("*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp")) {
             link.send(Msg::ChosenIcon(id, p));
         }
+    });
+}
+/// Ask for the file Bridge has saved, and work out its fingerprint. It is only read, and never kept.
+pub fn exchanges(link: &Link, domain: String) {
+    let link = link.clone();
+    thread("exchanges", move || {
+        let found = os::mail::exchanges(&domain);
+        link.send(Msg::Exchanges(domain, found));
+    });
+}
+pub fn certificate(link: &Link) {
+    let link = link.clone();
+    thread("certificate", move || {
+        let file = crate::pick::file(smooth_core::i18n::tr("Certificate"), windows::core::w!("*.cer;*.crt;*.pem"));
+        link.send(Msg::Certificate(file.map(|path| {
+            use std::io::Read;
+            let mut bytes = vec![];
+            // No certificate is as long as this; whatever is gets cut off and does not count.
+            std::fs::File::open(path).ok()?.take(64 * 1024).read_to_end(&mut bytes).ok()?;
+            smooth_core::guide::certificate(&bytes).map(|c| os::util::sha256(&c)).filter(|sum| sum.len() == 64)
+        })));
     });
 }

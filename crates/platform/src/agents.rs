@@ -4,10 +4,13 @@ use smooth_core::agents::Row;
 use std::ffi::CStr;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// The folder of T3 Code.
 pub fn root() -> Option<PathBuf> {
+    if crate::util::guest() {
+        return None;
+    }
     std::env::var_os("T3CODE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".t3")))
 }
 fn database(root: &Path) -> PathBuf {
@@ -43,9 +46,33 @@ LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = (
 WHERE t.updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?1 || ' days')
   AND t.archived_at IS NULL AND t.deleted_at IS NULL";
 
-/// `None` when there is no such database, or one of a version this does not understand.
-pub fn read(root: &Path) -> Option<Vec<Row>> {
-    let rows = Db::open(&database(root))?.rows(THREADS, 2)?;
+/// Reads again and again while T3 Code works. To open the database costs ten times as much as the question, because nothing of
+/// it is in memory yet, so it stays open for as long as there is something new every few seconds.
+pub struct Reader {
+    root: PathBuf,
+    db: Option<Db>,
+}
+impl Reader {
+    /// With nothing new for this long the program may be closed, or want to replace its file.
+    pub const LINGER: Duration = Duration::from_secs(5);
+    pub fn new(root: PathBuf) -> Reader {
+        Reader { root, db: None }
+    }
+    /// `None` when there is no such database, or one of a version this does not understand.
+    pub fn read(&mut self) -> Option<Vec<Row>> {
+        if self.db.is_none() {
+            self.db = Db::open(&database(&self.root));
+        }
+        let rows = rows(self.db.as_ref()?);
+        if rows.is_none() {
+            // Another file may be there by the next time.
+            self.db = None;
+        }
+        rows
+    }
+}
+fn rows(db: &Db) -> Option<Vec<Row>> {
+    let rows = db.rows(THREADS, 2)?;
     let row = |v: Vec<String>| {
         let [id, title, project, parent, run, status, queued, request, background] = <[String; 9]>::try_from(v).ok()?;
         Some(Row { id, title, project, parent, run, status, queued: queued == "1", request, background })

@@ -1,7 +1,6 @@
 //! Picking a file, and picking a colour from the screen.
 use crate::jobs::{Link, Msg};
 use smooth_core::color::Color;
-use smooth_core::i18n::tr;
 use std::sync::atomic::{AtomicI64, AtomicU8, Ordering::SeqCst};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -13,15 +12,33 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Blocks, so call it on its own thread.
-pub fn file() -> Option<String> {
+pub fn file(kind: &str, pattern: PCWSTR) -> Option<String> {
     unsafe {
         CoUninitialize();
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
-        let name = HSTRING::from(tr("Picture"));
-        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: w!("*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp") }]).ok()?;
+        let name = HSTRING::from(kind);
+        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: pattern }]).ok()?;
         d.Show(None).ok()?;
         d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take)
+    }
+}
+
+/// The same, and as many as somebody likes.
+pub fn files(kind: &str, pattern: PCWSTR) -> Vec<String> {
+    unsafe {
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let all = || -> Result<Vec<String>> {
+            let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
+            let name = HSTRING::from(kind);
+            d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: pattern }])?;
+            d.SetOptions(d.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM)?;
+            d.Show(None)?;
+            let v = d.GetResults()?;
+            Ok((0..v.GetCount()?).filter_map(|i| v.GetItemAt(i).ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take)).collect())
+        };
+        all().unwrap_or_default()
     }
 }
 

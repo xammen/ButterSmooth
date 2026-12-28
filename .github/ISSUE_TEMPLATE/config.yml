@@ -1,0 +1,6 @@
+# blank ones stay on: not everything fits in a form
+blank_issues_enabled: true
+contact_links:
+  - name: is it already in the works?
+    url: https://github.com/xammen/ButterSmooth/blob/main/CHANGELOG.md
+    about: the changelog, btw. what's new and what got fixed, worth a look before you type a lot

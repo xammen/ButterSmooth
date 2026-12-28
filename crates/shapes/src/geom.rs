@@ -32,6 +32,11 @@ impl Rect {
     pub fn inset(&self, dx: f32, dy: f32) -> Rect {
         rect(self.x + dx, self.y + dy, (self.w - 2.0 * dx).max(0.0), (self.h - 2.0 * dy).max(0.0))
     }
+    /// What is in both.
+    pub fn meet(&self, o: Rect) -> Rect {
+        let (x, y) = (self.x.max(o.x), self.y.max(o.y));
+        rect(x, y, (self.right().min(o.right()) - x).max(0.0), (self.bottom().min(o.bottom()) - y).max(0.0))
+    }
     pub fn offset(&self, dx: f32, dy: f32) -> Rect {
         rect(self.x + dx, self.y + dy, self.w, self.h)
     }

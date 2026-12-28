@@ -26,7 +26,7 @@ pub fn towns(json: &str) -> Vec<Town> {
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Sky {
     Clear,
     Partly,
@@ -49,7 +49,7 @@ pub fn sky(code: i64) -> Sky {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Weather {
     pub temp: f32,
     pub feels: f32,

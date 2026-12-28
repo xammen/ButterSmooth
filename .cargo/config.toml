@@ -1,0 +1,8 @@
+# Tests run on threads of their own, which get 2 MB, and one of them needs 2.3 without any optimisation. They get what the program has
+# (crates/shell/build.rs) and no more: whatever is too large for it fails here first.
+[env]
+RUST_MIN_STACK = "4194304"
+
+# The program carries the runtime of Visual C++ with it, so that it is one file that runs on a Windows nobody has installed anything on.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-Ctarget-feature=+crt-static"]

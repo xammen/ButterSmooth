@@ -3,6 +3,7 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -22,6 +23,11 @@ impl std::fmt::Debug for Pixels {
 impl Pixels {
     pub fn rgba(&self) -> Vec<u8> {
         self.bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect()
+    }
+    /// Only this part of it: x, y, width, height.
+    pub fn crop(&self, (x, y, w, h): (u32, u32, u32, u32)) -> Pixels {
+        let row = |y: u32| ((y * self.w + x) * 4) as usize;
+        Pixels { w, h, bgra: (y..y + h).flat_map(|y| self.bgra[row(y)..row(y) + w as usize * 4].iter().copied()).collect() }
     }
     /// Shrink by averaging; used for colour extraction and blurring.
     pub fn shrink(&self, w: u32, h: u32) -> Pixels {
@@ -75,7 +81,7 @@ impl Pixels {
 pub(crate) fn wic() -> Result<IWICImagingFactory> {
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
 }
-fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<Pixels> {
+pub(crate) fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<Pixels> {
     unsafe {
         let (mut w, mut h) = (0, 0);
         src.GetSize(&mut w, &mut h)?;
@@ -116,6 +122,87 @@ pub fn load(path: &str, max: u32) -> Result<Pixels> {
         copy_out(&f, &fr.cast()?, max)
     }
 }
+/// How a photo has to be turned to stand upright: cameras only write it down.
+fn turn(fr: &IWICBitmapFrameDecode) -> WICBitmapTransformOptions {
+    let ask = |m: &IWICMetadataQueryReader, name: PCWSTR| unsafe {
+        let mut v = StructuredStorage::PROPVARIANT::default();
+        m.GetMetadataByName(name, &mut v).ok()?;
+        u16::try_from(&v).ok()
+    };
+    let m = unsafe { fr.GetMetadataQueryReader() }.ok();
+    // Where a JPEG has it, a TIFF, and a WebP. The decoders of HEIC and AVIF turn them by themselves.
+    let o = m.and_then(|m| [w!("/app1/ifd/{ushort=274}"), w!("/ifd/{ushort=274}"), w!("/EXIF/{ushort=274}")].into_iter().find_map(|n| ask(&m, n)));
+    match o {
+        Some(2) => WICBitmapTransformFlipHorizontal,
+        Some(3) => WICBitmapTransformRotate180,
+        Some(4) => WICBitmapTransformFlipVertical,
+        Some(5) => WICBitmapTransformOptions(WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0),
+        Some(6) => WICBitmapTransformRotate90,
+        Some(7) => WICBitmapTransformOptions(WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0),
+        Some(8) => WICBitmapTransformRotate270,
+        _ => WICBitmapTransformRotate0,
+    }
+}
+fn first(path: &str) -> Result<(IWICImagingFactory, IWICBitmapFrameDecode)> {
+    unsafe {
+        let f = wic()?;
+        let d = f.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        Ok((f, d.GetFrame(0)?))
+    }
+}
+/// How large a photo is, standing upright.
+pub fn size(path: &str) -> Result<(u32, u32)> {
+    let (_, fr) = first(path)?;
+    let (mut w, mut h) = (0, 0);
+    unsafe { fr.GetSize(&mut w, &mut h)? };
+    if w == 0 || h == 0 || w as u64 * h as u64 > 400_000_000 {
+        return Err(E_FAIL.into());
+    }
+    Ok(if turn(&fr).0 & 1 == 1 { (h, w) } else { (w, h) })
+}
+/// A photo, upright, whose longer side has `max` pixels at most.
+pub fn upright(path: &str, max: u32) -> Result<Pixels> {
+    let (f, fr) = first(path)?;
+    let how = turn(&fr);
+    let p = copy_out(&f, &fr.cast()?, max)?;
+    if how == WICBitmapTransformRotate0 {
+        return Ok(p);
+    }
+    unsafe {
+        let b = f.CreateBitmapFromMemory(p.w, p.h, &GUID_WICPixelFormat32bppPBGRA, p.w * 4, &p.bgra)?;
+        let r = f.CreateBitmapFlipRotator()?;
+        r.Initialize(&b, how)?;
+        copy_out(&f, &r.cast()?, 0)
+    }
+}
+/// `good`: from 0 to 1. What shines through becomes black.
+pub fn save_jpg(path: &std::path::Path, p: &Pixels, good: f32) -> Result<()> {
+    unsafe {
+        let f = wic()?;
+        let s = f.CreateStream()?;
+        s.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
+        let bmp = f.CreateBitmapFromMemory(p.w, p.h, &GUID_WICPixelFormat32bppBGR, p.w * 4, &p.bgra)?;
+        let c = f.CreateFormatConverter()?;
+        c.Initialize(&bmp, &GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let e = f.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null())?;
+        e.Initialize(&s, WICBitmapEncoderNoCache)?;
+        let (mut fr, mut set) = (None, None);
+        e.CreateNewFrame(&mut fr, &mut set)?;
+        let fr = fr.ok_or(Error::from(E_FAIL))?;
+        if let Some(set) = &set {
+            let mut name = "ImageQuality\0".encode_utf16().collect::<Vec<_>>();
+            let what = StructuredStorage::PROPBAG2 { pstrName: PWSTR(name.as_mut_ptr()), ..Default::default() };
+            let _ = set.Write(1, &what, &windows::Win32::System::Variant::VARIANT::from(good));
+        }
+        fr.Initialize(set.as_ref())?;
+        fr.SetSize(p.w, p.h)?;
+        let mut fmt = GUID_WICPixelFormat24bppBGR;
+        fr.SetPixelFormat(&mut fmt)?;
+        fr.WriteSource(&c, std::ptr::null())?;
+        fr.Commit()?;
+        e.Commit()
+    }
+}
 pub fn decode(bytes: &[u8], max: u32) -> Result<Pixels> {
     unsafe {
         let f = wic()?;
@@ -127,14 +214,34 @@ pub fn decode(bytes: &[u8], max: u32) -> Result<Pixels> {
 }
 pub fn save_png(path: &std::path::Path, p: &Pixels) -> Result<()> {
     unsafe {
+        let s = wic()?.CreateStream()?;
+        s.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
+        write_png(&s.cast()?, p)
+    }
+}
+/// The same without a file.
+pub fn png(p: &Pixels) -> Result<Vec<u8>> {
+    unsafe {
+        let s = CreateStreamOnHGlobal(Default::default(), true)?;
+        write_png(&s, p)?;
+        let mut n = 0u64;
+        s.Seek(0, STREAM_SEEK_END, Some(&mut n))?;
+        s.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut out = vec![0u8; n as usize];
+        let mut got = 0;
+        s.Read(out.as_mut_ptr() as _, out.len() as u32, Some(&mut got)).ok()?;
+        out.truncate(got as usize);
+        Ok(out)
+    }
+}
+fn write_png(s: &IStream, p: &Pixels) -> Result<()> {
+    unsafe {
         let f = wic()?;
         let bmp = f.CreateBitmapFromMemory(p.w, p.h, &GUID_WICPixelFormat32bppPBGRA, p.w * 4, &p.bgra)?;
         let c = f.CreateFormatConverter()?;
         c.Initialize(&bmp, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-        let s = f.CreateStream()?;
-        s.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
         let e = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
-        e.Initialize(&s, WICBitmapEncoderNoCache)?;
+        e.Initialize(s, WICBitmapEncoderNoCache)?;
         let mut fr = None;
         e.CreateNewFrame(&mut fr, std::ptr::null_mut())?;
         let fr = fr.ok_or(Error::from(E_FAIL))?;
@@ -147,6 +254,15 @@ pub fn save_png(path: &std::path::Path, p: &Pixels) -> Result<()> {
         e.Commit()
     }
 }
+
+/// A context nothing is drawn on, only for the questions that need one. To borrow that of the screen each time took longer than the answer.
+struct Context(HDC);
+impl Drop for Context {
+    fn drop(&mut self) {
+        let _ = unsafe { DeleteDC(self.0) };
+    }
+}
+thread_local!(static CONTEXT: Context = Context(unsafe { CreateCompatibleDC(None) }));
 
 /// Pixels of a GDI bitmap. Frees nothing.
 pub fn from_hbitmap(b: HBITMAP) -> Option<Pixels> {
@@ -161,9 +277,7 @@ pub fn from_hbitmap(b: HBITMAP) -> Option<Pixels> {
             ..Default::default()
         };
         let mut bgra = vec![0u8; w as usize * h as usize * 4];
-        let dc = GetDC(None);
-        let n = GetDIBits(dc, b, 0, h as u32, Some(bgra.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
-        ReleaseDC(None, dc);
+        let n = CONTEXT.with(|dc| GetDIBits(dc.0, b, 0, h as u32, Some(bgra.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS));
         (n != 0).then_some(Pixels { w: w as u32, h: h as u32, bgra })
     }
 }
@@ -180,12 +294,13 @@ pub fn from_hicon(icon: HICON) -> Option<Pixels> {
         let mut i = ICONINFO::default();
         GetIconInfo(icon, &mut i).ok()?;
         let color = (!i.hbmColor.is_invalid()).then(|| from_hbitmap(i.hbmColor)).flatten();
-        let mask = from_hbitmap(i.hbmMask);
+        // An old icon without alpha: the mask says what is transparent.
+        let old = color.as_ref().is_some_and(|p| p.bgra.as_chunks::<4>().0.iter().all(|q| q[3] == 0));
+        let mask = old.then(|| from_hbitmap(i.hbmMask)).flatten();
         let _ = DeleteObject(i.hbmColor.into());
         let _ = DeleteObject(i.hbmMask.into());
         let mut p = color?;
-        if p.bgra.as_chunks::<4>().0.iter().all(|q| q[3] == 0) {
-            // An old icon without alpha: the mask says what is transparent.
+        if old {
             let m = mask?;
             for (q, m) in p.bgra.as_chunks_mut::<4>().0.iter_mut().zip(m.bgra.as_chunks::<4>().0) {
                 q[3] = if m[0] == 0 { 255 } else { 0 };

@@ -1,5 +1,6 @@
 //! Small helpers shared by the other modules.
 use std::path::PathBuf;
+use std::sync::{Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -35,10 +36,36 @@ pub fn take(p: PWSTR) -> String {
     }
 }
 
+/// Somebody only wants to see what this program is like, beside the one they use: `SMOOTH_GUEST=1`, with a data folder of its own in
+/// `SMOOTH_HOME`. A guest writes nothing into the registry, keeps secrets only as long as it runs, neither sees nor deletes those that are
+/// there, and stays away from what other programs know about their accounts. Asked at the few places all of that goes through.
+pub fn guest() -> bool {
+    static GUEST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *GUEST.get_or_init(|| std::env::var_os("SMOOTH_GUEST").is_some_and(|v| v == "1"))
+}
+/// The tests of all crates, the way Cargo names them, have a folder that is nobody's. By the real one they would find the settings
+/// of the copy somebody works with, and as its strips, its guard and its lock are named after that, those as well.
+/// `cfg!(test)` does not do: it says no here while another crate is tested.
+fn of_a_test() -> Option<PathBuf> {
+    static OWN: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let find = || {
+        let exe = std::env::current_exe().ok()?;
+        is_a_test(&exe).then(|| std::env::temp_dir().join(format!("smooth-test-{}", std::process::id())))
+    };
+    OWN.get_or_init(find).clone()
+}
+/// Cargo puts sixteen digits behind the name of every test. The folder says nothing: it was `deps` once, and is `out` now.
+fn is_a_test(exe: &std::path::Path) -> bool {
+    let name = exe.file_stem().unwrap_or_default().to_string_lossy();
+    name.rsplit_once('-').is_some_and(|(_, n)| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+}
 /// `%LOCALAPPDATA%\Smooth`, or `SMOOTH_HOME` for tests and portable use.
 pub fn data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("SMOOTH_HOME") {
         return p.into();
+    }
+    if let Some(p) = of_a_test() {
+        return p;
     }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join(smooth_core::APP)
@@ -59,6 +86,20 @@ pub fn to_local(utc: i64) -> i64 {
         }
         ((out.dwHighDateTime as u64) << 32 | out.dwLowDateTime as u64) as i64 / 10_000_000 - EPOCH
     }
+}
+/// The other way around. An hour that is there twice in autumn is one of the two.
+pub fn from_local(local: i64) -> i64 {
+    let ahead = |utc: i64| to_local(utc) - utc;
+    local - ahead(local - ahead(local))
+}
+/// The time zone by the name it has in the registry, whatever language Windows speaks.
+pub fn time_zone() -> String {
+    reg_text(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation", "TimeZoneKeyName").unwrap_or_default()
+}
+/// The clock on the wall, with the thousandths of the second that is running.
+pub fn local_exact() -> (i64, u32) {
+    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    (to_local(d.as_secs() as i64), d.subsec_millis())
 }
 pub fn local_now() -> i64 {
     to_local(now())
@@ -105,13 +146,22 @@ pub fn win11() -> bool {
     reg_text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|s| s.parse::<u32>().ok()).is_some_and(|b| b >= 22000)
 }
 pub fn reg_set_text(root: HKEY, path: &str, name: &str, value: &str) -> Result<()> {
+    if guest() {
+        return Ok(());
+    }
     let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
     unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok() }
 }
 pub fn reg_set_u32(root: HKEY, path: &str, name: &str, value: u32) -> Result<()> {
+    if guest() {
+        return Ok(());
+    }
     unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_DWORD.0, Some(&value as *const _ as _), 4).ok() }
 }
 pub fn reg_delete(root: HKEY, path: &str, name: &str) {
+    if guest() {
+        return;
+    }
     unsafe {
         let _ = RegDeleteKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name));
     }
@@ -119,6 +169,9 @@ pub fn reg_delete(root: HKEY, path: &str, name: &str) {
 
 /// Removes a key and everything in it.
 pub fn reg_delete_tree(root: HKEY, path: &str) {
+    if guest() {
+        return;
+    }
     unsafe {
         let _ = RegDeleteTreeW(root, &HSTRING::from(path));
     }
@@ -135,6 +188,11 @@ pub fn short_path(p: &std::path::Path) -> String {
     }
 }
 
+/// Whether decimals are written with a comma, as the region settings of Windows have it.
+pub fn decimal_comma() -> bool {
+    reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sDecimal").is_some_and(|d| d == ",")
+}
+
 /// Choices the user made in Windows that the shell follows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SystemLook {
@@ -142,24 +200,38 @@ pub struct SystemLook {
     pub transparency: bool,
     pub animations: bool,
     pub h24: bool,
-    pub polish: bool,
+    /// The language Windows is in, one of `i18n::locales`.
+    pub language: &'static str,
     /// The accent colour of Windows as `0xrrggbb`. Programs with moving wallpapers can keep it in step with the picture.
     pub accent: Option<u32>,
+}
+/// The language Windows shows itself in, such as `pl-PL`. The region is set on its own there and says nothing about it.
+fn ui_language() -> String {
+    language_name(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() })
+}
+fn language_name(id: u16) -> String {
+    let mut name = [0u16; 85];
+    unsafe { windows::Win32::Globalization::LCIDToLocaleName(id as u32, Some(&mut name), 0) };
+    text(&name)
+}
+/// The languages of the keyboards the user can switch between.
+pub fn typed_languages() -> Vec<String> {
+    let mut all = [windows::Win32::UI::Input::KeyboardAndMouse::HKL::default(); 32];
+    let n = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayoutList(Some(&mut all)) };
+    all.iter().take(n.max(0) as usize).map(|k| language_name(k.0 as usize as u16)).collect()
 }
 pub fn system_look() -> SystemLook {
     const P: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     unsafe {
         let mut anim = BOOL(1);
         let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut anim as *mut _ as _), Default::default());
-        let mut lang = [0u16; 85];
-        windows::Win32::Globalization::GetUserDefaultLocaleName(&mut lang);
         let h24 = reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sShortTime").is_none_or(|f| f.contains('H'));
         SystemLook {
             dark: reg_u32(HKEY_CURRENT_USER, P, "SystemUsesLightTheme") != Some(1),
             transparency: reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0),
             animations: anim.as_bool(),
             h24,
-            polish: windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x15 || text(&lang).starts_with("pl"),
+            language: smooth_core::i18n::detect(&ui_language()),
             // Kept as 0xaabbggrr.
             accent: reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM", "AccentColor").map(|c| c.swap_bytes() >> 8),
         }
@@ -178,6 +250,9 @@ pub struct Monitor {
     pub primary: bool,
 }
 pub fn monitors() -> Vec<Monitor> {
+    if let Some(all) = crate::stage::monitors() {
+        return all;
+    }
     unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
         unsafe {
             let out = &mut *(l.0 as *mut Vec<Monitor>);
@@ -200,6 +275,9 @@ pub fn monitors() -> Vec<Monitor> {
             }
             true.into()
         }
+    }
+    if let Some(all) = crate::stage::monitors() {
+        return all;
     }
     let mut v: Vec<Monitor> = vec![];
     unsafe {
@@ -228,6 +306,7 @@ pub fn open(target: &str) -> bool {
     run(target, "", false)
 }
 pub fn run(target: &str, args: &str, admin: bool) -> bool {
+    step_up();
     let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     unsafe {
         let r = ShellExecuteW(None, if admin { w!("runas") } else { w!("open") }, &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
@@ -236,6 +315,7 @@ pub fn run(target: &str, args: &str, admin: bool) -> bool {
 }
 /// Open a file with the program that changes such files.
 pub fn edit(path: &str) -> bool {
+    step_up();
     unsafe { ShellExecuteW(None, w!("edit"), &HSTRING::from(path), None, None, SW_SHOWNORMAL).0 as isize > 32 }
 }
 /// Show a file selected in its folder.
@@ -243,14 +323,93 @@ pub fn reveal(path: &str) {
     run("explorer.exe", &format!("/select,\"{path}\""), false);
 }
 
-/// Ask Windows for the right to bring a window forward. It is granted to whoever sent the last input.
-pub fn earn_foreground() {
+/// Bring a window to the front and give it the keyboard.
+pub fn foreground(w: HWND) {
     unsafe {
-        SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], size_of::<INPUT>() as i32);
+        // Windows grants the right to do so to whoever sent the last input. While some games run it takes no input from
+        // programs; then only the way Alt+Tab goes is open.
+        let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
+        if SendInput(&nothing, size_of::<INPUT>() as i32) == 1 {
+            let _ = SetForegroundWindow(w);
+        } else {
+            SwitchToThisWindow(w, true);
+        }
     }
 }
 
+#[derive(Default)]
+struct Held {
+    /// The bar is not there yet.
+    on: bool,
+    /// How many threads wait, and since when they may begin.
+    waiting: u32,
+    open: Option<std::time::Instant>,
+}
+static HELD: Mutex<Held> = Mutex::new(Held { on: false, waiting: 0, open: None });
+static LET_GO: Condvar = Condvar::new();
+/// One after the other, not twenty at once: together they needed some ten processors for a tenth of a second, and all of them
+/// ask Windows for something at the same moment.
+const APART: std::time::Duration = std::time::Duration::from_millis(25);
+/// While the bar is not there yet, nobody else is to need the disk or the processor: what `thread` is given meanwhile begins
+/// once this is `false` again, one after the other, in the order in which it was given.
+pub fn hold_threads(on: bool) {
+    let mut h = HELD.lock().unwrap();
+    *h = Held { on, waiting: if on { 0 } else { h.waiting }, open: (!on).then(std::time::Instant::now) };
+    LET_GO.notify_all();
+}
 pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
+    let place = {
+        let mut h = HELD.lock().unwrap();
+        h.waiting += h.on as u32;
+        h.on.then(|| h.waiting - 1)
+    };
+    urgent_thread(name, move || {
+        if let Some(n) = place {
+            let since = LET_GO.wait_while(HELD.lock().unwrap(), |h| h.on).unwrap().open;
+            if let Some(t) = since {
+                std::thread::sleep((t + APART * n).saturating_duration_since(std::time::Instant::now()));
+            }
+        }
+        f();
+    });
+}
+
+/// The thread of the interface while all others stand back, or 0.
+static CALM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// All that comes after the first picture gives way to what other programs do, and the pointer to nobody. For the whole process:
+/// Windows works for us on threads of its own, and those were most of it. The calling thread, which is that of the interface,
+/// is then as any other program and goes before the rest of ours.
+pub fn stand_back() {
+    unsafe {
+        CALM.store(GetCurrentThreadId(), std::sync::atomic::Ordering::SeqCst);
+        let _ = SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+}
+/// That is over. From any thread, and before any program is started: it would inherit it, and keep it for good.
+pub fn step_up() {
+    let main = CALM.swap(0, std::sync::atomic::Ordering::SeqCst);
+    if main == 0 {
+        return;
+    }
+    unsafe {
+        let _ = SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+        if let Ok(t) = OpenThread(THREAD_SET_LIMITED_INFORMATION, false, main) {
+            let _ = SetThreadPriority(t, THREAD_PRIORITY_ABOVE_NORMAL);
+            let _ = CloseHandle(t);
+        }
+    }
+}
+/// All there is left to do is to go, so everybody else goes first, for good. Called by the thread of the interface.
+pub fn last_in_line() {
+    unsafe {
+        CALM.store(0, std::sync::atomic::Ordering::SeqCst);
+        let _ = SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    }
+}
+/// One the bar itself waits for.
+pub fn urgent_thread(name: &str, f: impl FnOnce() + Send + 'static) {
     let r = std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         f();
@@ -258,6 +417,13 @@ pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
     if let Err(e) = r {
         eprintln!("cannot start a thread: {e}");
     }
+}
+
+/// How much of a screen is kept free above and below.
+pub fn margins(monitor: isize) -> Option<(i32, i32)> {
+    let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let ok = unsafe { GetMonitorInfoW(HMONITOR(monitor as _), &mut i) }.as_bool();
+    ok.then_some((i.rcWork.top - i.rcMonitor.top, i.rcMonitor.bottom - i.rcWork.bottom))
 }
 
 pub fn process_path(pid: u32) -> Option<String> {
@@ -270,12 +436,61 @@ pub fn process_path(pid: u32) -> Option<String> {
         Some(String::from_utf16_lossy(&b[..n as usize]))
     }
 }
+/// How many bytes this user may still write there.
+pub fn free(dir: &std::path::Path) -> Option<u64> {
+    let mut n = 0;
+    unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(&HSTRING::from(dir), Some(&mut n), None, None) }.ok()?;
+    Some(n)
+}
+/// Whether the desktop somebody works on is out of reach: the screen is locked, or Windows asks for a password.
+pub fn locked() -> bool {
+    windows_core::link!("user32.dll" "system" fn OpenInputDesktop(flags: u32, inherit: i32, access: u32) -> isize);
+    windows_core::link!("user32.dll" "system" fn CloseDesktop(desk: isize) -> i32);
+    const READ_OBJECTS: u32 = 1;
+    let desk = unsafe { OpenInputDesktop(0, 0, READ_OBJECTS) };
+    if desk != 0 {
+        unsafe { CloseDesktop(desk) };
+    }
+    desk == 0
+}
 /// SHA-256 in small hexadecimal letters; empty if Windows cannot say.
 pub fn sha256(b: &[u8]) -> String {
+    digest(b).iter().flatten().map(|b| format!("{b:02x}")).collect()
+}
+/// SHA-256 as it is.
+pub fn digest(b: &[u8]) -> Option<[u8; 32]> {
     use windows::Win32::Security::Cryptography::*;
     let mut sum = [0u8; 32];
-    let ok = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut sum) }.is_ok();
-    sum.iter().filter(|_| ok).map(|b| format!("{b:02x}")).collect()
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut sum) }.is_ok().then_some(sum)
+}
+/// The same for what is too large to have in memory at once.
+pub struct Digest(windows::Win32::Security::Cryptography::BCRYPT_HASH_HANDLE);
+impl Digest {
+    pub fn new() -> Option<Digest> {
+        use windows::Win32::Security::Cryptography::*;
+        let mut h = BCRYPT_HASH_HANDLE::default();
+        unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut h, None, None, 0) }.is_ok().then_some(Digest(h))
+    }
+    pub fn add(&mut self, b: &[u8]) -> bool {
+        unsafe { windows::Win32::Security::Cryptography::BCryptHashData(self.0, b, 0) }.is_ok()
+    }
+    /// In small hexadecimal letters.
+    pub fn done(self) -> String {
+        let mut sum = [0u8; 32];
+        let ok = unsafe { windows::Win32::Security::Cryptography::BCryptFinishHash(self.0, &mut sum, 0) }.is_ok();
+        sum.iter().filter(|_| ok).map(|b| format!("{b:02x}")).collect()
+    }
+}
+impl Drop for Digest {
+    fn drop(&mut self) {
+        unsafe { _ = windows::Win32::Security::Cryptography::BCryptDestroyHash(self.0) }
+    }
+}
+/// Bytes nobody can guess, from Windows.
+pub fn random<const N: usize>() -> Option<[u8; N]> {
+    use windows::Win32::Security::Cryptography::*;
+    let mut b = [0u8; N];
+    unsafe { BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_ok().then_some(b)
 }
 pub fn file_stem(path: &str) -> String {
     std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
@@ -362,6 +577,21 @@ pub fn give_back() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_test_has_a_folder_of_its_own() {
+        use std::path::Path;
+        let exe = std::env::current_exe().unwrap();
+        assert!(super::is_a_test(&exe), "{exe:?} would work with the folder of the bar somebody uses");
+        assert!(super::is_a_test(Path::new(r"C:\x\target\debug\deps\smooth-99c3becd5ef55843.exe")));
+        for real in ["smooth.exe", "smooth.old.exe", "smooth-0.6.0.exe", "smooth-x86_64-pc-windows.exe", "probe.exe"] {
+            assert!(!super::is_a_test(&Path::new(r"C:\Programs\Smooth").join(real)), "{real}");
+        }
+    }
+    #[test]
+    fn knows_the_language_of_windows() {
+        let name = super::ui_language();
+        assert!(name.len() >= 2 && name.is_ascii(), "{name}");
+    }
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");

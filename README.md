@@ -1,202 +1,184 @@
-<p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
-<h1 align="center">Smooth</h1>
-<p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
+<p align="center"><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/images/hero.jpg"><img src="docs/images/hero.webp" width="100%" alt="a very close look at the bar: the start button, a block of butter in pixels, half out of its blue paper"></picture></p>
+<h1 align="center">ButterSmooth</h1>
+<p align="center">a new bar for Windows 11, plus the start menu, alt+tab, your music, your mail and your day.<br>
+one 11 MB file, written in rust. the start button is a block of butter.</p>
+<!-- the film goes here, once it has an address:
+<p align="center"><a href="ADDRESS-OF-THE-FILM"><b>watch the film</b></a></p>
+-->
+<p align="center"><a href="https://github.com/xammen/ButterSmooth/releases/latest"><b>download</b></a> · <a href="CHANGELOG.md">what's new</a> · <a href="#privacy">privacy</a> · <a href="docs/README.fr.md">en français</a></p>
 
-![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
+<p><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/images/update.jpg"><img src="docs/images/update.webp" width="100%" alt="an update has arrived: a wrapped block of butter waits at the end of the bar"></picture></p>
 
-Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
-written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
+that's an update, btw. it turns up as a parcel at the end of the bar and waits until you open it.
 
-> **State: 0.5, early.** It runs, and it is careful with your taskbar, but it is young, so expect
-> rough edges. `smooth --try` starts it next to the normal taskbar and changes nothing.
+there's no browser hiding in here, it's native code drawn by the compositor Windows itself uses. quit it and your old taskbar is back.
 
-## What it does
+it's a fork of [Smooth](https://github.com/fursonek/smooth) by [fursonek](https://github.com/fursonek), who built the thing all of this stands on. thank you, seriously.
 
-**The bar** has one island per thing: apps, date and weather, memory, processor, disks, network, AI plan limits, GitHub
-activity, screen time, wallpaper. Drag islands and apps to reorder them. Icons grow under the pointer, windows show live
-previews that can be dragged to where the window should go, a program that wants you turns amber. It appears on every
-screen, at the bottom or at the top, and always in the middle, whatever is on it. It can hide by itself, always or only
-while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
-sides.
+> **it's young.** it's careful with your taskbar, but so far it has only been used on one build of Windows 11 (26300). expect rough edges.
 
-Hover over a player on the bar to play, pause or skip tracks from its window preview. Smooth shows the controls the
-player offers to Windows when it can match the app to a single media session. Turn off *Settings → Home panel → Music*
-to hide these controls.
+## what's in it
 
-**It answers to the touch.** Icons give way when pressed and hop when they open something, until its window is there. Buttons
-light up from the point of the click, islands rise to meet the pointer. There is a calm style without the bounces, and
-three speeds.
+<p><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/images/clock.jpg"><img src="docs/images/clock.webp" width="100%" alt="a click on the clock: a big dial, the time in huge digits and the month"></picture></p>
 
-**The pill** in the middle shows what matters now: the music with a live sound wave, a running timer, the next event, a
-notification, a volume change, a microphone or camera in use, a login code to copy. Click it and it becomes the home panel:
+- **the clock** opens a big dial, the month and what's next. type "dentist tomorrow 4 pm" and it's in there.
+- **the bar** has the widgets you pick, and every screen can have its own.
+- **start** finds apps, settings and files even if you typo, and does your sums.
+- **win+v** is everything you copied. it can undo a delete, and read the text out of a screenshot.
+- **workspaces** put a bunch of windows back where they were.
+- **alt+tab** shows your windows live, right away, the ones you just used the biggest, and lines them up in the bar too. or keep the one from Windows if you'd rather.
 
-- player with seeking, timer and focus mode;
-- stash: the last things you copied, and files you dropped on the pill, ready to be dragged out again into any program;
-- to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
+<p><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/images/alttab.jpg"><img src="docs/images/alttab.webp" width="100%" alt="alt+tab: open windows as live pictures, the chosen one in a white frame"></picture></p>
 
-**What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
-Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you were typing. What you use often can be kept for good.
+<table>
+<tr>
+<td width="50%"><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/images/music.jpg"><img src="docs/images/music.webp" alt="the song on the bar, with the line that is being sung"></picture></td>
+<td width="50%"><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/images/call.jpg"><img src="docs/images/call.webp" alt="a Discord call: how long it lasts, whose voice it is, mic, sound and leave"></picture></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/images/calendar.webp" alt="the large calendar: the month, and the day beside it"></td>
+<td width="50%"><img src="docs/images/start.webp" alt="start: the time, the search, and your apps"></td>
+</tr>
+</table>
 
-**A screenshot** flies into the pill and waits there for a few seconds. Drag it straight into a chat or a folder, or point at it for a
-closer look and draw on it. If you do nothing, it goes away by itself, and is in the list if you need it later.
+- **music** from any player, with lyrics if you want them.
+- **your Discord call**: how long it's been going, mute, leave, who's talking.
+- **mail**, and a login code lands next to the clock, one click copies it.
+- **win+y** asks an ai, with your ChatGPT plan, OpenRouter, or your own key for Claude, Gemini or ChatGPT.
+- **ai limits**: how much is left of your Claude or Codex plan, before you find out the hard way.
+- **[BetterTrumpet](https://bettertrumpet.com)**, if you have it: a volume and an output for each app.
 
-![The clipboard list and a screenshot in the pill](docs/images/clipboard.jpg)
+<p><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/images/themes.jpg"><img src="docs/images/themes.webp" width="100%" alt="the quick settings, going through the themes"></picture></p>
 
-**Start and search** open with the Windows key: apps, Steam games, settings, files, sums, a few words with a meaning
-of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
-its file is, or uninstalls it.
+nine themes, from almost black to paper. it speaks english, french and polish, and works from the keyboard and with screen readers. any shortcut it takes can be handed back in
+*Settings → Shortcuts*.
 
-**Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
+### what some of it needs
 
-**AI plan limits** of all your accounts are one small mark on the bar, a ring for each that empties as the plan is used,
-quiet until little is left. A click shows how much of every limit is left, when it starts over, and whether it will last at
-this pace. The numbers come from what other programs keep on your computer: [T3 Code](https://github.com/pingdotgg/t3code)
-(every account you use in it), Claude Code, Codex, or [any file or address of your own](#limits-from-anywhere).
+- **Spotify** search, playlists and queue: **Spotify Premium** and a free app of your own at Spotify, *Settings → Music and sound* walks you through it. play, pause and skip work without.
+- **YouTube Music** search, playlists and queue: a small extension **you add to your browser by hand**, it isn't in a store. click *Add* in the player while YouTube Music plays. yes, you will be dragging a block of butter onto the extensions page.
+- **who's in the Discord call**: a free app of your own at Discord, also guided. time, mute and leave work without.
+- **mail**: an app password for Gmail, iCloud and Yahoo. Proton needs a paid plan and Proton Mail Bridge. Outlook.com and Microsoft 365 don't work.
 
-**Agents.** If you let several of them work in T3 Code, the pill can tell you when one is done, has a question or needs your
-permission, and a click opens that thread. Off until you switch it on under *Notifications*.
+## install
 
-**Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
-mode, colour picker, night light, and the icons other programs keep in the notification area.
+you need **Windows 11 on a 64-bit pc (x64)**. no admin rights, nothing else to install.
 
-![Light theme: weather, home panel and Start](docs/images/light.jpg)
+1. get `smooth.exe` from the [latest release](https://github.com/xammen/ButterSmooth/releases/latest). yes, it's still called smooth.exe. the project got a new name, the file didn't.
+2. open it.
+3. want to keep it? right-click the bar, open the settings, and under *General* click **Install**. you can delete the download after the next restart of the pc.
 
-Colours follow the wallpaper. There is a dark and a light theme, English and Polish, keyboard control everywhere, names
-and values for screen readers, and no movement when Windows is told to show no animations.
+<p><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/images/pour.jpg"><img src="docs/images/pour.webp" width="100%" alt="the first opening: a block of butter drops, melts across the screen and turns into the bar"></picture></p>
 
-| Keys | |
-|---|---|
-| <kbd>Win</kbd> | Start and search |
-| <kbd>Win</kbd>+<kbd>1</kbd>…<kbd>9</kbd> | that app on the bar; with <kbd>Shift</kbd> a new window |
-| <kbd>Win</kbd>+<kbd>A</kbd> | quick settings |
-| <kbd>Win</kbd>+<kbd>B</kbd> | focus the first notification-area icon in quick settings. Use the arrows to choose one and <kbd>Shift</kbd>+<kbd>F10</kbd> or the Menu key to open its menu |
-| <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> shows only pictures, texts or files |
-| <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
-| middle click on an app | new window by default. Turn on *Settings → Bar → Apps → Middle-click to close an app* to close all its windows instead |
-| drag a window's preview | move the window there, also to another screen; <kbd>Esc</kbd> puts it back |
-| right click | menu; <kbd>Shift</kbd>+right click on a notification-area icon to pin it, unpin it or end its program |
+just looking? `.\smooth.exe --try` puts the bar next to your taskbar. nothing gets hidden, no keys get taken.
 
-Each of these can be handed back to Windows in the settings.
+### "Windows protected your PC"
 
-Turn on *Settings → Bar → Floating panels* to open Start, search, quick settings and other panels above the bar without moving its icons.
-If the bar is at the top, panels open below it. Turn the switch off to let the islands expand again.
+you'll probably see this, because the file is **not signed**: a certificate costs money every year and this is free. Windows isn't saying it found something, it's saying it doesn't know
+who made the file. *More info → Run anyway* opens it. if Smart App Control is on, Windows blocks the file and gives you no such button.
 
-To show the bar on the main monitor alone, turn off *Settings → Bar → On every screen*. With a bar on every screen, *Open apps* below it chooses
-whether each shows all open apps or only those with a window on that screen.
-
-To keep a notification-area icon on the bar, open quick settings and choose *Pin icons* beside *In the background*.
-You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.
-Drag the group to move it. When space runs out, select the count to see the rest in quick settings.
-
-## Your taskbar always comes back
-
-Replacing a part of the system is only acceptable if it can never leave you without one.
-
-- What the taskbar was like is written down **before** it is hidden.
-- A second, tiny process waits for the first. When Smooth quits, crashes or is killed, even together with its process tree, that one
-  puts the taskbar back. After a crash it also starts Smooth again, unless it had been running for less than a minute.
-- No system file is touched, nothing is injected into other programs, no administrator rights are needed.
-- If all else fails: `smooth --restore`.
-
-## Getting it
-
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
+don't want to take my word for it? GitHub builds each release from the code in here, and this checks that your file is that one:
 
 ```
-smooth.exe --try        beside the Windows taskbar, no keys taken
-smooth.exe              the real thing
-smooth.exe --install    copies it to your programs, with a shortcut
+gh attestation verify smooth.exe --repo xammen/ButterSmooth
 ```
 
-The file is not signed, so Windows may warn about it the first time. To build it yourself, get [Rust](https://rustup.rs) and the
-Visual Studio C++ build tools, and run `cargo build --release`; the program is then in `target\release`.
+there's a `SHA256SUMS.txt` in the release too, or you can [build it yourself](#build-it-yourself).
 
-`--quit` ends it, and `--uninstall` (or *Installed apps* in Windows) removes it. Settings, to-dos and the rest live in
-`%LOCALAPPDATA%\Smooth`; `config.toml` can be edited by hand.
+## getting your taskbar back
 
-Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
+- **for now:** right-click the bar, *Quit*.
+- **for good:** *Windows Settings → Apps → Installed apps → ButterSmooth → Uninstall*, or `smooth.exe --uninstall`. it asks if your settings and lists should go too, they are in `%LOCALAPPDATA%\Smooth`. never installed it? quit and delete the file.
+- **if it crashes:** a second, tiny process has one job, waiting for the first one to die. then it brings the taskbar back.
+- **if even that fails:** `smooth.exe --restore`.
 
-**Updates** come from inside. When there is a new version, the pill says so; a click shows what is new, and *Update now* brings
-it. Smooth is back within a second or two, with a running timer still running. If the new version does not start, the old one takes its place
-again. Nothing is installed without that click, and *Settings → About* has a switch to stop looking.
+no system file is changed and nothing is injected into other programs.
 
-## What it costs
+## updates
 
-Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, December 2026:
+a few times a day it asks GitHub if there's a new version. one click on the parcel shows what's new, another installs it, and nothing is installed without you. the download has to match
+the checksum GitHub keeps for it, and if the new version doesn't start, the old one takes its place again. the off switch is in *Settings → About*.
 
-| | |
-|---|---|
-| Program file | 3.6 MB, nothing beside it |
-| From starting it to seeing the bar | 120–150 ms |
-| Private memory, one 1080p screen | 25 MB; 36 MB after Start has shown its apps |
-| Private memory, three screens | 37 MB |
-| Processor while nothing is touched | 0.4–0.9 % of one core (of sixteen), with the memory, processor and disk islands on |
-| The guard process | under 1 MB |
+the parcel can also talk. three times per version at most, then it shuts up.
 
-The interface sleeps between events, and the compositor moves things at the refresh rate of each screen without it. Processor
-time at rest comes from reading the load for the islands every two seconds, and from the sound wave while music plays.
+## privacy
 
-## Privacy
+no telemetry, no account, no server of mine. looking for new versions is the only thing that's on from the start, everything else goes online only once you set it up.
 
-There is no telemetry and no account. One thing is on from the start, and can be switched off under *Settings → About*: a few times a
-day Smooth asks GitHub whether there is a new version. GitHub sees what it sees of every visitor, an address and the name of the program. Everything
-else talks to the network only once you switch it on:
+**what never leaves your pc:** what you copy, your files, what you type in the search of start (unless you choose to search the web), your notes and events, your notifications, how long
+you use which program, and your workspaces. your microphone is never opened.
 
-| | |
-|---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
-| Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
-| GitHub activity | your public contributions page, once you enter a user name |
-| Calendars | the `.ics` addresses you add |
-| AI plan limits | the `https://` addresses you add, if any |
+passwords and keys are in Windows Credential Manager or encrypted for your Windows account. what a password manager marks as private is not kept in the list of copied things.
 
-Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is
-a folder on your computer and nothing else. It can be switched off, and leaves out what password managers mark as private. AI plan limits come from files T3 Code and Codex keep on your computer and from the
-status line of Claude Code, which you can connect in the settings; Smooth never signs in anywhere for them. The pictures of
-people in notifications come from the list of notifications Windows keeps.
+<details><summary><b>who gets asked, and what they get</b></summary>
 
-## Limits from anywhere
+| | who | what they get |
+|---|---|---|
+| new versions (on) | GitHub | what every visit shows: your ip address and the name of the program |
+| weather | [Open-Meteo](https://open-meteo.com) | the town you type, then its coordinates |
+| calendars, GitHub activity | the addresses you add; GitHub | the user name you enter |
+| mail | the server of your mailbox, encrypted, or Proton Mail Bridge on this pc | your sign-in. mails are never written to the disk, pictures in them are not loaded |
+| Spotify | Spotify | what you search, open, play and like in its panel |
+| YouTube Music | Google's picture servers | requests for covers. the extension only works on music.youtube.com and only talks to ButterSmooth on this pc |
+| Discord, once connected | Discord | a renewal of the key, and requests for the pictures of the people in your call |
+| lyrics | [LRCLIB](https://lrclib.net) | title, artist, album and length of the songs you play |
+| assistants | the one you choose: OpenAI, OpenRouter, Anthropic or Google | your question, that conversation, the pictures you add. some ChatGPT plans need a program of OpenAI (about 78 MB), only fetched when you say so |
+| bug reports | GitHub, through your own browser | what you wrote and the details you were shown, once you confirm on the page |
+| ai limits | nobody, except addresses you add yourself | nothing, the numbers are in files other programs keep on this pc |
 
-*Settings → AI limits → Something else* takes the path of a JSON file or an `https://` address. Whatever can write this
-can put a limit on the bar:
+*Settings → Privacy* shows the same list, and who is being asked right now.
 
-```json
-{
-  "name": "Budget",
-  "windows": [{ "label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200 }]
-}
+</details>
+
+## what it costs
+
+- **disk:** 11 MB and nothing beside it. fits on eight floppy disks.
+- **memory:** about 25 MB, plus 3 MB for the process that waits for the other one to die.
+- **processor, at rest:** 0.1 % of one core.
+
+that's 0.7.0, freshly set up on one 1920 × 1080 screen and left alone for 40 seconds, on one computer. open panels, more screens, mail and music take more.
+
+## what it can't do
+
+- virtual desktops and win+tab stay with Windows. night light and casting just open the page Windows has for them.
+- while a program that runs as administrator is in front, the Windows key and alt+tab behave as usual. a game in exclusive full screen keeps the alt+tab of Windows too.
+- barely tested or not at all: laptops (battery, brightness), touch screens, input method editors, games in exclusive full screen. no build for arm.
+
+## found a bug?
+
+likely, tbh. *Settings → About → Report a bug*, or type "report a bug" in start. write what happened, and it adds the technical bits: versions, screens, theme, that kind of thing.
+you see all of it first and can leave it out. your name, files, messages and window titles are not in there.
+
+then your browser opens the GitHub page with everything filled in, and nothing is sent until you confirm there. you need a GitHub account, and anyone can read the reports.
+if ButterSmooth crashed, it asks you once if you want to report that.
+
+## build it yourself
+
+get [rust](https://rustup.rs) and the Visual Studio C++ build tools, then:
+
+```
+git clone https://github.com/xammen/ButterSmooth
+cd ButterSmooth
+cargo build --release -p smooth-shell
 ```
 
-`used` is a percentage unless there is an `of`. `resets_at` is a date or Unix seconds, `minutes` is how long the limit runs; both
-may be left out. For several accounts, give a list of these, or `{"accounts": [...]}`. The file is read again every few minutes.
+you get `target\release\smooth.exe`. [CONTRIBUTING.md](CONTRIBUTING.md) says how to change it, [docs/DESIGN.md](docs/DESIGN.md) says how it works, in about 35,000 words. for a taskbar lmao.
 
-## Known limits
+## thanks
 
-- Virtual desktops and Win+Tab stay with Windows.
-- Night light and casting have no public interface, so those tiles open the page Windows has for them.
-- While a program that runs as administrator is in front, Windows keeps its keys from normal programs, so the Windows key and
-  Alt+Tab behave as usual there.
-- Some parts have only been tested with made-up data, because the computer they were written on does not have the hardware:
-  battery, laptop brightness, joining a Wi-Fi network.
-- Not tried at all: touch screens, input method editors, games in exclusive full screen, ARM64.
+- **[fursonek](https://github.com/fursonek)** for [Smooth](https://github.com/fursonek/smooth), and everybody who sent changes to it. their work is in the history of this repository, under their names.
+- the people whose changes came from open requests at Smooth: generalct83, Aprovei, Pistoine, Bluecyph, GM-galibmahin, Istiak-ahamed, MihCWats, VitorAf0nso, feelvm, njarrar and spartaque12.
+- **[@ffddxx15931](https://x.com/ffddxx15931)** on X, whose work inspired the themes.
+- [scapectl](https://github.com/charlietran/scapectl), whose authors wrote down how the Fractal Design Scape headset tells its battery.
+- [Helena Zhang](https://departuremono.com) for Departure Mono, [Open-Meteo](https://open-meteo.com) for the weather (CC BY 4.0), [LRCLIB](https://lrclib.net) for the lyrics.
+- [Simple Icons](https://simpleicons.org) and [lobe-icons](https://github.com/lobehub/lobe-icons) for marks of [services](crates/shell/res/marks/README.md) and [assistants](crates/shell/res/makers/README.md).
+- windows-rs, serde, toml, ruzstd and winresource, the crates it's built with.
 
-## The code
+## licence
 
-| | |
-|---|---|
-| [`crates/motion`](crates/motion) | springs that can be interrupted at any moment |
-| [`crates/shapes`](crates/shapes) | colours, palettes from a wallpaper, rectangles |
-| [`crates/compose`](crates/compose) | glass, shadows, text and springs on the Windows compositor |
-| [`crates/core`](crates/core) | everything decided without asking Windows; fully unit-tested |
-| [`crates/platform`](crates/platform) | windows, sound, media, notifications, network, taskbar |
-| [`crates/shell`](crates/shell) | the program |
+[GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under MIT or Apache 2.0. Departure Mono is under the
+[SIL Open Font License](crates/shell/res/pixel/DepartureMono-OFL.txt). the notices of everything by others in the program are in [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES.txt) and
+under *Settings → About → Licences*.
 
-[docs/DESIGN.md](docs/DESIGN.md) explains how it works and why. [CONTRIBUTING.md](CONTRIBUTING.md) says how to change it.
-The film and the banner above are code too: see [`film`](film).
-
-## Licence
-
-The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
-MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
-
-Smooth is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.
+the names and logos of other companies belong to them and are not under this licence. ButterSmooth is an independent project, not affiliated with or endorsed by Microsoft,
+Spotify, Google, Discord or anybody else it names. the songs, people and appointments in the pictures are invented.

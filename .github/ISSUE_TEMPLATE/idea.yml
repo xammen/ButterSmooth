@@ -1,0 +1,18 @@
+name: i have an idea
+description: something you wish it did
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: the idea
+      description: what should it do, and when would you use it? "macos does this and i miss it" counts.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: what do you do about it today
+      description: optional. another app, a weird workaround, suffering in silence, whatever it is.
+    validations:
+      required: false

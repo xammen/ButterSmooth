@@ -28,29 +28,41 @@ pub fn row<K: Copy>(items: &[Item<K>], width: f32, gap: f32) -> Vec<Placed<K>> {
 }
 
 /// One island of a row takes a different width and the others make room for it. `hold` says which
-/// point of it stays where it was: 0 is the left edge, 1 the right one. Who no longer fits is left out.
+/// point of it stays where it was: 0 is the left edge, 1 the right one. The others keep their distance from each other. Who
+/// no longer fits is left out.
 pub fn grow<K: Copy + PartialEq>(row: &[Placed<K>], who: K, w: f32, hold: f32, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
     let Some(at) = row.iter().position(|p| p.kind == who) else { return row.to_vec() };
     let (old, last) = (row[at], (width - margin - w).max(margin));
     let new = Placed { x: (old.x + (old.w - w) * hold).round().clamp(margin, last), w, ..old };
     let mut out = vec![new];
-    let mut x = new.x;
+    let next = at.checked_sub(1).map(|n| new.x - gap - row[n].x - row[n].w);
     for p in row[..at].iter().rev() {
-        x -= gap + p.w;
+        let x = p.x + next.unwrap_or_default();
         if x < margin {
             break;
         }
         out.insert(0, Placed { x, ..*p });
     }
-    let mut x = new.x + new.w + gap;
+    let next = row.get(at + 1).map(|p| new.x + new.w + gap - p.x);
     for p in &row[at + 1..] {
+        let x = p.x + next.unwrap_or_default();
         if x + p.w > width - margin {
             break;
         }
         out.push(Placed { x, ..*p });
-        x += p.w + gap;
     }
     out
+}
+
+/// Where a point goes when the things around it move. `moves` says from where to where for each of those, by where they
+/// are from. In between it keeps its share of the way, so what leaves a row goes where the gap closes.
+pub fn carried(moves: &[(f32, f32)], x: f32) -> f32 {
+    let next = moves.partition_point(|m| m.0 < x);
+    match (next.checked_sub(1).map(|i| moves[i]), moves.get(next)) {
+        (Some(a), Some(b)) => a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0),
+        (Some(a), None) | (None, Some(&a)) => x + a.1 - a.0,
+        (None, None) => x,
+    }
 }
 
 /// How many apps fit. With overflow one slot goes to the "more" button.
@@ -91,9 +103,45 @@ pub fn land(size: (f32, f32), at: (f32, f32), work: Rect) -> Rect {
     rect(within(at.0 - w / 2.0, work.x, work.right() - w), within(at.1 - h / 2.0, work.y, work.bottom() - h), w, h)
 }
 
+/// Tight bounding box `(x, y, w, h)` covering `boxes`, clamped to `0..w` and `0..h`.
+/// Empty input yields `(0, 0, 1, 1)` so an input window stays tiny and never spans the screen.
+pub fn input_bounds(boxes: &[(i32, i32, i32, i32, i32)], w: i32, h: i32) -> (i32, i32, i32, i32) {
+    let (mw, mh) = (w.max(0), h.max(0));
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for &(l, t, r, b, _) in boxes {
+        let (l, t, r, b) = (l.clamp(0, mw), t.clamp(0, mh), r.clamp(0, mw), b.clamp(0, mh));
+        if r > l && b > t {
+            min_x = min_x.min(l);
+            min_y = min_y.min(t);
+            max_x = max_x.max(r);
+            max_y = max_y.max(b);
+        }
+    }
+    if min_x < max_x && min_y < max_y {
+        (min_x, min_y, max_x - min_x, max_y - min_y)
+    } else {
+        (0, 0, 1, 1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_leaves_a_row_goes_where_the_gap_closes() {
+        // Of four icons, 42 apart, in a place of 178, the third goes.
+        let moves = [(0.0, 0.0), (26.0, 26.0), (68.0, 68.0), (152.0, 110.0), (178.0, 136.0)];
+        assert_eq!(carried(&moves, 110.0), 89.0);
+        // What stays goes with its neighbours, and the way back is the same.
+        assert_eq!((carried(&moves, 68.0), carried(&moves, 152.0)), (68.0, 110.0));
+        let back: Vec<_> = moves.iter().map(|m| (m.1, m.0)).collect();
+        assert_eq!(carried(&back, 89.0), 110.0);
+        // Two of them next to each other stay apart and in order.
+        let moves = [(0.0, 0.0), (26.0, 26.0), (152.0, 68.0), (178.0, 94.0)];
+        let (a, b) = (carried(&moves, 68.0), carried(&moves, 110.0));
+        assert!(26.0 < a && a < b && b < 68.0);
+        assert_eq!((carried(&[], 5.0), carried(&[(10.0, 20.0)], 5.0), carried(&[(10.0, 20.0)], 15.0)), (5.0, 15.0, 25.0));
+    }
     #[test]
     fn a_dropped_window_stays_on_its_screen() {
         let work = rect(-1920.0, 360.0, 1920.0, 1040.0);
@@ -151,5 +199,15 @@ mod tests {
         let mut v = vec![1, 2, 3, 4];
         move_item(&mut v, 0, 2);
         assert_eq!(v, [2, 3, 1, 4]);
+    }
+    #[test]
+    fn input_bounds_tightly_wraps_active_regions() {
+        assert_eq!(input_bounds(&[], 1920, 1080), (0, 0, 1, 1));
+        assert_eq!(input_bounds(&[(500, 500, 500, 520, 0), (-50, -50, -10, -10, 0)], 1920, 1080), (0, 0, 1, 1));
+        let bar_and_panel = [(400, 1020, 1520, 1080, 20), (760, 420, 1160, 1020, 24)];
+        let b = input_bounds(&bar_and_panel, 1920, 1080);
+        assert_eq!(b, (400, 420, 1120, 660));
+        assert!(b.2 < 1920 && b.3 < 1080);
+        assert_eq!(input_bounds(&[(-40, 1030, 2000, 1120, 18)], 1920, 1080), (0, 1030, 1920, 50));
     }
 }

@@ -9,6 +9,10 @@ license.workspace = true
 
 [dependencies]
 smooth-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 windows-collections.workspace = true
+# What OpenAI publishes is packed that way, a quarter smaller than as a zip. Written in Rust, MIT, and small.
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }

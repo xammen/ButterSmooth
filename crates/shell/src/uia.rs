@@ -9,9 +9,10 @@ use crate::app::App;
 use crate::overlay::Slot;
 use crate::state::{Act, Field, What};
 use crate::surface::Place;
-use crate::ui::Role;
+use crate::ui::{Role, Zone};
 use crate::win::{self, Ev};
 use smooth_core::config::Island;
+use smooth_core::i18n::tr;
 use smooth_core::Rect;
 use smooth_platform::util::{hwnd, id as handle};
 use std::cell::RefCell;
@@ -45,12 +46,18 @@ struct Node {
     r: Rect,
     value: f32,
     text: Option<String>,
+    /// What it has unfolded.
+    help: String,
     secret: bool,
     hidden: bool,
+    enabled: bool,
 }
 
 #[derive(Default)]
 struct Snap {
+    /// For an ordinary window: what it is called.
+    window: Option<String>,
+    origin: (i32, i32),
     nodes: Vec<Node>,
     focus: usize,
 }
@@ -74,15 +81,17 @@ fn snap(win: isize) -> Rc<Snap> {
 
 // Numbers for places: the surface, whether it is the scrolled part, and which one in it.
 const GROUP: usize = 0x7ffff;
+const OFFERS: usize = GROUP - 1;
 fn surface_no(s: Slot) -> usize {
     match s {
         Slot::Menu => 1,
         Slot::Sheet => 2,
         Slot::Pop => 3,
-        Slot::Bar(i) => 4 + Island::ALL.iter().position(|x| *x == i).unwrap_or(0),
+        Slot::Centre => 6 + Island::ALL.len(),
+        Slot::Bar(i) => 4 + Island::ALL.iter().chain(&[Island::Start]).position(|x| *x == i).unwrap_or(Island::ALL.len() + 1),
     }
 }
-fn encode(s: Slot, p: Place) -> usize {
+pub fn encode(s: Slot, p: Place) -> usize {
     let (body, n) = match p {
         Place::Chrome(n) => (0, n),
         Place::Body(n) => (1, n),
@@ -94,6 +103,9 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
         1 => Slot::Menu,
         2 => Slot::Sheet,
         3 => Slot::Pop,
+        n if n == 4 + Island::ALL.len() => Slot::Bar(Island::Start),
+        n if n == 5 + Island::ALL.len() => Slot::Bar(Island::Tools),
+        n if n == 6 + Island::ALL.len() => Slot::Centre,
         n => Slot::Bar(*Island::ALL.get(n.checked_sub(4)?)?),
     };
     let n = id & 0x3ffff;
@@ -102,36 +114,63 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
 
 /// Copy what is shown now.
 pub fn publish(a: &App) {
-    let all = a.screens.iter().map(|s| {
-        let mut out = Snap::default();
-        let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(s.bar.iter().map(|b| Slot::Bar(b.0)));
+    let all = a.screens.all().map(|s| {
+        let mut out = Snap { window: a.screens.is_own(s.input).then(|| a.st.app_name(crate::state::SETTINGS)), origin: (s.m.x, s.m.y), ..Default::default() };
+        // The windows of Alt+Tab are there twice, and one of them is enough to hear about.
+        let windows = if s.surface(Slot::Centre).is_some() { Slot::Centre } else { Slot::Sheet };
+        let slots = [Slot::Menu, windows, Slot::Pop].into_iter().chain(s.bar.iter().map(|b| Slot::Bar(b.0)));
         for slot in slots {
-            let Some(f) = s.surface(slot).filter(|_| !matches!(slot, Slot::Bar(i) if !s.side.shows(i))) else { continue };
+            let Some(f) = s.surface(slot).filter(|_| !matches!(slot, Slot::Bar(i) if !s.shows(i))) else { continue };
             let group = surface_no(slot) << 20 | GROUP;
             let px = |r: Rect| crate::surface::px(r, s.scale);
-            let node = Node { id: group, parent: 0, name: crate::views::title(&a.st, &f.what), role: None, r: px(f.rect), value: 0.0, text: None, secret: false, hidden: false };
+            let node = Node {
+                id: group,
+                parent: 0,
+                name: crate::views::title(&a.st, &f.what),
+                role: None,
+                r: px(f.rect),
+                value: 0.0,
+                text: None,
+                help: String::new(),
+                secret: false,
+                hidden: false,
+                enabled: true,
+            };
             out.nodes.push(node.clone());
+            // The music has two parts that have nothing to do with each other.
+            let offers = f.page.out.spots.iter().find(|s| s.zone == Zone::Offers).map(|s| px(s.r.offset(f.rect.x, f.rect.y)));
+            if let (Some(r), Some(mine)) = (offers, out.nodes.last_mut()) {
+                mine.name = tr("Now playing").into();
+                mine.r.w = r.x - mine.r.x;
+                out.nodes.push(Node { id: group & !GROUP | OFFERS, name: if a.st.lists { tr("Pinned playlists") } else { tr("Up next") }.into(), r, ..node.clone() });
+            }
             for p in f.page.order() {
                 let (Some(spot), Some(r)) = (f.page.spot(p), f.page.place(p)) else { continue };
+                // What only catches clicks between buttons is nothing to talk about.
+                if spot.label.is_empty() && matches!(spot.act, Act::None) {
+                    continue;
+                }
                 let field = match spot.act {
                     Act::Field(x) => Some(x),
                     _ => None,
                 };
                 let id = encode(slot, p);
-                if field.is_some() && field == a.st.field {
+                if field.is_some() && field == a.st.field && a.screens.is_own(s.input) == a.in_window() {
                     out.focus = id;
                 }
                 let hidden = matches!(p, Place::Body(_)) && !f.page.in_view(r);
                 out.nodes.push(Node {
                     id,
-                    parent: group,
+                    parent: if spot.zone == Zone::Offers { group & !GROUP | OFFERS } else { group },
                     name: if spot.detail.is_empty() { spot.label.clone() } else { format!("{}, {}", spot.label, spot.detail) },
                     role: Some(spot.role),
                     r: px(r.offset(f.rect.x, f.rect.y)),
                     value: spot.value,
-                    text: field.map(|x| if x == Field::WifiPassword { String::new() } else { a.st.draft(x).to_string() }),
-                    secret: field == Some(Field::WifiPassword),
+                    text: field.map(|x| if x.secret() { String::new() } else { a.st.draft(x).to_string() }),
+                    help: spot.help.clone(),
+                    secret: field.is_some_and(Field::secret),
                     hidden,
+                    enabled: !spot.off,
                 });
             }
         }
@@ -141,12 +180,13 @@ pub fn publish(a: &App) {
         (s.input, Rc::new(out))
     });
     let all: HashMap<_, _> = all.collect();
-    SNAPS.set(all);
+    let was = SNAPS.replace(all);
+    turned(a, &was);
     // The keyboard stays in the field while the arrows move through a list: say what is chosen.
     let chosen = match a.panel() {
         Some(What::Start) => a.st.results.get(a.st.selected).map(|h| format!("{}, {}", h.title, h.kind)),
         Some(What::Clips) => a.st.clips.get(a.st.selected).and_then(|id| a.st.stash.get(*id)).map(crate::views::clips::title),
-        Some(What::Switcher) => a.st.switch.get(a.st.selected).and_then(|h| a.st.wins.iter().find(|w| w.hwnd == *h)).map(|w| w.title.clone()),
+        Some(What::Switch) => a.st.switch.get(a.st.selected).map(|h| crate::views::switcher::spoken(&a.st, a.shown.panel.as_ref().map_or(0, |p| p.monitor), *h)),
         _ => None,
     };
     let chosen = chosen.unwrap_or_default();
@@ -155,12 +195,39 @@ pub fn publish(a: &App) {
         CHOSEN.set(chosen);
     }
 }
+/// Something was unfolded or folded up: say which, and what came out of it.
+fn turned(a: &App, was: &HashMap<isize, Rc<Snap>>) {
+    let folds = |s: &Snap| -> Vec<Node> { s.nodes.iter().filter(|n| matches!(n.role, Some(Role::Fold(_)))).cloned().collect() };
+    for (win, now) in SNAPS.with_borrow(|s| s.iter().map(|(w, s)| (*w, folds(s))).collect::<Vec<_>>()) {
+        let old = was.get(&win).map(|s| folds(s)).unwrap_or_default();
+        for n in now {
+            // On another page the same place is another thing, and none of them is open there.
+            let Some(Some(before)) = old.iter().find(|o| (o.id, &o.name) == (n.id, &n.name)).map(|o| o.role) else { continue };
+            if n.role == Some(before) {
+                continue;
+            }
+            let it: IRawElementProviderSimple = Item { win, id: n.id }.into();
+            unsafe {
+                let _ = UiaRaiseAutomationPropertyChangedEvent(&it, UIA_ExpandCollapseExpandCollapseStatePropertyId, &VARIANT::from(folded(before).0), &VARIANT::from(folded(n.role.unwrap()).0));
+            }
+            announce(a, &n.help);
+        }
+    }
+}
+fn folded(r: Role) -> ExpandCollapseState {
+    if r == Role::Fold(true) {
+        ExpandCollapseState_Expanded
+    } else {
+        ExpandCollapseState_Collapsed
+    }
+}
 /// Say something that has no place of its own, such as a notification.
 pub fn announce(a: &App, text: &str) {
     if text.is_empty() || !listening() {
         return;
     }
-    if let Some(s) = a.screens.iter().find(|s| s.m.id == a.st.monitor) {
+    let own = a.screens.own.as_ref().filter(|_| a.in_window());
+    if let Some(s) = own.or_else(|| a.screens.iter().find(|s| s.m.id == a.st.monitor)) {
         let root: IRawElementProviderSimple = Root { win: s.input }.into();
         unsafe {
             let _ = UiaRaiseNotificationEvent(&root, NotificationKind_Other, NotificationProcessing_ImportantMostRecent, &BSTR::from(text), &BSTR::from("smooth"));
@@ -169,6 +236,12 @@ pub fn announce(a: &App, text: &str) {
 }
 fn listening() -> bool {
     unsafe { UiaClientsAreListening().as_bool() }
+}
+/// Something has moved without being painted.
+pub fn moved(a: &App) {
+    if listening() {
+        publish(a);
+    }
 }
 /// The keyboard is somewhere else now.
 pub fn focused(a: &App) {
@@ -207,11 +280,15 @@ fn nothing<T>() -> Result<T> {
     Err(Error::empty())
 }
 fn on_screen(win: isize, r: Rect) -> UiaRect {
-    let mut w = RECT::default();
-    unsafe {
-        let _ = GetWindowRect(hwnd(win), &mut w);
-    }
-    UiaRect { left: (w.left as f32 + r.x) as f64, top: (w.top as f32 + r.y) as f64, width: r.w as f64, height: r.h as f64 }
+    let s = snap(win);
+    // An ordinary window may have been moved since it was painted.
+    let (x, y) = if s.window.is_some() {
+        let w = win::client(win);
+        (w.x, w.y)
+    } else {
+        (s.origin.0 as f32, s.origin.1 as f32)
+    };
+    UiaRect { left: (x + r.x) as f64, top: (y + r.y) as f64, width: r.w as f64, height: r.h as f64 }
 }
 fn ask(win: isize, id: usize, a: Ask) {
     win::push(Ev::Ask(win, id, a));
@@ -232,8 +309,8 @@ impl IRawElementProviderSimple_Impl for Root_Impl {
     }
     fn GetPropertyValue(&self, p: UIA_PROPERTY_ID) -> Result<VARIANT> {
         Ok(match p {
-            UIA_NamePropertyId => VARIANT::from(smooth_core::APP),
-            UIA_ControlTypePropertyId => VARIANT::from(UIA_PaneControlTypeId.0),
+            UIA_NamePropertyId => VARIANT::from(snap(self.win).window.as_deref().unwrap_or(smooth_core::NAME)),
+            UIA_ControlTypePropertyId => VARIANT::from(if snap(self.win).window.is_some() { UIA_WindowControlTypeId } else { UIA_PaneControlTypeId }.0),
             UIA_IsKeyboardFocusablePropertyId => VARIANT::from(true),
             _ => VARIANT::default(),
         })
@@ -286,7 +363,7 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
     }
 }
 
-#[implement(IRawElementProviderSimple, IRawElementProviderFragment, IInvokeProvider, IToggleProvider, ISelectionItemProvider, IRangeValueProvider, IValueProvider)]
+#[implement(IRawElementProviderSimple, IRawElementProviderFragment, IInvokeProvider, IToggleProvider, ISelectionItemProvider, IRangeValueProvider, IValueProvider, IExpandCollapseProvider)]
 struct Item {
     win: isize,
     id: usize,
@@ -311,11 +388,12 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
     fn GetPatternProvider(&self, p: UIA_PATTERN_ID) -> Result<IUnknown> {
         let role = self.get(|n| n.role)?;
         match (p, role) {
-            (UIA_InvokePatternId, Some(Role::Button | Role::Radio(_))) => IInvokeProvider::from(self.again()).cast(),
+            (UIA_InvokePatternId, Some(Role::Button | Role::Radio(_) | Role::Link)) => IInvokeProvider::from(self.again()).cast(),
             (UIA_TogglePatternId, Some(Role::Toggle(_))) => IToggleProvider::from(self.again()).cast(),
             (UIA_SelectionItemPatternId, Some(Role::Radio(_))) => ISelectionItemProvider::from(self.again()).cast(),
             (UIA_RangeValuePatternId, Some(Role::Slider)) => IRangeValueProvider::from(self.again()).cast(),
             (UIA_ValuePatternId, Some(Role::Field)) => IValueProvider::from(self.again()).cast(),
+            (UIA_ExpandCollapsePatternId, Some(Role::Fold(_))) => IExpandCollapseProvider::from(self.again()).cast(),
             _ => nothing(),
         }
     }
@@ -326,19 +404,23 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
             UIA_ControlTypePropertyId => VARIANT::from(
                 match n.role {
                     None => UIA_GroupControlTypeId,
-                    Some(Role::Button) => UIA_ButtonControlTypeId,
+                    Some(Role::Button | Role::Fold(_)) => UIA_ButtonControlTypeId,
                     Some(Role::Toggle(_)) => UIA_CheckBoxControlTypeId,
                     Some(Role::Radio(_)) => UIA_RadioButtonControlTypeId,
                     Some(Role::Slider) => UIA_SliderControlTypeId,
                     Some(Role::Field) => UIA_EditControlTypeId,
+                    Some(Role::Link) => UIA_HyperlinkControlTypeId,
+                    Some(Role::Text) => UIA_TextControlTypeId,
                 }
                 .0,
             ),
-            UIA_IsKeyboardFocusablePropertyId => VARIANT::from(n.role.is_some()),
+            UIA_IsKeyboardFocusablePropertyId => VARIANT::from(n.role.is_some_and(|r| r != Role::Text)),
             UIA_HasKeyboardFocusPropertyId => VARIANT::from(focus),
-            UIA_IsEnabledPropertyId | UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => VARIANT::from(true),
+            UIA_IsEnabledPropertyId => VARIANT::from(n.enabled),
+            UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => VARIANT::from(true),
             UIA_IsOffscreenPropertyId => VARIANT::from(n.hidden),
             UIA_IsPasswordPropertyId => VARIANT::from(n.secret),
+            UIA_HelpTextPropertyId if !n.help.is_empty() => VARIANT::from(n.help.as_str()),
             UIA_AutomationIdPropertyId => VARIANT::from(format!("{:x}", n.id).as_str()),
             _ => VARIANT::default(),
         })
@@ -403,6 +485,23 @@ impl IToggleProvider_Impl for Item_Impl {
         self.get(|n| if n.role == Some(Role::Toggle(true)) { ToggleState_On } else { ToggleState_Off })
     }
 }
+impl IExpandCollapseProvider_Impl for Item_Impl {
+    fn Expand(&self) -> Result<()> {
+        if self.ExpandCollapseState()? == ExpandCollapseState_Expanded {
+            return Ok(());
+        }
+        self.press()
+    }
+    fn Collapse(&self) -> Result<()> {
+        if self.ExpandCollapseState()? == ExpandCollapseState_Collapsed {
+            return Ok(());
+        }
+        self.press()
+    }
+    fn ExpandCollapseState(&self) -> Result<ExpandCollapseState> {
+        self.get(|n| n.role.map_or(ExpandCollapseState_LeafNode, folded))
+    }
+}
 impl ISelectionItemProvider_Impl for Item_Impl {
     fn Select(&self) -> Result<()> {
         self.press()
@@ -462,7 +561,7 @@ mod tests {
     use super::*;
     #[test]
     fn numbers_lead_back_to_places() {
-        let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(Island::ALL.iter().map(|i| Slot::Bar(*i)));
+        let slots = [Slot::Menu, Slot::Sheet, Slot::Pop, Slot::Centre].into_iter().chain(Island::ALL.iter().chain(&[Island::Start, Island::Tools]).map(|i| Slot::Bar(*i)));
         for s in slots {
             for p in [Place::Chrome(0), Place::Chrome(7), Place::Body(0), Place::Body(900)] {
                 assert_eq!(decode(encode(s, p)), Some((s, p)));

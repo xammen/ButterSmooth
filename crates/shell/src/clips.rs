@@ -1,22 +1,27 @@
 //! What was copied: keeping it, choosing from it, putting it where the user was writing, and offering
-//! a screenshot in the pill.
+//! a screenshot beside the clock.
+use crate::acts::At;
 use crate::app::{file, App, Tick};
-use crate::icons::BIG;
-use crate::jobs::Copied;
+use crate::cards::{self, Row, Swipe};
+use crate::fold::Gone;
+use crate::icons::{BIG, CARD_PICTURE, LARGE};
+use crate::input::Grab;
+use crate::jobs::{self, Copied};
 use crate::overlay::Slot;
 use crate::state::*;
-use crate::surface::Place;
+use crate::surface::{Cx, Place};
 use crate::take::{self, Load};
 use crate::ui::Ui;
 use crate::views::{clips, topic};
 use crate::win;
 use smooth_compose::Bitmap;
-use smooth_core::config::Island;
+use smooth_core::config::{Edge, Island};
 use smooth_core::edit::TextBox;
-use smooth_core::i18n::tr;
+use smooth_core::i18n::{plural, tr};
 use smooth_core::rect;
-use smooth_core::stash::{is_shot, Picture, Sort, StashKind};
+use smooth_core::stash::{is_shot, Picture, Sort, Source, StashKind};
 use smooth_platform::image::Pixels;
+use smooth_platform::ocr::Failed;
 use smooth_platform::{apps, clipboard, keys, util, wins};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -44,7 +49,12 @@ pub struct Taking {
     speed: f32,
     lean: f32,
 }
-/// A picture that is about to fly into the pill, and from where.
+impl Taking {
+    pub fn new(id: u64, look: Rc<Bitmap>, size: (f32, f32), at: (i32, i32)) -> Taking {
+        Taking { id, look, size, face: None, at, when: Instant::now(), speed: 0.0, lean: 0.0 }
+    }
+}
+/// A picture that is about to fly into the bar, and from where.
 pub struct Flight {
     pub picture: Rc<Bitmap>,
     pub at: (i32, i32),
@@ -53,12 +63,31 @@ pub struct Flight {
     pub fresh: bool,
 }
 /// How long a screenshot stays after somebody looked at it, and after a drag that came to nothing.
-const LINGER: Duration = Duration::from_millis(2500);
+pub const LINGER: Duration = Duration::from_millis(2500);
 const AGAIN: Duration = Duration::from_secs(5);
 /// The Snipping Tool tells about its screenshot too.
 const SNIPPING: &str = "Microsoft.ScreenSketch_";
-/// How many large pictures stay in memory while the list is open.
-const LARGE: usize = 12;
+/// How long what was deleted can be brought back.
+pub const UNDO: Duration = Duration::from_secs(6);
+/// How many pictures stay in memory while the row is open, beside those of the cards that are near: as large as a card, and as
+/// large as one is shown from close by.
+const SPARE: (usize, usize) = (16, 3);
+/// How far above or below the row a card has to be taken to come out of it.
+const LIFTS: f32 = 26.0;
+
+/// To which card a key goes from the one at `at`, of `n`, if it is one that does.
+pub fn along(k: VIRTUAL_KEY, ctrl: bool, at: usize, n: usize, page: usize) -> Option<usize> {
+    let last = n.saturating_sub(1);
+    Some(match k {
+        VK_LEFT if !ctrl => at.saturating_sub(1),
+        VK_RIGHT if !ctrl => (at + 1).min(last),
+        VK_PRIOR => at.saturating_sub(page),
+        VK_NEXT => (at + page).min(last),
+        VK_HOME => 0,
+        VK_END => last,
+        _ => return None,
+    })
+}
 
 impl App {
     /// Something was copied somewhere.
@@ -82,7 +111,16 @@ impl App {
                 self.forget_pictures(gone);
             }
         }
-        self.keep_as(c.kind, c.picture);
+        // Who has not gone anywhere yet stays with what is newest.
+        let begins = self.panel() == Some(&What::Clips) && self.st.selected == 0 && !self.st.pointing && !self.st.closer && self.st.picked.is_empty();
+        self.st.settled = true;
+        self.keep_as(c.kind, c.picture, c.source);
+        if begins {
+            self.st.selected = 0;
+        }
+        for s in &self.screens {
+            s.land(Island::Clips, self.motion);
+        }
         let Some(id) = self.st.stash.items.first().map(|i| i.id) else { return };
         if editing {
             self.sketch = Some(id);
@@ -91,10 +129,10 @@ impl App {
         }
     }
     pub fn keep(&mut self, k: StashKind) {
-        self.keep_as(k, None);
+        self.keep_as(k, None, None);
     }
-    fn keep_as(&mut self, k: StashKind, p: Option<Picture>) {
-        let gone = self.st.stash.push(k, util::now(), p);
+    fn keep_as(&mut self, k: StashKind, p: Option<Picture>, from: Option<Source>) {
+        let gone = self.st.stash.push_from(k, util::now(), p, from);
         self.forget_pictures(gone);
     }
     /// The list has changed, and these pictures are no longer in it.
@@ -104,8 +142,9 @@ impl App {
             let path = std::path::Path::new(&p);
             if path.starts_with(&ours) {
                 let mut icons = self.st.icons.borrow_mut();
-                icons.remove(&format!("preview:{p}"));
-                icons.remove(&format!("{BIG}{p}"));
+                for k in ["preview:", BIG, CARD_PICTURE, LARGE] {
+                    icons.remove(&format!("{k}{p}"));
+                }
                 let _ = std::fs::remove_file(path);
                 // Its folder goes with it; one that is not empty stays by itself.
                 if let Some(dir) = path.parent().filter(|d| *d != ours) {
@@ -123,13 +162,26 @@ impl App {
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
     }
-    /// Large pictures come in one by one while somebody goes through the list.
+    /// Large pictures come in one by one while somebody goes through the row. Once it is shut none of them stays.
     pub fn thin_out(&mut self) {
+        {
+            let near = self.st.row.ids.borrow();
+            let open = self.panel() == Some(&What::Clips);
+            let faces: Vec<&str> = near.iter().filter_map(|id| self.st.stash.get(*id)?.face()).collect();
+            let on = self.st.clips.get(self.st.selected).and_then(|id| self.st.stash.get(*id)?.face());
+            let mut icons = self.st.icons.borrow_mut();
+            let many = |icons: &std::collections::HashMap<String, Option<Rc<Bitmap>>>, k: &str| icons.keys().filter(|x| x.starts_with(k)).count();
+            if !open || many(&icons, CARD_PICTURE) > SPARE.0 {
+                icons.retain(|k, _| k.strip_prefix(CARD_PICTURE).is_none_or(|p| open && faces.contains(&p)));
+            }
+            if !open || many(&icons, LARGE) > SPARE.1 {
+                icons.retain(|k, _| k.strip_prefix(LARGE).is_none_or(|p| open && on == Some(p)));
+            }
+        }
         let shot = self.st.shot.and_then(|s| Some(format!("{BIG}{}", self.st.stash.get(s.id)?.face()?)));
-        let open = matches!(self.panel(), Some(What::Clips | What::Shot));
+        let open = self.panel() == Some(&What::Shot);
         let mut icons = self.st.icons.borrow_mut();
-        let n = icons.keys().filter(|k| k.starts_with(BIG)).count();
-        if !open && n > 0 || n > LARGE {
+        if !open && icons.keys().any(|k| k.starts_with(BIG)) {
             icons.retain(|k, _| !k.starts_with(BIG) || shot.as_ref() == Some(k));
         }
     }
@@ -138,89 +190,338 @@ impl App {
 
     /// Look up what the list shows, and stay with what was selected.
     pub fn list_clips(&mut self) {
-        let st = &mut self.st;
-        let on = st.clips.get(st.selected).copied();
-        st.clips = st.stash.find(st.draft(Field::Clips), st.sort);
-        let at = on.and_then(|o| st.clips.iter().position(|c| *c == o));
-        st.selected = at.unwrap_or(st.selected.min(st.clips.len().saturating_sub(1)));
+        self.st.relist();
         self.dirty |= topic::LISTS;
     }
     pub fn open_clips(&mut self) {
         self.st.drafts.insert(Field::Clips, TextBox::default());
+        // What could not be read last time is worth another try.
+        self.st.reading = self.st.reading.take().filter(|r| r.why.is_none());
         self.st.now = util::local_now();
+        (self.st.picked, self.st.anchor, self.st.pointing, self.st.settled) = (vec![], None, false, false);
+        self.st.steering = false;
         self.sort_clips(Sort::All);
         self.set_field(Some(Field::Clips));
     }
     pub fn sort_clips(&mut self, s: Sort) {
         self.st.sort = s;
+        self.st.settled = false;
         self.first_clip();
     }
     /// Another list: begin at its top.
     pub fn first_clip(&mut self) {
         self.st.clips.clear();
         self.list_clips();
-        self.st.selected = self.st.newest();
+        (self.st.selected, self.st.closer, self.st.pointing) = (0, false, false);
         self.reveal = true;
         self.dirty |= topic::VIEW;
     }
     /// The pointer has moved: what it is on is selected.
     pub fn point_clip(&mut self) {
-        if self.panel() != Some(&What::Clips) || self.shown.menu.is_some() {
+        // What is shown closer stays, or it would be gone on the way to its buttons.
+        if self.panel() != Some(&What::Clips) || self.shown.menu.is_some() || clips::closer(&self.st).is_some() {
             return;
         }
         let Some((h, slot, Some(place @ Place::Body(_)))) = self.hover else { return };
-        let Some(Act::Paste(id)) = self.screens.iter().find(|s| s.input == h).and_then(|s| s.spot(slot, place)).map(|(s, _)| s.act.clone()) else { return };
-        if let Some(i) = self.st.clips.iter().position(|c| *c == id).filter(|i| *i != self.st.selected) {
-            self.st.selected = i;
+        let Some(Act::StashRow(id) | Act::StashCheck(id)) = self.screens.iter().find(|s| s.input == h).and_then(|s| s.spot(slot, place)).map(|(s, _)| s.act.clone()) else { return };
+        if let Some(i) = self.st.clips.iter().position(|c| *c == id).filter(|i| *i != self.st.selected || !self.st.pointing) {
+            (self.st.selected, self.st.pointing) = (i, true);
             self.dirty |= topic::VIEW;
         }
     }
-    /// The keyboard in the list; `false` when the key means nothing there.
+    /// The keyboard in the row; `false` when the key means nothing there.
     pub fn clips_key(&mut self, k: VIRTUAL_KEY, ctrl: bool) -> bool {
         if self.panel() != Some(&What::Clips) || self.focus.is_some() || self.shown.menu.is_some() {
             return false;
         }
         let (n, at) = (self.st.clips.len(), self.st.selected);
-        let grid = self.st.sort == Sort::Pictures;
-        let row = if grid { clips::COLS } else { 1 };
-        let last = n.saturating_sub(1);
         let on = self.st.clips.get(at).copied();
-        let to = match k {
-            VK_UP if at >= row => at - row,
-            // The last row may be a short one.
-            VK_DOWN if at / row < last / row => (at + row).min(last),
-            VK_UP | VK_DOWN => at,
-            VK_LEFT if grid => at.saturating_sub(1),
-            VK_RIGHT if grid => (at + 1).min(last),
-            VK_PRIOR => at.saturating_sub(row * clips::PAGE),
-            VK_NEXT => (at + row * clips::PAGE).min(last),
-            VK_HOME if ctrl => 0,
-            VK_END if ctrl => last,
-            VK_TAB if ctrl => {
-                let i = Sort::ALL.iter().position(|s| *s == self.st.sort).unwrap_or(0);
-                self.sort_clips(Sort::ALL[(i + 1) % Sort::ALL.len()]);
-                return true;
-            }
-            _ => {
-                let Some(id) = on else { return false };
-                let text = self.st.drafts.get(&Field::Clips);
-                let act = match k {
-                    VK_RETURN if ctrl => Act::StashCopy(id),
-                    VK_RETURN => Act::Paste(id),
-                    VK_P if ctrl => Act::StashPin(id),
-                    // These belong to the text of the search as long as they can do something there.
-                    VK_C if ctrl && text.is_none_or(|t| t.selected().is_empty()) => Act::StashCopy(id),
-                    VK_DELETE if text.is_none_or(|t| t.selected().is_empty() && t.caret == t.len()) => Act::StashDelete(id),
+        let shift = win::held(VK_SHIFT);
+        let selecting = !self.st.picked.is_empty();
+        // The search keeps the keys that do something to its text.
+        let text = self.st.drafts.get(&Field::Clips);
+        let marked = text.is_some_and(|t| !t.selected().is_empty());
+        let empty = text.is_none_or(|t| t.text.is_empty());
+        let at_end = text.is_none_or(|t| t.caret == t.len());
+        // The side of the row on which one is shown closer.
+        let (open, shut) = if self.st.cfg.bar.edge == Edge::Bottom { (VK_UP, VK_DOWN) } else { (VK_DOWN, VK_UP) };
+        let closer = self.st.closer;
+        let to = match along(k, ctrl, at, n, self.page_of_cards()) {
+            Some(to) => to,
+            None => {
+                match (k, on) {
+                    (VK_TAB, _) => self.next_sort(!shift),
+                    (VK_A, _) if ctrl && empty => self.pick_all(),
+                    (VK_Z, _) if ctrl && !self.st.deleted.is_empty() => self.undo_delete(),
+                    (VK_SPACE, Some(id)) if ctrl => self.pick_clip(id),
+                    (VK_SPACE, Some(id)) if empty || self.st.steering => self.look_closer(id),
+                    (VK_UP | VK_DOWN, None) => {}
+                    (k, Some(id)) if k == open && !closer || k == shut && closer => self.look_closer(id),
+                    (VK_UP | VK_DOWN, _) => {}
+                    (VK_RETURN, _) if selecting && ctrl => self.copy_picked(),
+                    (VK_RETURN, _) if selecting => self.paste_picked(),
+                    (VK_C, _) if ctrl && selecting && !marked => self.copy_picked(),
+                    (VK_P, _) if ctrl && selecting => self.pin_picked(),
+                    (VK_DELETE, _) if selecting && !marked => {
+                        let ids = self.st.picked.clone();
+                        self.delete(&ids);
+                    }
+                    (_, Some(id)) => {
+                        let act = match k {
+                            VK_RETURN if ctrl => Act::StashCopy(id),
+                            VK_RETURN => Act::Paste(id),
+                            VK_P if ctrl => Act::StashPin(id),
+                            VK_C if ctrl && !marked => Act::StashCopy(id),
+                            // It belongs to the text of the search as long as it can do something there.
+                            VK_DELETE if !marked && at_end => Act::StashDelete(id),
+                            VK_APPS | VK_F10 if k == VK_APPS || shift => Act::Open(What::Menu(Menu::Stash(id))),
+                            _ => return false,
+                        };
+                        let here = self.at_card().unwrap_or_else(|| self.keyboard());
+                        self.act(act, here);
+                    }
                     _ => return false,
-                };
-                self.act(act, self.keyboard());
+                }
                 return true;
             }
         };
-        self.st.selected = to;
+        if shift && !self.st.clips.is_empty() {
+            self.st.anchor = self.st.anchor.filter(|_| selecting).or(on);
+            if let Some(&id) = self.st.clips.get(to) {
+                self.pick_range(id);
+            }
+        }
+        (self.st.selected, self.st.pointing, self.st.steering) = (to, false, true);
         self.reveal = true;
         self.dirty |= topic::VIEW;
         true
+    }
+    /// How many cards can be seen at once.
+    fn page_of_cards(&self) -> usize {
+        let wide = self.front().and_then(|(n, slot)| Some(self.screens[n].surface(slot)?.page.cards()?.area().w));
+        wide.map_or(1, |w| (w / clips::PITCH) as usize).max(1)
+    }
+    /// The chosen card, as the place from which something opens.
+    fn at_card(&self) -> Option<At> {
+        let (n, slot) = self.front()?;
+        let (_, r) = self.screens[n].spot(slot, Place::Body(self.st.selected))?;
+        Some(At { monitor: self.screens[n].m.id, slot, from: r, x: r.cx(), y: r.cy() })
+    }
+    /// The filter beside the one that is on.
+    fn next_sort(&mut self, on: bool) {
+        let all: Vec<Sort> = clips::sorts(&self.st).collect();
+        let i = all.iter().position(|s| *s == self.st.sort).unwrap_or(0);
+        self.sort_clips(all[(i + if on { 1 } else { all.len() - 1 }) % all.len()]);
+    }
+    /// See one from close by, or no longer.
+    pub fn look_closer(&mut self, id: u64) {
+        let same = self.st.clips.get(self.st.selected) == Some(&id);
+        if let Some(i) = self.st.clips.iter().position(|c| *c == id) {
+            self.st.selected = i;
+        }
+        self.st.closer = !(self.st.closer && same);
+        if self.st.closer {
+            self.st.picked.clear();
+        }
+        self.reveal = true;
+        self.dirty |= topic::VIEW;
+    }
+    /// `false`: there was nothing to look away from.
+    pub fn look_away(&mut self) -> bool {
+        let was = self.panel() == Some(&What::Clips) && self.shown.menu.is_none() && clips::closer(&self.st).is_some();
+        if was {
+            self.st.closer = false;
+            self.dirty |= topic::VIEW;
+        }
+        was
+    }
+
+    // The row under a hand.
+
+    fn row<R>(&mut self, n: usize, slot: Slot, f: impl FnOnce(&Cx, &mut Row, &mut Gone) -> R) -> Option<R> {
+        self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.row(|r, gone| f(cx, r, gone)))?
+    }
+    pub fn has_row(&self, n: usize, slot: Slot) -> bool {
+        self.screens[n].surface(slot).is_some_and(|s| s.page.cards().is_some())
+    }
+    pub fn on_row(&self, n: usize, slot: Slot, x: f32, y: f32) -> bool {
+        self.screens[n].surface(slot).is_some_and(|s| s.page.cards().is_some_and(|r| r.area().contains(x - s.rect.x, y - s.rect.y)))
+    }
+    /// `true`: it was on its way.
+    pub fn stop_row(&mut self, n: usize, slot: Slot) -> bool {
+        self.row(n, slot, |cx, r, _| r.moves() && r.hold(cx).is_ok()).unwrap_or(false)
+    }
+    /// Whether a hand can move it, or all of it is in sight.
+    pub fn row_gives(&mut self, n: usize, slot: Slot) -> bool {
+        self.row(n, slot, |_, r, _| r.limit() > 0.0).unwrap_or(false)
+    }
+    /// It hangs on the pointer from now on, which was put on it at `from`.
+    pub fn take_row(&mut self, n: usize, slot: Slot, from: f32, id: Option<u64>, x: f32) {
+        let Some(Ok(at)) = self.row(n, slot, |cx, r, _| r.hold(cx)) else { return };
+        self.grab = Grab::Row(Swipe::new(from, at), slot, id);
+        self.pull_row(n, x);
+    }
+    fn pull_row(&mut self, n: usize, x: f32) {
+        let Grab::Row(swipe, slot, _) = &mut self.grab else { return };
+        let (to, slot) = (swipe.to(x), *slot);
+        self.row(n, slot, |cx, r, gone| r.pull(cx, to, gone));
+        self.row_moved();
+    }
+    pub fn drag_row(&mut self, n: usize, x: f32, y: f32) {
+        let Grab::Row(_, slot, id) = &self.grab else { return };
+        let (slot, id, scale) = (*slot, *id, self.screens[n].scale);
+        // Far enough from the row it is about the card, and that goes along with the pointer.
+        let away = self.screens[n].surface(slot).and_then(|s| Some(s.page.cards()?.area().offset(s.rect.x, s.rect.y))).is_some_and(|a| y < a.y - LIFTS || y > a.bottom() + LIFTS);
+        if let Some(id) = id.filter(|_| away) {
+            self.grab = Grab::None;
+            self.throw_row(n, slot, 0.0);
+            self.point(n, None);
+            return self.take_out(id, scale);
+        }
+        self.pull_row(n, x);
+    }
+    pub fn throw_row(&mut self, n: usize, slot: Slot, speed: f32) {
+        self.row(n, slot, |cx, r, gone| r.throw(cx, speed, gone));
+        self.row_moved();
+    }
+    /// `by`: how many steps of the wheel to the right.
+    pub fn wheel_row(&mut self, n: usize, slot: Slot, place: Option<Place>, by: f32, at: (f32, f32)) -> bool {
+        // Above what is shown closer it goes from one to the next.
+        if clips::closer(&self.st).is_some() && !matches!(place, Some(Place::Body(_))) {
+            let to = self.st.selected as f32 + if by.abs() >= 1.0 { by.signum() } else { 0.0 };
+            self.st.selected = to.clamp(0.0, self.st.clips.len().saturating_sub(1) as f32) as usize;
+            self.reveal = true;
+            self.dirty |= topic::VIEW;
+            return true;
+        }
+        self.row(n, slot, |cx, r, gone| r.wheel(cx, by * clips::PITCH, gone));
+        self.row_moved();
+        self.hover = None;
+        self.point(n, Some(at));
+        self.point_clip();
+        true
+    }
+    /// Pictures may be wanted by the cards that came into sight, and some cards may have to wait.
+    pub fn row_moved(&mut self) {
+        if self.panel() != Some(&What::Clips) {
+            return;
+        }
+        if !self.st.wanted.borrow().is_empty() {
+            self.dirty |= topic::ICONS;
+        }
+        if cards::behind(&self.st) {
+            self.after(Tick::Cards, 4);
+        }
+    }
+    /// The next few of them.
+    pub fn catch_up(&mut self) {
+        if self.panel() != Some(&What::Clips) {
+            return;
+        }
+        if let Some((n, slot)) = self.shown.panel.as_ref().and_then(|p| self.screens.iter().position(|s| s.m.id == p.monitor)).map(|n| (n, Slot::Pop)) {
+            self.row(n, slot, |cx, r, gone| r.catch_up(cx, gone));
+            self.row_moved();
+        }
+    }
+
+    // Selecting several, and deleting.
+
+    pub fn click_clip(&mut self, id: u64) {
+        if win::held(VK_CONTROL) {
+            self.pick_clip(id);
+        } else if win::held(VK_SHIFT) {
+            self.pick_range(id);
+        } else if !self.st.picked.is_empty() {
+            self.pick_clip(id);
+        } else if self.st.closer && self.st.clips.get(self.st.selected) != Some(&id) {
+            self.look_closer(id);
+            self.st.closer = true;
+        } else {
+            self.paste(id);
+        }
+    }
+    pub fn pick_clip(&mut self, id: u64) {
+        self.st.toggle_pick(id);
+        self.picked_changed();
+    }
+    fn pick_range(&mut self, id: u64) {
+        self.st.pick_to(id);
+        self.picked_changed();
+    }
+    pub fn pick_all(&mut self) {
+        self.st.picked = self.st.clips.clone();
+        self.st.anchor = self.st.picked.first().copied();
+        self.picked_changed();
+    }
+    pub fn unpick(&mut self) {
+        self.st.picked.clear();
+        self.st.anchor = None;
+        self.picked_changed();
+    }
+    fn picked_changed(&mut self) {
+        self.st.settled = true;
+        self.st.closer &= self.st.picked.is_empty();
+        self.dirty |= topic::LISTS | topic::VIEW;
+        let n = self.st.picked.len() as u64;
+        if n > 0 {
+            crate::uia::announce(self, &plural(n, "selected item", "selected items"));
+        }
+    }
+    /// The selected ones, in the order in which they are shown.
+    fn picked_in_order(&self) -> Vec<u64> {
+        self.st.clips.iter().copied().filter(|c| self.st.picked.contains(c)).collect()
+    }
+    pub fn paste_picked(&mut self) {
+        if let Some(t) = self.st.stash.joined(&self.picked_in_order()) {
+            self.paste_kind(StashKind::Text(t));
+        }
+    }
+    pub fn copy_picked(&mut self) {
+        if let Some(t) = self.st.stash.joined(&self.picked_in_order()) {
+            self.copy_kind(StashKind::Text(t));
+        }
+    }
+    /// Keep them all, or none of them if all are kept already.
+    pub fn pin_picked(&mut self) {
+        let picked = self.st.picked.clone();
+        let all = picked.iter().all(|id| self.st.stash.get(*id).is_some_and(|i| i.pinned));
+        self.st.stash.items.iter_mut().filter(|i| picked.contains(&i.id)).for_each(|i| i.pinned = !all);
+        self.st.settled = true;
+        self.forget_pictures(vec![]);
+    }
+    /// Gone from the list at once, and for good after a moment.
+    pub fn delete(&mut self, ids: &[u64]) {
+        if !self.st.take_clips(ids) {
+            return;
+        }
+        self.later(Tick::Forget, UNDO.as_millis() as u64);
+        // Lists it anew, takes a screenshot on offer away, and writes the list down without them.
+        self.forget_pictures(vec![]);
+        let n = self.st.deleted.iter().map(|d| d.len() as u64).sum();
+        crate::uia::announce(self, &plural(n, "item deleted", "items deleted"));
+    }
+    /// All but what is kept.
+    pub fn clear_clips(&mut self) {
+        let ids: Vec<u64> = self.st.stash.items.iter().filter(|i| !i.pinned).map(|i| i.id).collect();
+        self.delete(&ids);
+    }
+    pub fn undo_delete(&mut self) {
+        if self.st.deleted.is_empty() {
+            return;
+        }
+        self.cancel(Tick::Forget);
+        self.st.bring_back();
+        self.forget_pictures(vec![]);
+    }
+    /// The moment to bring it back has passed.
+    pub fn forget_deleted(&mut self) {
+        self.cancel(Tick::Forget);
+        let gone = self.st.stash.empty_trash();
+        if std::mem::take(&mut self.st.deleted).is_empty() && gone.is_empty() {
+            return;
+        }
+        self.st.settled = true;
+        self.forget_pictures(gone);
     }
 
     // Using it.
@@ -246,20 +547,70 @@ impl App {
     }
     pub fn copy_item(&mut self, id: u64) {
         let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) else { return };
+        self.copy_kind(k);
+    }
+    fn copy_kind(&mut self, k: StashKind) {
         if self.put(&k) {
             self.keep(k);
             self.close(true);
             self.say(tr("Copied"), "");
         }
     }
+    /// Read the words in a picture, because somebody asked for them.
+    pub fn read_item(&mut self, id: u64) {
+        let Some(StashKind::Image(p)) = self.st.stash.get(id).map(|i| &i.kind) else { return };
+        if self.st.reading.as_ref().is_some_and(|r| r.id == id && r.why.is_none()) {
+            return;
+        }
+        jobs::read_picture(&self.link, id, p.clone());
+        self.st.reading = Some(Reading { id, why: None });
+        self.dirty |= topic::VIEW;
+    }
+    pub fn picture_read(&mut self, id: u64, found: Result<String, Failed>) {
+        if self.st.reading.as_ref().is_some_and(|r| r.id == id) {
+            self.st.reading = None;
+            self.dirty |= topic::VIEW;
+        }
+        let why = match found {
+            Ok(t) if !t.trim().is_empty() => {
+                if !self.copy(&t) {
+                    return;
+                }
+                // The beginning of it, to see that it is the right one.
+                let start: String = t.lines().collect::<Vec<_>>().join(" · ").chars().take(160).collect();
+                self.keep(StashKind::Text(t));
+                if matches!(self.panel(), Some(What::Clips | What::Shot)) {
+                    self.close(true);
+                }
+                return self.say(tr("Text copied"), &start);
+            }
+            Ok(_) => NoWords::None,
+            Err(Failed::NoLanguage) => NoWords::NoLanguage,
+            Err(Failed::Unreadable(e)) => NoWords::Unreadable(e),
+        };
+        let (title, more) = why.says();
+        // Where it was asked for, if that is still in front of the user.
+        let there = self.panel() == Some(&What::Clips) && clips::closer(&self.st).is_some_and(|i| i.id == id);
+        if there {
+            crate::uia::announce(self, &format!("{title} {more}"));
+            self.st.reading = Some(Reading { id, why: Some(why) });
+            self.dirty |= topic::VIEW;
+        } else {
+            self.say(title, &more);
+        }
+    }
+
     /// Copy it, go back to the window the user was in, and press Ctrl+V there.
     pub fn paste(&mut self, id: u64) {
         let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) else { return };
+        self.paste_kind(k);
+    }
+    fn paste_kind(&mut self, k: StashKind) {
         let to = self.before();
         // Windows does not pass keys on to a program that may do more than we may.
         let blocked = to == 0 || !wins::exists(to) || wins::is_shell(wins::pid(util::hwnd(to))) || wins::elevated(wins::pid(util::hwnd(to))) && !wins::elevated(std::process::id());
         if blocked || self.run.hands_off {
-            return self.copy_item(id);
+            return self.copy_kind(k);
         }
         // Moving up is for when nobody is looking any more.
         self.close(false);
@@ -278,7 +629,7 @@ impl App {
             wins::activate(p.to);
         }
         if p.since.elapsed() > Duration::from_secs(3) || !wins::exists(p.to) {
-            return self.say(tr("Copied"), tr("Ctrl+V puts it where you want it"));
+            return self.say(tr("Copied"), tr("Press Ctrl+V to paste it"));
         }
         if wins::foreground() != p.to {
             p.there = None;
@@ -319,7 +670,7 @@ impl App {
         self.flight = away.then(|| Flight { picture: b, at: self.pointer(), width: 230.0, fresh: true });
         self.dirty |= topic::PILL | topic::NOTES;
     }
-    /// The pill knows where the picture goes, so off it flies.
+    /// The bar knows where the picture goes, so off it flies.
     pub fn take_off(&mut self) {
         let Some(f) = self.flight.take() else { return };
         let m = util::monitor_at(f.at.0, f.at.1);
@@ -334,7 +685,7 @@ impl App {
         self.dirty |= topic::PILL;
         for screen in &mut self.screens {
             if screen.end_flight() {
-                screen.land(Island::Pill, self.motion);
+                screen.land(Island::Status, self.motion);
             }
         }
     }
@@ -351,7 +702,7 @@ impl App {
     pub fn shot_expires(&mut self) {
         let now = Instant::now();
         let Some(s) = self.st.shot.filter(|s| s.until <= now) else { return };
-        let looking = self.panel() == Some(&What::Shot) || self.taking.is_some() || matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _)));
+        let looking = self.panel() == Some(&What::Shot) || self.taking.is_some() || self.st.on_chip == Some(smooth_core::centre::Thing::Shot);
         if looking {
             self.st.shot = Some(Shot { until: now + LINGER, ..s });
         } else {
@@ -368,7 +719,7 @@ impl App {
             self.thin_out();
         }
     }
-    /// Is this the Snipping Tool telling what the pill already shows?
+    /// Is this the Snipping Tool telling what is shown already?
     pub fn told_by_shot(&self, aumid: &str) -> bool {
         aumid.starts_with(SNIPPING) && self.shots.recent(Instant::now())
     }
@@ -384,6 +735,9 @@ impl App {
     // Dragging it into another program.
 
     pub fn take_out(&mut self, id: u64, scale: f32) {
+        if id == crate::adding::BLOCK {
+            return self.take_block(scale);
+        }
         let Some(item) = self.st.stash.get(id).cloned() else { return };
         let load = match &item.kind {
             StashKind::Text(t) | StashKind::Code { code: t, .. } => Load::Text(t.clone()),
@@ -391,7 +745,7 @@ impl App {
             StashKind::Image(p) => Load::Files(vec![p.clone()]),
         };
         // What hangs on the pointer: the picture, or a scrap with the text or the name on it.
-        let face = item.face().and_then(|p| [BIG, "preview:"].iter().find_map(|k| self.st.icons.borrow().get(&format!("{k}{p}")).cloned().flatten()));
+        let face = item.face().and_then(|p| [BIG, CARD_PICTURE, "preview:"].iter().find_map(|k| self.st.icons.borrow().get(&format!("{k}{p}")).cloned().flatten()));
         let (w, h) = match &face {
             Some(b) => {
                 let k = (200.0 / b.w as f32).min(150.0 / b.h as f32).min(1.0);
@@ -409,9 +763,9 @@ impl App {
                     p.stroke(a, 12.0, 1.0, st.pal.line);
                 }
                 None => {
-                    let mut ui = Ui::new(p, st, crate::ui::Ctx { apps: 0, monitor, w, h });
+                    let mut ui = Ui::new(p, st, crate::ui::Ctx { docked: false, apps: 0, monitor, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true });
                     let c = ui.c;
-                    ui.p.fill(a, 13.0, if c.dark { smooth_core::color::rgb(0x26262b) } else { smooth_core::color::rgb(0xf6f6f8) });
+                    ui.p.fill(a, 13.0, smooth_core::theme::over(c.card, c.solid));
                     let mut r = a.inset(7.0, 7.0);
                     clips::tile(&ui, &item, r.cut_left(30.0), 9.0);
                     r.cut_left(9.0);
@@ -424,13 +778,13 @@ impl App {
         win::capture(None);
         // Back to the program the user came from, which is often where it goes.
         self.close(true);
-        // It is on the pointer now, and no longer in the pill.
+        // It is on the pointer now, and no longer in the bar.
         if let Some(s) = self.st.shot.as_mut().filter(|s| s.id == id) {
             s.away = true;
             self.stop_flight();
             self.dirty |= topic::PILL;
         }
-        self.taking = Some(Taking { id, look: Bitmap::new(pw, ph, bgra), size: (w, h), face, at: self.pointer(), when: Instant::now(), speed: 0.0, lean: 0.0 });
+        self.taking = Some(Taking { face, ..Taking::new(id, Bitmap::new(pw, ph, bgra), (w, h), self.pointer()) });
         self.aside();
         self.hang();
         if self.run.hands_off || !take::start(&self.link, load) {
@@ -464,7 +818,7 @@ impl App {
             self.hang();
         }
     }
-    fn hang(&mut self) {
+    pub fn hang(&mut self) {
         let Some(t) = &self.taking else { return };
         for s in &mut self.screens {
             let _ = s.hold(self.motion, &t.look, t.size, t.at, t.lean);
@@ -475,7 +829,7 @@ impl App {
         let Some(t) = self.taking.take() else { return };
         self.cancel(Tick::Level);
         let shot = self.st.shot.filter(|s| s.id == t.id);
-        // A screenshot nobody wanted returns to the pill.
+        // A screenshot nobody wanted returns to the bar.
         let back = t.face.filter(|_| shot.is_some() && !yes && !self.motion.flight().is_zero());
         for s in &mut self.screens {
             s.let_go(self.motion, back.is_none());
@@ -490,5 +844,8 @@ impl App {
             }
         }
         self.aside();
+        if t.id == crate::adding::BLOCK {
+            self.block_dropped(yes);
+        }
     }
 }

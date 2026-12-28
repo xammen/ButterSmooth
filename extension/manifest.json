@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_name__",
+  "description": "__MSG_about__",
+  "version": "1.1.0",
+  "default_locale": "en",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtV/w4Hzn0HXU8D9VPWt/D9woxfyPj/dK/qc6UycoEqeiLLYdDV2D83ZGFTaBZU3JoCc9jzYZlyBmQjWwLBME/oLcMh4zCLY1xJvkqc9ZSSjGrhfqPDPISqy1aEYOGYE2eZAtnENBaTbc7lK33I4TDlj6IAlfsSZkEFnzxjJNdzp5A8VSa4ty8FkIBMeC5W9kYGdxthSARYRXr6jqigiMQrx9nr5QfvFJanM3t4yivpaJHUeCo6pNpNfp5y5xyPfRSqNaFUnQ5Kcdmf64joWaQQ2X1C6ttS77JaYAdbxM5AEnR5eXZvl2wKGJJavvv2sXpXtvUnggksPEbt+xYUNqDwIDAQAB",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "permissions": [
+    "nativeMessaging",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://music.youtube.com/*"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://music.youtube.com/*"
+      ],
+      "js": [
+        "page.js"
+      ],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://music.youtube.com/*"
+      ],
+      "js": [
+        "link.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}

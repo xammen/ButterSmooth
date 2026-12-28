@@ -1,4 +1,12 @@
-//! A single-line text field without the drawing. Positions count characters, not bytes.
+//! A text field without the drawing, of one line or of several. Positions count characters, not bytes.
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Preedit {
+    /// Text being composed by an input method, shown inline at the caret.
+    pub text: String,
+    /// Caret position inside `text`, in characters.
+    pub cursor: usize,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextBox {
@@ -6,6 +14,10 @@ pub struct TextBox {
     pub caret: usize,
     /// The other end of the selection.
     pub anchor: usize,
+    /// Active input-method composition, not yet committed to `text`.
+    pub preedit: Option<Preedit>,
+    /// It may have line breaks.
+    pub lines: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,7 +33,11 @@ pub enum Move {
 impl TextBox {
     pub fn new(text: &str) -> Self {
         let n = text.chars().count();
-        Self { text: text.into(), caret: n, anchor: n }
+        Self { text: text.into(), caret: n, anchor: n, preedit: None, lines: false }
+    }
+    /// One with room for more than a line.
+    pub fn tall(text: &str) -> Self {
+        Self { lines: true, ..Self::new(text) }
     }
     pub fn len(&self) -> usize {
         self.text.chars().count()
@@ -29,8 +45,11 @@ impl TextBox {
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
+    pub fn composing(&self) -> bool {
+        self.preedit.as_ref().is_some_and(|p| !p.text.is_empty())
+    }
     pub fn set(&mut self, text: &str) {
-        *self = Self::new(text);
+        *self = Self { lines: self.lines, ..Self::new(text) };
     }
     pub fn selection(&self) -> (usize, usize) {
         (self.caret.min(self.anchor), self.caret.max(self.anchor))
@@ -43,19 +62,67 @@ impl TextBox {
     pub fn before(&self, at: usize) -> String {
         self.text.chars().take(at).collect()
     }
+    /// Text as it should be drawn, with any active composition inserted at the caret.
+    pub fn display_text(&self) -> String {
+        let Some(p) = self.preedit.as_ref().filter(|p| !p.text.is_empty()) else {
+            return self.text.clone();
+        };
+        let tail: String = self.text.chars().skip(self.caret).collect();
+        self.before(self.caret) + &p.text + &tail
+    }
+    /// Caret position inside `display_text()`, in characters.
+    pub fn display_caret(&self) -> usize {
+        match self.preedit.as_ref().filter(|p| !p.text.is_empty()) {
+            Some(p) => self.caret + p.cursor.min(p.text.chars().count()),
+            None => self.caret,
+        }
+    }
+    /// Character range of the active composition inside `display_text()`.
+    pub fn preedit_range(&self) -> Option<(usize, usize)> {
+        let p = self.preedit.as_ref().filter(|p| !p.text.is_empty())?;
+        Some((self.caret, self.caret + p.text.chars().count()))
+    }
+    fn clean_line(s: &str) -> String {
+        s.trim_end_matches(['\r', '\n']).replace("\r\n", " ").chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+    }
+    /// Update the inline input-method composition. An empty string clears it.
+    pub fn set_preedit(&mut self, s: &str, cursor: usize) {
+        let clean = Self::clean_line(s);
+        if clean.is_empty() {
+            self.preedit = None;
+            return;
+        }
+        let (a, b) = self.selection();
+        if a != b {
+            self.replace(a, b, "");
+        }
+        let n = clean.chars().count();
+        self.preedit = Some(Preedit { text: clean, cursor: cursor.min(n) });
+    }
+    /// Commit composed text from an input method and end the composition.
+    pub fn commit_preedit(&mut self, s: &str) {
+        self.preedit = None;
+        if !s.is_empty() {
+            self.insert(s);
+        }
+    }
+    pub fn end_preedit(&mut self) {
+        self.preedit = None;
+    }
     fn replace(&mut self, a: usize, b: usize, with: &str) {
         let tail: String = self.text.chars().skip(b).collect();
         self.text = self.before(a) + with + &tail;
         self.caret = a + with.chars().count();
         self.anchor = self.caret;
+        self.preedit = None;
     }
     pub fn insert(&mut self, s: &str) {
-        // One line only: pasted line breaks become spaces.
-        let clean: String = s.trim_end_matches(['\r', '\n']).replace("\r\n", " ").chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        // In one line pasted line breaks become spaces.
+        let clean = if self.lines { s.replace("\r\n", "\n").chars().map(|c| if c.is_control() && c != '\n' && c != '\t' { ' ' } else { c }).collect() } else { Self::clean_line(s) };
         let (a, b) = self.selection();
         // Nothing that is typed here is longer; a whole log pasted by mistake is.
-        const MOST: usize = 2000;
-        let clean: String = clean.chars().take(MOST.saturating_sub(self.len() - (b - a))).collect();
+        let most: usize = if self.lines { 200_000 } else { 2000 };
+        let clean: String = clean.chars().take(most.saturating_sub(self.len() - (b - a))).collect();
         self.replace(a, b, &clean);
     }
     fn to(&self, m: Move) -> usize {
@@ -87,6 +154,7 @@ impl TextBox {
         }
     }
     pub fn go(&mut self, m: Move, select: bool) {
+        self.preedit = None;
         let (a, b) = self.selection();
         self.caret = match m {
             // Arrow keys drop a selection at its edge.
@@ -99,16 +167,19 @@ impl TextBox {
         }
     }
     pub fn place(&mut self, at: usize, select: bool) {
+        self.preedit = None;
         self.caret = at.min(self.len());
         if !select {
             self.anchor = self.caret;
         }
     }
     pub fn select_all(&mut self) {
+        self.preedit = None;
         (self.anchor, self.caret) = (0, self.len());
     }
     /// Delete the selection, or what `m` jumps over.
     pub fn delete(&mut self, m: Move) {
+        self.preedit = None;
         let (a, b) = self.selection();
         if a != b {
             return self.replace(a, b, "");
@@ -149,5 +220,46 @@ mod tests {
         assert_eq!(t.text, "one 3");
         t.insert("a\r\nb");
         assert_eq!(t.text, "one a b3");
+    }
+    #[test]
+    fn several_lines() {
+        let mut t = TextBox::tall("a");
+        t.insert("\r\nb\tc\u{7}");
+        assert_eq!((t.text.as_str(), t.caret), ("a\nb\tc ", 6));
+        t.set("x");
+        t.insert("\n");
+        assert_eq!(t.text, "x\n");
+    }
+    #[test]
+    fn ime_composition_and_commit() {
+        let mut t = TextBox::new("明天看牙");
+        t.place(2, false);
+        t.set_preedit("xia'wu", 6);
+        assert!(t.composing());
+        assert_eq!(t.text, "明天看牙");
+        assert_eq!(t.display_text(), "明天xia'wu看牙");
+        assert_eq!(t.display_caret(), 8);
+        assert_eq!(t.preedit_range(), Some((2, 8)));
+
+        t.commit_preedit("下午");
+        assert!(!t.composing());
+        assert_eq!(t.text, "明天下午看牙");
+        assert_eq!(t.display_text(), "明天下午看牙");
+        assert_eq!(t.caret, 4);
+        assert_eq!(t.preedit_range(), None);
+    }
+    #[test]
+    fn ime_replaces_selection_and_clears_on_cancel() {
+        let mut t = TextBox::new("hello world");
+        t.go(Move::WordLeft, true);
+        t.set_preedit("shi'jie", 3);
+        assert_eq!(t.text, "hello ");
+        assert_eq!(t.display_text(), "hello shi'jie");
+        assert_eq!(t.display_caret(), 9);
+        t.end_preedit();
+        assert!(!t.composing());
+        assert_eq!(t.display_text(), "hello ");
+        t.set_preedit("", 0);
+        assert!(!t.composing());
     }
 }

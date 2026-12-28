@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>REPLICA</title>
+<!-- The two switches as Discord has them, for `discord::tests::a_replica_…`. `?fr-old`: language, and `old` with the classes of the
+     client that is a browser inside, `new` with the ids of Discord 2, `call` with the button that leaves a call too, `odd` with a third
+     switch of the kind. The title says how they really are, whether the call goes on (c), how often something here got the focus (f), and how often another switch was used (x). -->
+<style>body { font: 14px sans-serif } #list { height: 60vh; overflow: auto }</style>
+<div id="list"></div>
+<div><button role="switch" aria-checked="false" class="button_9U6LUN" id="rtc-camera">?</button></div>
+<div id="panel"></div>
+<script>
+const [lang, kind] = (location.search.slice(1) || 'en-old').split('-');
+const names = { en: ['Mute', 'Unmute', 'Deafen', 'Undeafen'], fr: ['Rendre muet', 'Réactiver le micro', 'Mettre en sourdine', 'Désactiver la sourdine'],
+  de: ['Stummschalten', 'Stummschaltung aufheben', 'Ein- und Ausgabe deaktivieren', 'Ein- und Ausgabe aktivieren'] }[lang];
+let state = [false, false], focus = 0, other = 0, used = 0;
+const panel = document.getElementById('panel'), all = [];
+for (let i = 0; i < (kind === 'odd' ? 3 : 2); i++) {
+  const b = document.createElement('button');
+  b.setAttribute('role', 'switch');
+  if (kind === 'new' || kind === 'call') b.id = ['user-panel-mute', 'user-panel-deafen'][i];
+  else b.className = 'button_Y-8oZW audioButtonWithMenu_gKpIZP enabled_Y-8oZW';
+  b.onclick = () => { if (i > 1) other++; else state[i] = !state[i]; used++; if (used % 4 === 0) alone(); show() };
+  panel.append(b); all.push(b);
+}
+document.getElementById('rtc-camera').onclick = () => { other++; show() };
+addEventListener('focusin', () => { focus++; show() });
+const leave = document.createElement('button');
+leave.id = 'rtc-disconnect';
+leave.ariaLabel = '?';
+let call = kind === 'call';
+leave.onclick = () => { call = false; leave.remove(); show() };
+if (call) panel.before(leave);
+// After every four clicks it switches the microphone by itself, and back again.
+function alone() { for (const t of [1500, 3500]) setTimeout(() => { state[0] = !state[0]; show() }, t) }
+function show() {
+  all.forEach((b, i) => { b.setAttribute('aria-checked', !!state[i]); b.ariaLabel = names[(i % 2) * 2 + !!state[i % 2]] });
+  document.title = `REPLICA ${lang} ${kind} m=${+state[0]} d=${+state[1]} f=${focus} x=${other}${kind === 'call' ? ` c=${+call}` : ''}`;
+}
+// As much around it as a busy channel has.
+const rows = [];
+for (let i = 0; i < 1200; i++) rows.push(`<div><h4>Row ${i}</h4><p>Some words <a href="#${i}">and a link</a></p></div>`);
+document.getElementById('list').innerHTML = rows.join('');
+show();
+</script>
