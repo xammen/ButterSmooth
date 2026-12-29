@@ -100,6 +100,13 @@ pub fn follow(trial: bool) -> Option<Elder> {
     None
 }
 
+/// Whether this can be a copy of this program: the same file, or one that is called like it.
+fn is_ours(path: &str) -> bool {
+    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let path = std::path::Path::new(path);
+    name(path).contains("smooth") || std::env::current_exe().is_ok_and(|e| e.as_os_str().eq_ignore_ascii_case(path))
+}
+
 /// The next copy, as the one before sees it.
 pub struct Heir {
     pid: u32,
@@ -146,7 +153,10 @@ impl App {
         if far != Far::Waits {
             if since.elapsed() > PATIENCE {
                 trace::late("the next copy gets nowhere, and is ended");
-                wins::end(pid);
+                // Any program may send us such a message, with the number of any other in it.
+                if util::process_path(pid).is_some_and(|p| is_ours(&p)) {
+                    wins::end(pid);
+                }
                 return self.stay();
             }
             return self.after(Tick::Heir, 100);
@@ -242,6 +252,13 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_copy_of_ours_is_ended() {
+        let own = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        assert!(is_ours(&own) && is_ours(&own.to_uppercase()));
+        assert!(is_ours(r"D:\Tools\ButterSmooth.exe") && is_ours(r"C:\x\smooth.old1.exe"));
+        assert!(!is_ours(r"C:\Windows\explorer.exe") && !is_ours(r"C:\smooth\notepad.exe") && !is_ours(""));
+    }
     #[test]
     fn what_the_two_say_to_each_other_stays_as_it_is() {
         assert_eq!([Step::Begin, Step::Look, Step::Keys, Step::Done].map(|s| s as usize), [1, 2, 3, 4]);

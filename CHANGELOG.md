@@ -138,6 +138,9 @@ The program has a new name: **ButterSmooth**. It was called BetterSmooth before.
 ### Fixed
 
 - Programs that listen while you hold Ctrl+Win, such as Wispr Flow for dictation, work beside ButterSmooth. It slipped in a key of its own at that moment, and they took it for another shortcut and stopped.
+- Safer to start from the downloads folder: libraries and the programs of Windows come from Windows alone, never from a file of the same name that lies beside ButterSmooth.
+- A copied picture that claims an absurd size is refused, where it could have ended the bar.
+- When a new copy takes over and gets nowhere, only a copy of ButterSmooth can be ended, no other program.
 - The program runs on a Windows without the Visual C++ runtime: everything it needs is in its one file.
 - Every click on an icon in the background reaches its program. Some, such as EarTrumpet, only answered every other click.
 - The menu of a program that reaches over the bar is no longer hidden behind it.

@@ -7,6 +7,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
+use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Time::*;
 use windows::Win32::UI::HiDpi::*;
@@ -305,11 +306,31 @@ pub fn monitor_at(x: i32, y: i32) -> isize {
 pub fn open(target: &str) -> bool {
     run(target, "", false)
 }
+/// Where a program of Windows itself lies. Asked for by its name alone, one that somebody has put next to ours could be started instead.
+pub fn of_windows(name: &str) -> Option<PathBuf> {
+    if name.contains(['\\', '/', ':']) || !name.to_lowercase().ends_with(".exe") {
+        return None;
+    }
+    let mut b = [0u16; 260];
+    let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut b)) } as usize;
+    let windows = PathBuf::from(String::from_utf16_lossy(b.get(..n).filter(|b| !b.is_empty())?));
+    ["System32", "", r"System32\WindowsPowerShell\v1.0"].iter().map(|d| windows.join(d).join(name)).find(|p| p.is_file())
+}
+/// A program that somebody has installed, by the `PATH` alone: never from our own folder, nor from one that depends on where we are.
+pub fn on_path(name: &str) -> Option<PathBuf> {
+    let own = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    find_on(&std::env::var_os("PATH")?, &own, name)
+}
+fn find_on(path: &std::ffi::OsStr, own: &std::path::Path, name: &str) -> Option<PathBuf> {
+    let same = |d: &std::path::Path| std::fs::canonicalize(d).ok().zip(std::fs::canonicalize(own).ok()).is_some_and(|(a, b)| a == b);
+    std::env::split_paths(path).filter(|d| d.is_absolute() && !same(d)).map(|d| d.join(name)).find(|p| p.is_file())
+}
 pub fn run(target: &str, args: &str, admin: bool) -> bool {
     step_up();
     let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     unsafe {
-        let r = ShellExecuteW(None, if admin { w!("runas") } else { w!("open") }, &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
+        let file = of_windows(target).map_or_else(|| HSTRING::from(target), |p| HSTRING::from(p.as_path()));
+        let r = ShellExecuteW(None, if admin { w!("runas") } else { w!("open") }, &file, &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
         r.0 as isize > 32
     }
 }
@@ -577,6 +598,29 @@ pub fn give_back() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn programs_of_windows_are_started_by_their_whole_path() {
+        for name in ["explorer.exe", "cmd.exe", "taskmgr.exe", "DisplaySwitch.exe", "powershell.exe"] {
+            assert!(super::of_windows(name).is_some_and(|p| p.is_absolute() && p.is_file()), "{name}");
+        }
+        for other in ["ms-settings:display", "https://a.b/c.exe", r"C:\Windows\explorer.exe", r"..\cmd.exe", "nothing of this name.exe", "cmd", ""] {
+            assert_eq!(super::of_windows(other), None, "{other}");
+        }
+    }
+    #[test]
+    fn nothing_is_started_from_our_own_folder_by_its_name() {
+        let base = std::env::temp_dir().join(format!("smooth-path-{}", std::process::id()));
+        let (own, theirs) = (base.join("own"), base.join("theirs"));
+        for d in [&own, &theirs] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("gh.exe"), "").unwrap();
+        }
+        let path = std::env::join_paths([std::path::Path::new("."), &own, &own.join("..").join("own"), &theirs]).unwrap();
+        assert_eq!(super::find_on(&path, &own, "gh.exe"), Some(theirs.join("gh.exe")));
+        let path = std::env::join_paths([&own]).unwrap();
+        assert_eq!(super::find_on(&path, &own, "gh.exe"), None);
+        let _ = std::fs::remove_dir_all(base);
+    }
     #[test]
     fn a_test_has_a_folder_of_its_own() {
         use std::path::Path;

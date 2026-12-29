@@ -18,7 +18,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: The tag, the program and the changelog agree
@@ -35,10 +35,12 @@ jobs:
       # .cargo/config.toml sees to that. Without it the program would not start on a fresh Windows.
       - name: It needs nothing beside it
         run: "! grep -aiqE '(vcruntime|msvcp)[0-9]+' target/release/smooth.exe"
+      - name: It says what it is, and takes its libraries from Windows alone
+        run: node tools/exe.mjs target/release/smooth.exe "${TAG#v}"
       - name: The licences of others are all there
         run: node tools/licences.mjs --check
       - run: mkdir out && cp target/release/smooth.exe notes.md LICENSE THIRD-PARTY-LICENSES.txt out && cd out && sha256sum -t smooth.exe > SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release
           path: out
@@ -56,17 +58,17 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release
           path: out
       - run: sha256sum --check --strict SHA256SUMS.txt
         working-directory: out
       - name: Attest build provenance
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: out/smooth.exe
       # Running copies look for a file of this name, and compare it with the sum GitHub keeps.

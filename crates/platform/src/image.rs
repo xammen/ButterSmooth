@@ -100,12 +100,21 @@ pub(crate) fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32)
             s.Initialize(&src, w, h, WICBitmapInterpolationModeFant)?;
             src = s.cast()?;
         }
+        if too_large(w, h) {
+            return Err(E_FAIL.into());
+        }
         let c = f.CreateFormatConverter()?;
         c.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
         let mut bgra = vec![0u8; w as usize * h as usize * 4];
         c.CopyPixels(std::ptr::null(), w * 4, &mut bgra)?;
         Ok(Pixels { w, h, bgra })
     }
+}
+/// More than any camera makes. A picture of a few kilobytes can claim to be larger than all the memory there is, and a program that
+/// asks for that much is ended.
+const MOST: u64 = 400_000_000;
+fn too_large(w: u32, h: u32) -> bool {
+    w as u64 * h as u64 > MOST
 }
 /// Decode a picture file, scaled down so that its longer side is at most `max` (0: as it is).
 pub fn load(path: &str, max: u32) -> Result<Pixels> {
@@ -159,7 +168,7 @@ pub fn size(path: &str) -> Result<(u32, u32)> {
     let (_, fr) = first(path)?;
     let (mut w, mut h) = (0, 0);
     unsafe { fr.GetSize(&mut w, &mut h)? };
-    if w == 0 || h == 0 || w as u64 * h as u64 > 400_000_000 {
+    if w == 0 || h == 0 || too_large(w, h) {
         return Err(E_FAIL.into());
     }
     Ok(if turn(&fr).0 & 1 == 1 { (h, w) } else { (w, h) })
@@ -363,6 +372,22 @@ mod tests {
         let t = trim(p);
         assert_eq!((t.w, t.h), (16, 16));
         assert_eq!(t.bgra.as_chunks::<4>().0.iter().filter(|q| q[3] == 255).count(), 8 * 16);
+    }
+    /// A bitmap with one bit for each point, whose head says how large it is. The points themselves are missing.
+    fn claims(w: i32, h: i32) -> Vec<u8> {
+        let mut b = b"BM".to_vec();
+        for n in [62u32, 0, 62, 40, w as u32, h as u32, 1 | 1 << 16, 0, 0, 0, 0, 2, 0, 0, 0xffffff] {
+            b.extend(n.to_le_bytes());
+        }
+        b.resize(b.len() + 64, 0);
+        b
+    }
+    #[test]
+    fn a_picture_that_claims_to_be_huge_is_refused() {
+        unsafe { _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        assert!(!too_large(20_000, 20_000) && too_large(20_001, 20_000) && too_large(u32::MAX, u32::MAX));
+        assert_eq!(decode(&claims(8, 8), 0).map(|p| (p.w, p.h)).unwrap(), (8, 8));
+        assert!(decode(&claims(60_000, 60_000), 0).is_err());
     }
     #[test]
     fn blur_keeps_brightness() {

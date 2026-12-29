@@ -307,8 +307,9 @@ impl Drop for Ends {
 
 fn run(program: &str, args: &str, dir: &str) -> std::result::Result<(), Why> {
     crate::util::step_up();
+    let program = crate::util::of_windows(program).map_or_else(|| HSTRING::from(program), |p| HSTRING::from(p.as_path()));
     // Those that listen to this open their window without taking the keyboard.
-    let r = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(program), &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNOACTIVATE) };
+    let r = unsafe { ShellExecuteW(None, w!("open"), &program, &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNOACTIVATE) };
     match r.0 as usize {
         33.. => Ok(()),
         // Not found, neither the file nor the way there.

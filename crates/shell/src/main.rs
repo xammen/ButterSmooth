@@ -105,6 +105,7 @@ use overlay::Show;
 use smooth_platform::{room, taskbar, trace, util};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32, LOAD_LIBRARY_SEARCH_USER_DIRS};
 use windows::Win32::UI::HiDpi::*;
 
 const HELP: &str = "smooth [option]
@@ -122,6 +123,8 @@ const HELP: &str = "smooth [option]
 const PATIENCE: Duration = Duration::from_secs(2);
 
 fn main() {
+    // What is loaded later comes from Windows too, never from the folder this lies in (`build.rs` says the same for the start).
+    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS) };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);

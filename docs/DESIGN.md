@@ -1749,6 +1749,15 @@ So two things have to stay as they are, because older versions rely on them: the
 GitHub answers “not found” for a repository that is not public. In that case Smooth asks `gh`, GitHub's own command line tool, if it is installed;
 it signs in by itself, and Smooth never sees a token.
 
+### What lies next to the program
+
+People start it from the folder where the browser puts everything, and Windows looks for libraries and programs next to a program first. So the libraries come from Windows alone:
+`shell/build.rs` says so for those needed at the start, `main` for those that are loaded later, and `tools/exe.mjs` looks at every finished file. Programs of Windows are started by
+their whole path (`util::of_windows`), and `gh` only from the `PATH` (`util::on_path`).
+
+The file GitHub builds is some 3.5 MB larger than one from the toolchain of LLVM. With Microsoft's, every piece of tidying up after a panic is a function of its own: 23,000 of them, 2.7 MB. Only
+`panic = "abort"` would save that, and then nothing could give the taskbar back after a panic.
+
 ## Reporting a bug
 
 The program writes the report, somebody reads it, and their own browser opens the page of GitHub with the form filled in. So there is no key in the program that
