@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The people in a call: round pictures that come, go and make room for each other, and the ring around whoever speaks.
 //! Somebody begins or stops speaking many times a second, so for that nothing is painted: the ring is there all the time, and
 //! only its light changes.

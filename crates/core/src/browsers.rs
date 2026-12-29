@@ -1,9 +1,15 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What there is to know about a browser before somebody puts our extension into it: which one it is, where its page with
 //! the extensions is, and how the title of its window tells that this page is in front. No program may open that page or look
 //! into it, so the title is all there is.
 use crate::sites::spaced;
 
 /// Those that take extensions made for Chromium. Firefox and its family do not.
+/// Does this program fetch files as a browser does?
+pub fn fetches(exe: &str) -> bool {
+    const FOX: [&str; 6] = ["firefox.exe", "librewolf.exe", "waterfox.exe", "zen.exe", "floorp.exe", "arc.exe"];
+    Browser::of(exe).is_some() || exe.rsplit(['\\', '/']).next().is_some_and(|n| FOX.iter().any(|f| n.eq_ignore_ascii_case(f)))
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Browser {
     Chrome,
@@ -169,8 +175,8 @@ mod tests {
     }
     #[test]
     fn a_list_of_our_files_tells_that_the_switch_is_off() {
-        let ours = r"C:\Users\Ada\AppData\Local\Smooth\youtube-music\extension";
-        assert!(lists_folder("Index de C:\\Users\\Ada\\AppData\\Local\\Smooth\\youtube-music\\extension\\ - Google\u{a0}Chrome", ours));
+        let ours = r"C:\Users\Ada\AppData\Local\ButterSmooth\youtube-music\extension";
+        assert!(lists_folder("Index de C:\\Users\\Ada\\AppData\\Local\\ButterSmooth\\youtube-music\\extension\\ - Google\u{a0}Chrome", ours));
         assert!(!lists_folder("Index of C:\\Users\\Ada\\ - Google Chrome", ours));
         assert!(!lists_folder("Extensions - Google Chrome", ours) && !lists_folder("anything", ""));
     }

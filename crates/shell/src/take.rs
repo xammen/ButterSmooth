@@ -9,6 +9,7 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON, MODIFIERKEYS_FLAGS};
@@ -17,9 +18,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
 
+#[cfg(test)]
+mod live;
+
 /// What is being dragged.
 pub enum Load {
     Files(Vec<String>),
+    /// The same, but they belong to nobody else: a program that asks for it may move them. A copy stays what is usual.
+    Own(Vec<String>),
     Text(String),
 }
 
@@ -95,6 +101,7 @@ unsafe fn drag(load: &Load) -> Result<bool> {
     unsafe {
         let data = match load {
             Load::Files(f) => files(f)?,
+            Load::Own(f) => own(f)?,
             Load::Text(t) => text(t)?,
         };
         let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
@@ -103,9 +110,11 @@ unsafe fn drag(load: &Load) -> Result<bool> {
         }
         let source: IDropSource = Source.into();
         let mut effect = DROPEFFECT_NONE;
-        // Only ever a copy: the picture belongs to the stash, and what was copied stays where it is.
-        let r = DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect);
-        Ok(r == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE)
+        // Of the stash only ever a copy: the picture belongs to it, and what was copied stays where it is.
+        let may = if matches!(load, Load::Own(_)) { DROPEFFECT_COPY | DROPEFFECT_MOVE } else { DROPEFFECT_COPY };
+        let r = DoDragDrop(&data, &source, may, &mut effect);
+        // Whoever has moved a file by itself says that nothing is left to do, which looks like nothing done.
+        Ok(r == DRAGDROP_S_DROP && (effect != DROPEFFECT_NONE || matches!(load, Load::Own(f) if moved(&data, f))))
     }
 }
 
@@ -123,6 +132,38 @@ unsafe fn files(f: &[String]) -> Result<IDataObject> {
         all?.BindToHandler(None, &BHID_DataObject)
     }
 }
+/// Files a program may also move. Explorer would do that on the same drive without being asked, so it is told what is preferred.
+unsafe fn own(f: &[String]) -> Result<IDataObject> {
+    unsafe {
+        let data = files(f)?;
+        let g = GlobalAlloc(GMEM_MOVEABLE, size_of::<u32>())?;
+        let p = GlobalLock(g) as *mut u32;
+        if p.is_null() {
+            return Err(E_OUTOFMEMORY.into());
+        }
+        *p = DROPEFFECT_COPY.0;
+        let _ = GlobalUnlock(g);
+        let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: g }, ..Default::default() };
+        data.SetData(&says(CFSTR_PREFERREDDROPEFFECT), &medium, true)?;
+        Ok(data)
+    }
+}
+fn says(name: PCWSTR) -> FORMATETC {
+    let id = unsafe { RegisterClipboardFormatW(name) } as u16;
+    FORMATETC { cfFormat: id, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 }
+}
+/// Has somebody moved them without saying so in the usual way?
+unsafe fn moved(data: &IDataObject, f: &[String]) -> bool {
+    let told = |name| unsafe {
+        let Ok(mut m) = data.GetData(&says(name)) else { return false };
+        let p = GlobalLock(m.u.hGlobal) as *const u32;
+        let yes = !p.is_null() && *p != 0;
+        let _ = GlobalUnlock(m.u.hGlobal);
+        ReleaseStgMedium(&mut m);
+        yes
+    };
+    told(CFSTR_PERFORMEDDROPEFFECT) || told(CFSTR_LOGICALPERFORMEDDROPEFFECT) || f.iter().any(|f| !std::path::Path::new(f).exists())
+}
 unsafe fn text(t: &str) -> Result<IDataObject> {
     unsafe {
         let data: IDataObject = SHCreateDataObject(None, None, None)?;
@@ -130,14 +171,17 @@ unsafe fn text(t: &str) -> Result<IDataObject> {
         let g = GlobalAlloc(GMEM_MOVEABLE, b.len() * 2)?;
         let p = GlobalLock(g) as *mut u16;
         if p.is_null() {
+            let _ = GlobalFree(Some(g));
             return Err(E_OUTOFMEMORY.into());
         }
         std::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len());
         let _ = GlobalUnlock(g);
         let format = FORMATETC { cfFormat: CF_UNICODETEXT.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
         let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: g }, ..Default::default() };
-        // The object owns the memory from here on.
-        data.SetData(&format, &medium, true)?;
+        // The object owns the memory from here on, unless it refuses.
+        data.SetData(&format, &medium, true).inspect_err(|_| {
+            let _ = GlobalFree(Some(g));
+        })?;
         Ok(data)
     }
 }

@@ -112,7 +112,7 @@ pub fn vivid(c: Color) -> Color {
 /// Same colour, only lighter where it would be lost on dark glass. A grey one stays grey.
 pub fn readable(mut out: Color) -> Color {
     // Blues and violets look darker than their lightness says.
-    for _ in 0..8 {
+    for _ in 0..16 {
         if out.contrast(rgb(0x131318)) >= 5.0 {
             break;
         }
@@ -175,9 +175,39 @@ pub fn bent(radius: f32, bend: f32, w: f32, h: f32) -> f32 {
     (radius + bend).clamp(LEAST, most)
 }
 
+/// Behind clear glass may be a white window or a black one. This is a curve for every channel of it, `low + reach × v ^ bend`: what is far
+/// from the colour of the words stays as it is, what is near to it comes only so near.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Veil {
+    pub reach: f32,
+    pub bend: f32,
+    pub low: f32,
+}
+impl Veil {
+    /// Everything as it is.
+    pub const NONE: Veil = Veil { reach: 1.0, bend: 1.0, low: 0.0 };
+    /// Behind dark glass nothing is brighter than `reach`, behind light glass nothing darker than what that leaves of white. The middle gives way less
+    /// than the end, or a clear pane would only be a dim one.
+    pub fn new(dark: bool, reach: f32) -> Veil {
+        let bend = 0.45 + 0.55 * reach;
+        if dark {
+            Veil { reach, bend, low: 0.0 }
+        } else {
+            Veil { reach, bend: 1.0 / bend, low: 1.0 - reach }
+        }
+    }
+    pub fn is_none(&self) -> bool {
+        *self == Self::NONE
+    }
+    pub fn at(&self, v: f32) -> f32 {
+        (self.low + self.reach * v.clamp(0.0, 1.0).powf(self.bend)).clamp(0.0, 1.0)
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,
+    /// What becomes of what shines through the glass, so that words on it can be read.
+    pub veil: Veil,
     pub text: Color,
     /// A sign on something in the colour of the words, like the button that plays.
     pub on_text: Color,
@@ -264,6 +294,7 @@ impl Palette {
             let deep = if warm { rgb(0x100e0b) } else { Color::from_hsl(h, 0.20, 0.055) };
             Self {
                 dark,
+                veil: Veil::NONE,
                 text: if warm { rgb(0xf7f2e6) } else { rgb(0xf6f6f8) },
                 on_text: rgb(0x111114),
                 dim: Color::WHITE.alpha(0.66),
@@ -304,6 +335,7 @@ impl Palette {
             let accent = dark_enough(accent);
             Self {
                 dark,
+                veil: Veil::NONE,
                 text: if warm { rgb(0x1b1815) } else { rgb(0x16161a) },
                 on_text: Color::WHITE,
                 dim: Color::BLACK.alpha(0.62),
@@ -363,6 +395,7 @@ mod tests {
         let c = readable(rgb(0x7b797d));
         assert!(c.contrast(rgb(0x131318)) >= 5.0);
         assert!(c.hsl().1 < 0.1, "grey stays grey");
+        assert!(readable(Color::BLACK).contrast(rgb(0x131318)) >= 5.0);
         assert_eq!(readable(Color::WHITE), Color::WHITE);
     }
     #[test]

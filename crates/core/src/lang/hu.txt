@@ -120,7 +120,6 @@ Power = Energia
 Brightness = Fényerő
 Volume = Hangerő
 Volume mixer = Hangerőkeverő
-Quiet = Csendes
 Dark = Sötét
 Light = Világos
 Screenshot = Képernyőkép

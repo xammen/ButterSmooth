@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Talking to the Web API of Spotify: what is asked, what comes back, and what a refusal means. Nothing here
 //! goes online; `platform/spotify.rs` does.
 //!
@@ -14,10 +15,10 @@ pub const PORT: u16 = 43879;
 const PATH: &str = "/callback";
 /// What people register, to be copied.
 pub const REDIRECT: &str = "http://127.0.0.1:43879/callback";
-/// What Smooth asks to be allowed, and nothing more.
+/// What ButterSmooth asks to be allowed, and nothing more.
 pub const SCOPES: [&str; 5] = ["user-read-playback-state", "user-modify-playback-state", "user-library-read", "user-library-modify", "playlist-read-private"];
 /// Asked for as well, but nothing depends on it: without it playlists made together with others are missing. Whoever
-/// connected before Smooth asked for this stays connected.
+/// connected before ButterSmooth asked for this stays connected.
 pub const SHARED: &str = "playlist-read-collaborative";
 /// Where a playlist has a name and a picture that everybody may show, without signing in.
 /// See https://developer.spotify.com/documentation/embeds/reference/oembed
@@ -999,7 +1000,7 @@ mod tests {
         assert_eq!((t.access.as_str(), t.lasts, t.refresh.as_deref(), t.enough), ("A", 3600, Some("R"), true));
         let t = tokens(&bytes(json!({ "access_token": "A", "token_type": "bearer", "scope": "user-library-read" }))).unwrap();
         assert!(!t.enough && t.refresh.is_none());
-        // Whoever connected before Smooth asked for more has enough all the same.
+        // Whoever connected before ButterSmooth asked for more has enough all the same.
         let of = |scope: String| tokens(&bytes(json!({ "access_token": "A", "token_type": "Bearer", "scope": scope }))).map(|t| (t.enough, t.shared)).unwrap();
         assert_eq!((of(SCOPES.join(" ")), of(format!("{SHARED} {}", SCOPES.join(" ")))), ((true, Some(false)), (true, Some(true))));
         assert_eq!(tokens(&bytes(json!({ "access_token": "A", "token_type": "Bearer" }))).map(|t| (t.enough, t.shared)), Some((true, None)));

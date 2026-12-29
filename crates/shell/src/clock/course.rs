@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! La course du soleil: the sky as it is now, with the sun on its way from where it rose to where it sets, or the moon on its way
 //! through the night. A ring around it is the minute. Point at another hour on the way and the sky is as it is then.
 //!

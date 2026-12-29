@@ -4,21 +4,23 @@
 pub fn lines(xml: &str) -> Vec<String> {
     let mut out = vec![];
     // Buttons and fields come after the visible part.
-    let mut rest = &xml[..xml.find("</visual").unwrap_or(xml.len())];
-    while let Some(i) = rest.find("<text") {
-        rest = &rest[i + 5..];
+    let mut rest = xml;
+    while let Some(i) = rest.find('<') {
+        rest = &rest[i + 1..];
+        if rest.starts_with("/visual") {
+            break;
+        }
+        let Some(tag) = rest.strip_prefix("text") else { continue };
+        rest = tag;
         let Some(end) = end_of_tag(rest) else { break };
         let (tag, after) = (&rest[..end], &rest[end + 1..]);
         rest = after;
         if tag.ends_with('/') || !tag.is_empty() && !tag.starts_with(char::is_whitespace) {
             continue;
         }
-        let Some(n) = after.find("</text") else { break };
-        let words = match after[..n].trim().strip_prefix("<![CDATA[").and_then(|t| t.strip_suffix("]]>")) {
-            Some(t) => t.trim().to_string(),
-            None => plain(&after[..n]).trim().to_string(),
-        };
-        rest = &after[n..];
+        let Some((text, tail)) = text_content(after) else { break };
+        rest = tail;
+        let words = text.trim();
         if !words.is_empty() {
             // However a file ends its lines, XML has only one way.
             out.push(words.replace("\r\n", "\n"));
@@ -26,6 +28,27 @@ pub fn lines(xml: &str) -> Vec<String> {
     }
     out
 }
+/// What a piece of text says, and what follows it. In CDATA everything is meant as it stands, also what looks like a tag.
+fn text_content(mut s: &str) -> Option<(String, &str)> {
+    let mut out = String::new();
+    loop {
+        let (words, tag) = s.split_once('<')?;
+        out.push_str(&plain(words));
+        if let Some(tail) = tag.strip_prefix("/text") {
+            return Some((out, tail));
+        }
+        s = if let Some(comment) = tag.strip_prefix("!--") {
+            comment.split_once("-->")?.1
+        } else if let Some(literal) = tag.strip_prefix("![CDATA[") {
+            let (literal, tail) = literal.split_once("]]>")?;
+            out.push_str(literal);
+            tail
+        } else {
+            &tag[end_of_tag(tag)? + 1..]
+        };
+    }
+}
+
 /// A `>` inside of quotes does not end a tag.
 fn end_of_tag(s: &str) -> Option<usize> {
     let mut quote = None;
@@ -52,7 +75,7 @@ pub fn face(xml: &str) -> Option<Face> {
     let mut rest = xml;
     while let Some(i) = rest.find("<image") {
         rest = &rest[i + 6..];
-        let tag = &rest[..rest.find('>')?];
+        let tag = &rest[..end_of_tag(rest)?];
         if attr(tag, "placement").is_some_and(|p| p.eq_ignore_ascii_case("appLogoOverride")) {
             let path = file(&attr(tag, "src")?)?;
             return Some(Face { path, round: attr(tag, "hint-crop").is_some_and(|c| c.eq_ignore_ascii_case("circle")) });
@@ -77,6 +100,33 @@ fn is_link(s: &str) -> bool {
     // One letter is a drive.
     let named = scheme.len() > 1 && scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
     named && !["file", "shell"].iter().any(|n| scheme.eq_ignore_ascii_case(n))
+}
+
+/// What the sender wants to hear when it is clicked. Only that program understands it, so it is for nobody else. `None`: nothing is
+/// said about it, or a click is no business of the program.
+pub fn launch(xml: &str) -> Option<String> {
+    let rest = &xml[xml.find("<toast")? + 6..];
+    let tag = &rest[..end_of_tag(rest)?];
+    let kind = attr(tag, "activationType");
+    let told = tag.starts_with(char::is_whitespace) && kind.is_none_or(|k| ["foreground", "background"].iter().any(|n| k.eq_ignore_ascii_case(n)));
+    attr(tag, "launch").filter(|l| told && !l.is_empty())
+}
+/// The class a packaged program wants to be told by when its notification is clicked, from the manifest of the package. A package may
+/// hold several programs.
+pub fn activator(manifest: &str, app: &str) -> Option<String> {
+    let mut rest = manifest;
+    while let Some(i) = rest.find("<Application") {
+        rest = &rest[i + 12..];
+        let end = end_of_tag(rest)?;
+        let (tag, after) = (&rest[..end], &rest[end + 1..]);
+        if !tag.starts_with(char::is_whitespace) || attr(tag, "Id").as_deref() != Some(app) {
+            continue;
+        }
+        let of_it = &after[..after.find("</Application>")?];
+        let at = &of_it[of_it.find("<desktop:ToastNotificationActivation")?..];
+        return attr(&at[..end_of_tag(at)?], "ToastActivatorCLSID");
+    }
+    None
 }
 
 fn attr(tag: &str, name: &str) -> Option<String> {
@@ -158,11 +208,20 @@ mod tests {
         }
     }
     #[test]
+    fn literal_tags_do_not_end_a_notification() {
+        let xml = "<visual><text>A &amp; <![CDATA[</text> &amp; </visual>]]> B</text><text>Next</text></visual><text>Action</text>";
+        assert_eq!(lines(xml), ["A & </text> &amp; </visual> B", "Next"]);
+        assert_eq!(lines("<text>One<!-- two --> three</text>"), ["One three"]);
+        assert_eq!(lines("<text>One <b>two</b></text><text>Next</text>"), ["One two", "Next"]);
+        assert!(lines("<text><![CDATA[unfinished</text>").is_empty());
+    }
+    #[test]
     fn finds_who_wrote() {
         let f = |p: &str, round| Some(Face { path: p.into(), round });
         assert_eq!(face(r#"<toast><image placement="hero" src="C:\a.png"/><image placement="appLogoOverride" hint-crop="circle" src="C:\b &amp; c.png"/></toast>"#), f(r"C:\b & c.png", true));
         assert_eq!(face("<image src='file:///C%3A%5CTemp%5Cz%C4%85b.png' placement = 'appLogoOverride'/>"), f(r"C:\Temp\ząb.png", false));
         assert_eq!(face(r#"<image id="1" placement="appLogoOverride" src="C:\Temp/x"/>"#), f(r"C:\Temp\x", false));
+        assert_eq!(face(r#"<image alt="Ola > Jan" placement="appLogoOverride" src="C:\x.png"/>"#), f(r"C:\x.png", false));
     }
     #[test]
     fn finds_where_a_click_leads() {
@@ -191,6 +250,35 @@ mod tests {
             r#"<toast activationType="protocol" launch="1a:b"/>"#,
         ] {
             assert_eq!(link(x), None, "{x}");
+        }
+    }
+    #[test]
+    fn finds_what_only_the_sender_understands() {
+        let to = |l: &str| Some(l.to_string());
+        assert_eq!(launch(r#"<toast launch="chat=7&amp;at=&quot;a b&quot;"><visual/></toast>"#), to("chat=7&at=\"a b\""));
+        assert_eq!(launch(r#"<toast activationType="Background" launch="x"/>"#), to("x"));
+        for x in [
+            "",
+            "<toast",
+            "<toast/>",
+            r#"<toast launch=""/>"#,
+            r#"<toasts launch="x"/>"#,
+            // That is an address, see `link`.
+            r#"<toast activationType="protocol" launch="ms-settings:printers"/>"#,
+            r#"<toast activationType="system" launch="dismiss"/>"#,
+            // Those of a button are only for the button.
+            r#"<toast><actions><action launch="x" arguments="y"/></actions></toast>"#,
+        ] {
+            assert_eq!(launch(x), None, "{x}");
+        }
+    }
+    #[test]
+    fn finds_who_is_told_in_a_package() {
+        let xml = r#"<Package><Applications><Application Id="One" Executable="a.exe"><Extensions/></Application>
+            <Application Id="Two"><Extensions><desktop:Extension Category="windows.toastNotificationActivation"><desktop:ToastNotificationActivation ToastActivatorCLSID="849D26BE" /></desktop:Extension></Extensions></Application></Applications></Package>"#;
+        assert_eq!(activator(xml, "Two").as_deref(), Some("849D26BE"));
+        for (x, app) in [(xml, "One"), (xml, "Three"), (xml, ""), ("", "Two"), ("<Application Id=\"Two\">", "Two"), ("<Application Id=\"Two", "Two")] {
+            assert_eq!(activator(x, app), None);
         }
     }
     #[test]

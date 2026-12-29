@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 use super::*;
 use smooth_core::chat::{End, Message, Said};
 use std::net::TcpListener;
@@ -6,7 +7,7 @@ use std::time::Instant;
 
 /// The program that plays the helper: this one, asked to run only the test below.
 fn pretend(how: &str) -> Program {
-    let folder = std::env::temp_dir().join(format!("smooth-helper-{}-{how}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("buttersmooth-helper-{}-{how}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let first = ["helper::tests::an_actor", "--exact", "--nocapture", "--ignored", "--"].map(String::from).to_vec();
     let set = vec![("SMOOTH_ACTOR".into(), how.into())];
@@ -182,7 +183,7 @@ fn fake(name: &str, body: Vec<u8>, cuts: Vec<usize>, signed: fn(&Path) -> bool) 
         Release { version: "2", url: url.leak(), packed: (packed().len() as u64, util::sha256(&packed()).leak()), whole: (WHOLE as u64, whole.leak()) },
         Release { version: "1", url: "", packed: (1, ""), whole: (3, util::sha256(b"old").leak()) },
     ];
-    let dir = std::env::temp_dir().join(format!("smooth-shelf-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("buttersmooth-shelf-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     Fake { shelf: Shelf { dir, releases: releases.leak(), signed }, asked }
 }

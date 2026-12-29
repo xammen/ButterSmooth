@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Where windows are, in whole pixels, and where they belong when the screens are others than they were.
 //! A place is always what can be seen of a window. The edges Windows adds around it to be grabbed are the business of
 //! `platform/places.rs`, which knows how wide they are on each screen.

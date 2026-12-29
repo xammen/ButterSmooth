@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! When Windows begins the next picture. A mouse reports up to eight thousand times a second and a screen shows 60 to 240
 //! pictures, so whatever follows the pointer takes one step in each of them, and not one for every message.
 use crate::Post;

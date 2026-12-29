@@ -20,6 +20,7 @@ use smooth_core::i18n::{plural, span, tr, weekday_short};
 use smooth_core::join::RHYTHM;
 use smooth_core::screens::Reach;
 use smooth_core::spotify::Ask;
+use smooth_core::tasks::Task;
 use smooth_core::usage::{Plan, Window, LITTLE};
 use smooth_core::voice::{Says, Switch, Voice};
 use smooth_core::{inner, rect, Rect};
@@ -214,7 +215,7 @@ const RESIZE: f32 = 31.0;
 /// The same for what fills its widget from edge to edge.
 const SNUG: f32 = 6.0;
 fn frame(st: &State, ctx: Ctx, i: Island) -> (f32, f32) {
-    if !st.arranges(ctx.monitor) || matches!(i, Island::Apps | Island::Start | Island::Tools) {
+    if !st.arranges(ctx.monitor) || matches!(i, Island::Apps | Island::Start | Island::Tools | Island::Parcel) {
         return (0.0, 0.0);
     }
     let snug = match i {
@@ -293,6 +294,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.tip = match i {
             Island::Ai if ctx.width(i) != Width::Wide && st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
             Island::ShowDesktop | Island::Clips => Some(s.label.clone()),
+            Island::Keyboard => Some(s.detail.clone()),
             Island::Chat => Some(if s.detail.is_empty() { s.label.clone() } else { s.detail.clone() }),
             Island::Music | Island::Wallpaper => None,
             // What is wrong has no words on it as long as there is mail to show.
@@ -318,9 +320,12 @@ fn arranged(ui: &mut Ui, i: Island) {
     // What is joined lies on one ground, which is not painted here.
     let alone = !ctx.in_run(i);
     if st.cfg.bar.dock() && alone {
-        if st.held == Some(i) {
-            // It passes over the others, so it needs a ground of its own.
+        let held = st.held == Some(i);
+        if held || st.bar(ctx.monitor).spread() {
+            // It passes over the others and over the wallpaper between them, so it needs a ground of its own, and keeps it until it has landed.
             ui.p.fill(chip, chip.h / 2.0, c.solid);
+        }
+        if held {
             ui.p.stroke(chip.inset(0.5, 0.5), chip.h / 2.0, 1.0, c.rim);
         }
         // On the solid bar nothing else says where one ends and the next begins.
@@ -446,12 +451,21 @@ pub fn detail(st: &State, i: Island) -> String {
             [lasts(t).unwrap_or_else(|| tr("In a call").into()), state.into()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
         }),
         Island::Chat => super::chat::news(&st.chat).into(),
+        Island::Keyboard => st.keyboard.layout().map_or(String::new(), |l| if l.keyboard().is_empty() { l.name.clone() } else { format!("{}, {}", l.name, l.keyboard()) }),
         Island::Trumpet if !crate::trumpet::awake(st) => tr("not running").into(),
         Island::Trumpet => {
             let on = st.sound.devices.iter().find(|d| d.id == st.sound.device).map_or(tr("No output"), |d| smooth_core::line::named(&d.name).0);
             format!("{on}, {}", if st.sound.muted { tr("Muted").into() } else { percent(st.sound.volume) })
         }
-        Island::System => format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume)),
+        Island::System => {
+            let net = match &st.net.name {
+                n if !n.is_empty() => n,
+                _ if st.links.air.is_some_and(|a| a.flight) => tr("Airplane mode"),
+                _ => tr("Not connected"),
+            };
+            let all = format!("{net}, {}", percent(st.sound.volume));
+            all + &st.awake.map_or(String::new(), |a| format!(", {}, {}", tr("Screen kept on"), super::quick::awake_for(&a)))
+        }
         Island::Mail => {
             // With several of them it is said where, too.
             let of = |user: &str| if st.several() { format!("{} · ", st.box_name(user)) } else { String::new() };
@@ -606,7 +620,8 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Mail => Some((super::settings::island_name(i).into(), Act::Toggle(What::Mail))),
         Island::Clips => Some((super::settings::island_name(i).into(), Act::Toggle(What::Clips))),
         Island::Trumpet => Some((super::settings::island_name(i).into(), Act::Toggle(What::Widget(i)))),
-        Island::Status | Island::System | Island::Start | Island::Apps | Island::Tray | Island::Discord | Island::Tools => None,
+        Island::Keyboard => st.keyboard.layout().map(|_| (super::settings::island_name(i).into(), Act::Open(What::Menu(Menu::Keyboard)))),
+        Island::Status | Island::System | Island::Start | Island::Apps | Island::Tray | Island::Discord | Island::Tools | Island::Parcel => None,
     }
 }
 
@@ -673,7 +688,9 @@ pub fn degrees(st: &State, t: f32) -> String {
 }
 pub fn net_glyph(st: &State) -> char {
     let n = &st.net;
-    if n.name.is_empty() {
+    if n.name.is_empty() && st.links.air.is_some_and(|a| a.flight) {
+        g::AIRPLANE
+    } else if n.name.is_empty() {
         g::OFFLINE
     } else if n.wireless {
         g::WIFI[n.bars.min(4) as usize]
@@ -716,7 +733,7 @@ pub fn battery_glyph(b: &smooth_platform::power::Battery) -> char {
 }
 
 fn pinned_tray(st: &State) -> impl Iterator<Item = usize> + '_ {
-    st.cfg.bar.tray_pins.iter().filter_map(|key| st.tray.iter().position(|t| t.available() && t.pin_key == *key))
+    st.cfg.bar.tray_pins.iter().flat_map(|key| st.tray.iter().enumerate().filter(move |(_, t)| t.available() && t.pin_key == *key).map(|(i, _)| i))
 }
 
 fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
@@ -931,6 +948,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             return f.gap(ends(st));
         }
         Island::Tray => return tray(f, st, ctx),
+        Island::Parcel => {
+            let (w, h) = (super::arrivals::wide(small), f.h);
+            // One place, whatever is in it: its picture and its name have places of their own, and another one in them comes gently.
+            f.part("parcel", false, &|f| f.add(w, |ui, r| super::arrivals::parcel(ui, rect(r.x, 0.0, w, h))));
+            return;
+        }
         Island::Discord => return discord(f, st, ctx),
         Island::Mail => return mail(f, st, ctx),
         Island::Trumpet => return trumpet(f, st, ctx),
@@ -962,6 +985,18 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.part(("name", name), false, &|f| f.short(name, 150.0, 13.0, 600, if here.is_some() { c.text } else { c.dim }));
             }
             return f.gap(side);
+        }
+        Island::Keyboard => {
+            const SIZE: f32 = 13.0;
+            let now = &st.keyboard;
+            let Some(l) = now.layout() else { return };
+            let wide = |s: &str| f.sh.measure(s, SIZE, 600, None).0;
+            // As wide as the widest of them, so that the clock stays where it is.
+            let w = now.layouts.iter().map(|l| wide(&l.short)).fold(now.sign.map_or(0.0, wide), f32::max).ceil() + 1.0;
+            let says = now.sign.unwrap_or(&l.short);
+            f.gap(AIR);
+            f.part(("types", says), false, &|f| f.add(w, |ui, r| ui.center(says, r, SIZE, 600, c.text)));
+            return f.gap(AIR);
         }
         Island::Clips => {
             f.gap(sign_air(st));
@@ -1272,7 +1307,7 @@ fn start(f: &mut Flow, st: &State, ctx: Ctx) {
         let (lit, round) = icon_tile(st, r);
         let s = ui.spot(a, tr("Start"), round, start_button(st.cfg.general.win_key));
         (s.ground, s.bare) = (Some(lit), true);
-        s.alt = Act::Open(What::Menu(Menu::Power));
+        s.alt = Act::Open(What::Menu(Menu::Tools));
         s.pic = Some(START.into());
         // On its own it stands next to something else that can be opened.
         s.tip = st.start_apart(ctx.monitor).then(|| tr("Start").into());
@@ -1294,14 +1329,11 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     for t in &tasks[..n] {
         f.add(slot, |ui, r| {
             let name = st.app_name(&t.id);
-            let on = t.windows.contains(&st.active);
-            let alert = st.alert(t);
-            let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows")) };
             let (lit, round) = icon_tile(st, r);
-            let s = ui.spot(r.center(slot - 4.0, LIT), &format!("{name}{open}"), round, Act::App(t.id.clone()));
+            let s = ui.spot(r.center(slot - 4.0, LIT), &app_said(st, t), round, Act::App(t.id.clone()));
             (s.ground, s.bare) = (Some(lit), true);
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
-            s.tip = Some(name.clone());
+            s.tip = st.cfg.bar.labels.then(|| name.clone());
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
             let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 1.0, icon, icon);
@@ -1312,21 +1344,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             };
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, badge: st.badge(t), magnify: true });
             if !t.windows.is_empty() {
-                let w = if on {
-                    16.0
-                } else if t.windows.len() > 1 {
-                    9.0
-                } else {
-                    4.0
-                };
-                let col = if alert {
-                    c.warn
-                } else if on {
-                    c.accent
-                } else {
-                    c.faint
-                };
-                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), badge: None, magnify: false });
+                ui.out.sprites.push(dot(st, &c, t, r.cx(), r.bottom() - 6.0));
             }
         });
     }
@@ -1339,6 +1357,34 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         });
     }
     f.gap(ends(st));
+}
+
+/// What an app is called, how many windows it has and how far it is, for those who cannot see it.
+pub fn app_said(st: &State, t: &Task) -> String {
+    let mut all = vec![st.app_name(&t.id)];
+    if !t.windows.is_empty() {
+        all.push(plural(t.windows.len() as u64, "window", "windows"));
+    }
+    all.extend(st.load(t).map(crate::progress::said));
+    all.join(", ")
+}
+/// What lies under the icon of an app that is open. `x`: its middle; `y`: where it begins.
+pub fn dot(st: &State, c: &Palette, t: &Task, x: f32, y: f32) -> Sprite {
+    let (on, load) = (t.windows.contains(&st.active), st.load(t));
+    let w = match load {
+        Some(_) => crate::progress::width(st),
+        None if on => 16.0,
+        None if t.windows.len() > 1 => 9.0,
+        None => 4.0,
+    };
+    let col = if st.alert(t) {
+        c.warn
+    } else if on {
+        c.accent
+    } else {
+        c.faint
+    };
+    Sprite { key: format!("dot:{}", t.id), r: rect(x - w / 2.0, y, w, 3.4), draw: Drawn::Dot(col, load), badge: None, magnify: false }
 }
 
 /// What an agent is up to.
@@ -1540,6 +1586,12 @@ pub fn sung(st: &State, sh: &Shared, ctx: Ctx, w: f32, h: f32) -> Option<(Vec<Wo
     };
     Some((said.all, said.until))
 }
+/// Whether a title so wide goes by in so much room. One without an end does not: all of it would have to be painted beforehand, on
+/// a picture larger than there can be, and it would take minutes to go by.
+fn passes(st: &State, title: f32, room: f32) -> bool {
+    const MOST: f32 = 1500.0;
+    title > room && title < MOST && st.cfg.look.marquee && st.look.animations
+}
 /// The title above who it is by, or above what is sung.
 fn normal_words(st: &State, sh: &Shared, t: &smooth_platform::media::Track, r: Rect, sings: bool) -> Words {
     let c = &st.pal;
@@ -1558,7 +1610,7 @@ fn normal_words(st: &State, sh: &Shared, t: &smooth_platform::media::Track, r: R
     let below = rect(text.x, 23.0 - up, text.w, 16.0);
     let title = if by.is_empty() && said.is_none() { text } else { rect(text.x, 6.0 - up, text.w, 18.0) };
     let mut v = Words::default();
-    if sh.measure(&t.title, big.size, big.weight, None).0 > text.w && st.cfg.look.marquee && st.look.animations {
+    if passes(st, sh.measure(&t.title, big.size, big.weight, None).0, text.w) {
         v.marquee = Some((title, t.title.clone(), big));
     } else {
         v.all.push(word(&t.title, title, big, None));
@@ -1622,7 +1674,7 @@ fn wide_words(st: &State, sh: &Shared, monitor: isize, t: &smooth_platform::medi
     let (room, sub) = controls::share(title, artist, row.w - gap);
     let r = rect(row.x, row.y, room, row.h);
     let (mut v, mut marquee) = (vec![], None);
-    if title > room && st.cfg.look.marquee && st.look.animations {
+    if passes(st, title, room) {
         marquee = Some((r, t.title.clone(), big));
     } else {
         v.push(Word { text: t.title.clone(), r, style: big, clear: after(r), verse: None });
@@ -1866,6 +1918,10 @@ fn system(f: &mut Flow, st: &State, ctx: Ctx) {
             f.sign(g::CAMERA, c.good);
             f.gap(SIGNS);
         }
+        if st.awake.is_some() {
+            f.part("awake", true, &|f| f.sign(g::CUP, c.dim));
+            f.gap(SIGNS);
+        }
         f.part("net", true, &|f| f.net(st));
         if small && !shown {
             return;
@@ -1917,6 +1973,11 @@ fn status(f: &mut Flow, st: &State, ctx: Ctx) {
             loud(f);
         });
     }
+    if let Some(a) = st.awake.filter(|_| !st.row_on(ctx.monitor).has(Island::System)) {
+        next(f);
+        let k = Chunk { of: Island::Status, key: "awake", label: tr("Screen kept on").into(), detail: super::quick::awake_for(&a), act: Act::Toggle(What::Quick(Quick::Main)) };
+        chunk(f, k, &|f| f.sign(g::CUP, c.dim));
+    }
     let chips = shown(st, ctx);
     if let Some((at, title)) = st.coming().filter(|_| ctx.width(Island::Status) == Width::Wide && !chips.contains(&Thing::Event)) {
         let at = st.clock(minutes(at));
@@ -1961,11 +2022,12 @@ fn status(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(EDGE);
 }
 /// What the clock says to those who do not see it.
-fn centre_spot(s: &mut Spot, st: &State, ctx: Ctx) {
-    s.detail = smooth_core::i18n::long_date(Date::of(st.now)) + ", " + &st.clock(minutes(st.now));
+fn centre_spot(s: &mut Spot, st: &State) {
+    let day = smooth_core::i18n::whole_date(Date::of(st.now));
+    s.detail = format!("{day}, {}", st.clock(minutes(st.now)));
     s.alt = Act::Open(What::Menu(Menu::Bar(Some(Island::Status))));
-    // In one widget with Start each of them says what it opens.
-    s.tip = st.bar(ctx.monitor).together(Island::Start, Island::Status).then(|| tr("Clock panel").into());
+    // The bar has room for the day, and at most the month.
+    s.tip = Some(day);
 }
 /// The bell, which leads to the notifications. It says how many of them nobody has seen yet.
 fn bell(f: &mut Flow, st: &State) {
@@ -2000,7 +2062,7 @@ fn time(f: &mut Flow, st: &State, ctx: Ctx) {
     clock(f, st, ctx);
     let to = f.x;
     if let Some(ui) = &mut f.ui {
-        centre_spot(ui.spot(tile(from, to - from, f.h), tr("Clock panel"), lit_round(st), Act::Toggle(What::Home)), st, ctx);
+        centre_spot(ui.spot(tile(from, to - from, f.h), tr("Clock panel"), lit_round(st), Act::Toggle(What::Home)), st);
     }
 }
 fn clock(f: &mut Flow, st: &State, ctx: Ctx) {
@@ -2074,6 +2136,7 @@ pub fn says(st: &State, t: Thing) -> Option<(String, String, Act)> {
                 To::Sender => Act::NoteOpen(t.note.id),
                 To::Thread(id) => Act::Agent(id.clone()),
                 To::Update => Act::Open(What::Update),
+                To::Unmute => Act::Noting(crate::notes::Noting::Undo),
             };
             if st.watched() {
                 (tr("New message").into(), t.note.app.clone(), act)
@@ -2089,8 +2152,11 @@ pub fn says(st: &State, t: Thing) -> Option<(String, String, Act)> {
             (name.into(), if t.paused.is_some() { format!("{}, {left}", tr("Paused")) } else { left }, Act::Toggle(What::Timer))
         }
         Thing::Event => {
-            let (at, title) = st.near_event()?;
-            (title, until(st, at), Act::Toggle(What::Home))
+            let (at, title, link) = st.near_event()?;
+            match link {
+                Some(to) => (format!("{}: {title}", tr("Join")), until(st, at), Act::Url(to)),
+                None => (title, until(st, at), Act::Toggle(What::Home)),
+            }
         }
         Thing::Agents => match st.busy_agents()[..] {
             [a] => (a.title.clone(), doing(a.phase).into(), Act::Agent(a.id.clone())),
@@ -2126,7 +2192,8 @@ fn chip(f: &mut Flow, st: &State, ctx: Ctx, t: Thing) {
         // Its place first: a button in it would lie on top.
         let s = ui.spot(r, &label, lit_round(st), act);
         s.detail = detail;
-        s.alt = Act::Open(What::Menu(Menu::Bar(Some(Island::Status))));
+        let told = st.toast.as_ref().filter(|n| t == Thing::Message && n.to == To::Sender && !n.note.aumid.is_empty());
+        s.alt = Act::Open(What::Menu(told.map_or(Menu::Bar(Some(Island::Status)), |t| Menu::Note(t.note.id))));
         s.take = st.shot.map(|s| s.id).filter(|_| t == Thing::Shot);
         s.tip = (t == Thing::Event).then(|| label.clone());
         s.chip = Some(t);
@@ -2243,7 +2310,8 @@ fn inside(f: &mut Flow, st: &State, ctx: Ctx, t: Thing) {
             );
             if !body.is_empty() && !brief {
                 f.gap(6.0);
-                f.short(&body, 200.0, 12.5, 400, c.dim);
+                let undo = st.toast.as_ref().is_some_and(|t| t.to == To::Unmute);
+                f.short(&body, 200.0, 12.5, if undo { 600 } else { 400 }, if undo { c.accent } else { c.dim });
             }
             f.gap(SIDE);
         }
@@ -2272,11 +2340,17 @@ fn inside(f: &mut Flow, st: &State, ctx: Ctx, t: Thing) {
         }
         Thing::Timer => timer(f, st, ctx),
         Thing::Event => {
-            let Some((at, _)) = st.near_event() else { return };
+            let Some((at, _, link)) = st.near_event() else { return };
             f.gap(SIDE);
-            f.icon(g::CALENDAR, 12.0, c.accent);
+            f.icon(if link.is_some() { g::VIDEO } else { g::CALENDAR }, 12.0, c.accent);
             f.gap(7.0);
-            f.text(&until(st, at), 12.5, 600, c.text);
+            if link.is_some() {
+                f.part("join", false, &|f| f.text(tr("Join"), 12.5, 600, c.text));
+                f.gap(6.0);
+            }
+            if link.is_none() || !brief {
+                f.text(&until(st, at), 12.5, if link.is_some() { 400 } else { 600 }, if link.is_some() { c.dim } else { c.text });
+            }
             f.gap(SIDE);
         }
         Thing::Agents => {
@@ -2348,7 +2422,7 @@ mod tests {
     #[test]
     fn show_desktop_is_a_button_without_a_panel() {
         use super::*;
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 };
         let st = State::new(Default::default(), look);
         assert!(matches!(whole(&st, Island::ShowDesktop), Some((_, Act::ShowDesktop))));
     }

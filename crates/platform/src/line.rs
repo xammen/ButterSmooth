@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The sound of a call: its devices, which of them the program really uses, and how loud both ends are. At the microphone that is what
 //! Windows measures anyway in the stream the program has open; of the others, what is heard of the program alone (`hear.rs`). No microphone is opened for them, and they are read only while somebody looks. Nothing that was said is kept: a
 //! level is one number.

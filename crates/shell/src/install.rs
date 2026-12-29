@@ -1,9 +1,9 @@
 //! Everything written outside the data folder: starting with Windows, the installed copy, and
 //! the connection to Claude Code. All of it belongs to the current user and can be undone.
-use crate::win::{call, Call};
+use crate::win::{self, call, Call};
 use smooth_core::i18n::tr;
 use smooth_core::store::write_atomic;
-use smooth_core::{APP, NAME};
+use smooth_core::NAME;
 use smooth_platform::{apps, taskbar, util};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
@@ -13,33 +13,36 @@ use std::time::Duration;
 use windows::core::{Error, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 type Done = windows::core::Result<()>;
 
-const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+pub const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
-const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth";
+pub const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ButterSmooth";
 
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
 }
-fn wrong(m: impl std::fmt::Display) -> Error {
+pub fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
 }
 
-fn startup_target(command: &str) -> Option<&Path> {
+pub fn startup_target(command: &str) -> Option<&Path> {
     let path = command.strip_prefix('"')?.strip_suffix('"')?;
     let target = Path::new(path);
     (target.is_absolute() && !path.contains('"') && target.extension()?.eq_ignore_ascii_case("exe")).then_some(target)
 }
 
+/// Somebody has switched it off in Task Manager.
+pub fn switched_off(root: HKEY, name: &str) -> bool {
+    util::reg_bytes(root, APPROVED, name).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0))
+}
 pub fn autostart() -> bool {
-    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|command| startup_target(&command).is_none_or(Path::is_file))
+    !switched_off(HKEY_CURRENT_USER, NAME) && util::reg_text(HKEY_CURRENT_USER, RUN, NAME).is_some_and(|command| startup_target(&command).is_none_or(Path::is_file))
 }
 /// Whether this copy only has its data folder for now, from who started it. Windows would start it without, in the place of the one
 /// that is really used, so it stays away from that.
@@ -55,11 +58,11 @@ pub fn set_autostart(on: bool) -> Done {
     start_with_windows(on)
 }
 fn start_with_windows(on: bool) -> Done {
-    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, NAME);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, NAME, &format!("\"{}\"", exe().display()))
     } else {
-        util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+        util::reg_delete(HKEY_CURRENT_USER, RUN, NAME);
         Ok(())
     }
 }
@@ -72,23 +75,17 @@ fn trial() -> Option<PathBuf> {
     std::env::var_os("SMOOTH_PROGRAMS").filter(|_| util::guest()).map(PathBuf::from)
 }
 fn home() -> PathBuf {
-    trial().unwrap_or_else(|| folder("LOCALAPPDATA", r"Programs\Smooth"))
+    trial().unwrap_or_else(|| folder("LOCALAPPDATA", r"Programs\ButterSmooth"))
 }
-fn shortcut() -> PathBuf {
+pub fn shortcut() -> PathBuf {
     if let Some(t) = trial() {
         return t.join("ButterSmooth.lnk");
     }
     folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\ButterSmooth.lnk")
 }
-/// What it was called before this fork had a name of its own, and before that name was changed.
-fn old_shortcuts() -> [PathBuf; 2] {
-    ["Smooth.lnk", "BetterSmooth.lnk"].map(|n| shortcut().with_file_name(n))
-}
-
-fn remove_all(files: &[PathBuf]) {
-    for f in files {
-        let _ = std::fs::remove_file(f);
-    }
+/// The program once it is installed.
+pub fn installed() -> PathBuf {
+    home().join("ButterSmooth.exe")
 }
 
 /// Ask the running copy to leave, and wait until its file is free.
@@ -108,19 +105,21 @@ pub fn install() -> Done {
     if util::guest() {
         return Err(wrong(tr("This copy runs with a data folder of its own")));
     }
-    let (from, to) = (exe(), home().join("smooth.exe"));
-    if from != to {
+    let (from, to) = (exe(), installed());
+    let running = win::other();
+    // One that runs from there has to let go of its file. Any other one can go on until the new one is there.
+    if from != to && running.is_none_or(|(_, pid)| util::process_path(pid).is_some_and(|p| same(Path::new(&p), &to))) {
         stop(&to)?;
     }
     settle(&from, &to)?;
     if from != to {
-        Command::new(&to).spawn().map_err(wrong)?;
+        if win::other().is_some() { crate::update::take_over(&to, &[]) } else { Command::new(&to).spawn() }.map_err(wrong)?;
     }
     Ok(())
 }
 /// Whether the settings offer to install: this copy runs from wherever it was downloaded to.
 pub fn offered() -> bool {
-    (!borrowed() || trial().is_some()) && !same(&exe(), &home().join("smooth.exe"))
+    (!borrowed() || trial().is_some()) && !same(&exe(), &installed())
 }
 fn same(a: &Path, b: &Path) -> bool {
     a == b || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
@@ -129,7 +128,7 @@ fn same(a: &Path, b: &Path) -> bool {
 /// did not work, and then this copy goes on.
 pub fn install_from_within() -> Error {
     let go = || -> Done {
-        let (from, to) = (exe(), home().join("smooth.exe"));
+        let (from, to) = (exe(), installed());
         settle(&from, &to)?;
         crate::update::take_over(&to, &[]).and_then(|mut p| p.wait()).map_err(wrong)?;
         Ok(())
@@ -137,7 +136,7 @@ pub fn install_from_within() -> Error {
     go().err().unwrap_or_else(|| wrong(tr("The new version did not start, so this one stays")))
 }
 /// The copy, and all that Windows and others know about where it is.
-fn settle(from: &Path, to: &Path) -> Done {
+pub fn settle(from: &Path, to: &Path) -> Done {
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     if from != to {
@@ -146,7 +145,6 @@ fn settle(from: &Path, to: &Path) -> Done {
     }
     let path = to.to_string_lossy();
     apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
-    remove_all(&old_shortcuts());
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
     for (k, v) in [
         ("DisplayName", NAME),
@@ -163,8 +161,8 @@ fn settle(from: &Path, to: &Path) -> Done {
     }
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
+        if util::reg_text(HKEY_CURRENT_USER, RUN, NAME).is_some() {
+            util::reg_set_text(HKEY_CURRENT_USER, RUN, NAME, &format!("\"{path}\""))?;
         }
         // And so does a browser with our extension.
         smooth_platform::tube::moved(from, to).map_err(wrong)?;
@@ -174,14 +172,11 @@ fn settle(from: &Path, to: &Path) -> Done {
 
 /// After an update: *Installed apps* in Windows should show the name and the version that are there now.
 pub fn refresh() {
-    let to = home().join("smooth.exe");
+    let to = installed();
     if exe() != to || util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").is_none() {
         return;
     }
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
-    for old in old_shortcuts().iter().filter(|o| o.exists()) {
-        let _ = std::fs::rename(old, shortcut());
-    }
     let _ = util::reg_set_text(HKEY_CURRENT_USER, REMOVE, "DisplayName", NAME);
     let _ = util::reg_set_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion", env!("CARGO_PKG_VERSION"));
     let _ = util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, "EstimatedSize", size);
@@ -196,8 +191,10 @@ pub fn uninstall() -> Done {
     if ask(tr("Remove ButterSmooth from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Ok(());
     }
-    let to = home().join("smooth.exe");
-    call(Call::Quit);
+    let to = installed();
+    if !win::original() {
+        call(Call::Quit);
+    }
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();
     if claude_undo().is_ok() {
@@ -206,30 +203,45 @@ pub fn uninstall() -> Done {
             let _ = std::fs::remove_file(f);
         }
     }
+    crate::moving::entries();
+    crate::moving::rest();
     crate::tube::undo();
     start_with_windows(false)?;
-    remove_all(&[shortcut()]);
-    remove_all(&old_shortcuts());
+    let _ = std::fs::remove_file(shortcut());
     crate::update::clean_beside(&to);
+    let _ = std::fs::remove_file(crate::guard::own_name());
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
     // A folder chosen by a variable may hold more than our files.
     let ours = std::env::var_os("SMOOTH_HOME").is_none() && util::data_dir().exists();
     if ours && ask(tr("Delete your settings, notes and lists too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
+        crate::moving::forget_earlier_data();
         let _ = std::fs::remove_dir_all(util::data_dir());
     } else if ours {
         smooth_core::store::forget(&util::data_dir());
     }
     ask(tr("ButterSmooth has been removed."), MB_OK | MB_ICONINFORMATION);
+    let away = [folder("LOCALAPPDATA", "Temp"), std::env::temp_dir()];
+    // The name of the guard is one more name of the same file, so it may not be deleted either while we run.
+    let guard = crate::guard::own_name();
+    if guard.exists() {
+        vanish(&guard, &util::data_dir(), &away);
+    }
     if exe() == to {
-        // A running program cannot delete itself, so a command does it a moment later:
-        // this one file, and its folder if nothing else is in it.
-        let line = format!("/C ping -n 4 127.0.0.1 >nul & del /q \"{}\" & rmdir \"{}\"", to.display(), home().display());
-        Command::new(util::of_windows("cmd.exe").unwrap_or("cmd.exe".into())).raw_arg(line).current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW.0).spawn().map_err(wrong)?;
+        vanish(&to, &home(), &away);
     } else {
         let _ = std::fs::remove_file(&to);
         let _ = std::fs::remove_dir(home());
     }
     Ok(())
+}
+
+/// A program that runs cannot delete itself, but it can be moved: it goes to where Windows clears up from time to time, and its folder at
+/// once if nothing else is in it. No command does that for it: a line of ours in a shell would find other programs than those meant.
+fn vanish(exe: &Path, home: &Path, to: &[PathBuf]) -> bool {
+    let name = format!("{}-removed-{}.exe", exe.file_stem().unwrap_or_default().to_string_lossy(), std::process::id());
+    let gone = to.iter().any(|d| d.is_dir() && std::fs::rename(exe, d.join(&name)).is_ok());
+    let _ = std::fs::remove_dir(home);
+    gone
 }
 
 pub fn failed(e: &Error) {
@@ -249,9 +261,9 @@ const FLAG: &str = "--claude-statusline";
 fn claude_settings() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| folder("USERPROFILE", ".claude")).join("settings.json")
 }
-/// How the settings of Claude Code were before Smooth first changed them.
+/// How the settings of Claude Code were before ButterSmooth first changed them.
 fn before_us(settings: &Path) -> PathBuf {
-    settings.with_extension("json.before-smooth")
+    settings.with_extension("json.before-buttersmooth")
 }
 /// The status line the user had before, which keeps working.
 fn earlier_line() -> PathBuf {
@@ -283,15 +295,32 @@ fn write_settings(m: serde_json::Map<String, serde_json::Value>) -> Result<(), S
 fn line_of(m: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
     m.get("statusLine")?.get("command")?.as_str()
 }
-/// Connected, and to a copy of Smooth that is still there: whoever moves or deletes it can connect again.
+/// Connected, and to a copy of ButterSmooth that is still there: whoever moves or deletes it can connect again.
 pub fn claude_ready() -> bool {
     read_settings().is_ok_and(|m| line_of(&m).is_some_and(|l| l.contains(FLAG) && copy(l).is_none_or(|p| p.is_file())))
 }
-/// Which copy of Smooth a status line runs. `None` if that is not plain to see: whoever has put a command of their own around it knows better.
-fn copy(line: &str) -> Option<&Path> {
+/// Which copy of ButterSmooth a status line runs. `None` if that is not plain to see: whoever has put a command of their own around it knows better.
+pub fn copy(line: &str) -> Option<&Path> {
     let before = line.split_once(FLAG)?.0.trim();
     let p = before.strip_prefix('"').and_then(|p| p.strip_suffix('"')).unwrap_or(before);
     (Path::new(p).is_absolute() && !p.contains('"') && p.matches(':').count() == 1).then_some(Path::new(p))
+}
+/// Lead the status line here if it runs a version of ours from before 0.1.0.
+pub fn claude_follows() {
+    let there = |m: &serde_json::Map<String, serde_json::Value>| line_of(m).and_then(copy).is_some_and(|p| !same(p, &exe()) && old_name(p) && smooth_platform::before::ours(p));
+    if !read_settings().is_ok_and(|m| there(&m)) {
+        return;
+    }
+    let p = claude_settings();
+    let was = p.with_extension("json.before-smooth");
+    if was.is_file() && !before_us(&p).exists() {
+        let _ = std::fs::rename(was, before_us(&p));
+    }
+    let _ = claude_setup();
+}
+/// The file as it was called until 0.1.0, also as Windows shortens it.
+pub fn old_name(p: &Path) -> bool {
+    p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with("smooth"))
 }
 /// Called only when the user asks for it.
 pub fn claude_setup() -> Result<(), String> {
@@ -387,23 +416,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_program_that_runs_leaves_its_folder() {
+        let base = std::env::temp_dir().join(format!("buttersmooth-vanish-{}", std::process::id()));
+        let (home, temp) = (base.join("100% & more"), base.join("temp"));
+        let _ = std::fs::remove_dir_all(&base);
+        [&home, &temp].iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+        let exe = home.join("ButterSmooth.exe");
+        std::fs::copy(util::of_windows("ping.exe").unwrap(), &exe).unwrap();
+        let mut p = Command::new(&exe).args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().unwrap();
+        assert!(std::fs::remove_file(&exe).is_err(), "it runs");
+        assert!(vanish(&exe, &home, &[base.join("nowhere"), temp.clone()]));
+        assert!(!home.exists() && std::fs::read_dir(&temp).unwrap().count() == 1);
+        p.kill().unwrap();
+        let _ = p.wait();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
     fn startup_recognises_only_our_quoted_executable() {
-        let old = r"C:\Users\Me\Downloads\Smooth (1).exe";
+        let old = r"C:\Users\Me\Downloads\ButterSmooth (1).exe";
         assert_eq!(startup_target(&format!(r#""{old}""#)), Some(Path::new(old)));
-        assert_eq!(startup_target(r#""C:\Apps\Smooth.exe" --try"#), None);
-        assert_eq!(startup_target(r#""C:\Apps\Other.exe" "C:\Apps\Smooth.exe""#), None);
-        assert_eq!(startup_target(r#""smooth.exe""#), None);
+        assert_eq!(startup_target(r#""C:\Apps\ButterSmooth.exe" --try"#), None);
+        assert_eq!(startup_target(r#""C:\Apps\Other.exe" "C:\Apps\ButterSmooth.exe""#), None);
+        assert_eq!(startup_target(r#""ButterSmooth.exe""#), None);
     }
 
     #[test]
     fn knows_which_copy_a_status_line_runs() {
-        assert_eq!(copy("C:/Apps/smooth.exe --claude-statusline"), Some(Path::new("C:/Apps/smooth.exe")));
-        assert_eq!(copy("\"C:/My Apps/smooth.exe\" --claude-statusline"), Some(Path::new("C:/My Apps/smooth.exe")));
+        assert_eq!(copy("C:/Apps/ButterSmooth.exe --claude-statusline"), Some(Path::new("C:/Apps/ButterSmooth.exe")));
+        assert_eq!(copy("\"C:/My Apps/ButterSmooth.exe\" --claude-statusline"), Some(Path::new("C:/My Apps/ButterSmooth.exe")));
         for own in [
-            "bash -c 'C:/Apps/smooth.exe --claude-statusline | head -1'",
-            "& \"C:/Apps/smooth.exe\" --claude-statusline",
-            "C:/wrap.exe C:/Apps/smooth.exe --claude-statusline",
-            "~/smooth.exe --claude-statusline",
+            "bash -c 'C:/Apps/ButterSmooth.exe --claude-statusline | head -1'",
+            "& \"C:/Apps/ButterSmooth.exe\" --claude-statusline",
+            "C:/wrap.exe C:/Apps/ButterSmooth.exe --claude-statusline",
+            "~/ButterSmooth.exe --claude-statusline",
             "ccusage statusline",
         ] {
             assert_eq!(copy(own), None, "{own}");

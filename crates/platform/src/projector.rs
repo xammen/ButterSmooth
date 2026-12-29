@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Films are read and shown by a second copy of the program. What the drivers and the decoders take is gone with it as soon
 //! as Start closes, a file that is broken on purpose or not cannot take the bar with it, and no sound is ever opened. It draws
 //! on a surface it shares with the compositor: no picture passes through us.

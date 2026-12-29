@@ -28,6 +28,14 @@ impl Effect {
     pub fn saturation(source: IGraphicsEffectSource, amount: f32) -> IGraphicsEffect {
         Self::plain(CLSID_D2D1Saturation, vec![Value::F32(amount)], source)
     }
+    /// `low + reach × v ^ bend` for red, green and blue.
+    pub fn veil(source: IGraphicsEffectSource, v: smooth_shapes::color::Veil) -> IGraphicsEffect {
+        let channel = || [Value::F32(v.reach), Value::F32(v.bend), Value::F32(v.low), Value::Bool(false)];
+        let alpha = [Value::F32(1.0), Value::F32(1.0), Value::F32(0.0), Value::Bool(true)];
+        // The last one: nothing beyond black and white.
+        let values = channel().into_iter().chain(channel()).chain(channel()).chain(alpha).chain([Value::Bool(true)]).collect();
+        Self::plain(CLSID_D2D1GammaTransfer, values, source)
+    }
     fn plain(id: GUID, values: Vec<Value>, source: IGraphicsEffectSource) -> IGraphicsEffect {
         Effect { id, name: HSTRING::new(), named: &[], values, sources: vec![source] }.into()
     }

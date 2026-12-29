@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Films and moving pictures, read and made with what Windows itself brings along: Media Foundation for the films, the picture
 //! decoders for GIF and WebP. The graphics chip does the decoding and the encoding wherever it can.
 //!
@@ -811,7 +812,7 @@ mod tests {
     use std::sync::atomic::Ordering::Relaxed;
 
     fn place(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("smooth-footage-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("buttersmooth-footage-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

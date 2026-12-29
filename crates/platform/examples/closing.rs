@@ -126,7 +126,7 @@ fn main() {
     if !role().is_empty() {
         return help();
     }
-    let dir = std::env::temp_dir().join(format!("smooth-closing-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("buttersmooth-closing-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let copy = |name: &str| -> (PathBuf, String) {
         let p = dir.join(name);
@@ -195,7 +195,7 @@ fn main() {
     // Ourselves, and Windows: only looked at.
     let own = smooth_platform::util::process_path(std::process::id()).unwrap();
     let me = listed(&own);
-    assert_eq!((me.no, programs::ask(&me), programs::end(&me)), (Some(Why::Smooth), Err(Why::Smooth), false));
+    assert_eq!((me.no, programs::ask(&me), programs::end(&me)), (Some(Why::Ours), Err(Why::Ours), false));
     let _ = std::fs::remove_dir_all(&dir);
     println!("all as expected");
 }

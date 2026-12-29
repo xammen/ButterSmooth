@@ -1,6 +1,8 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Alt+Tab at its true speed, on a desktop nobody sees and with made-up windows, as the window manager shows it, live pictures and all.
 //! `SMOOTH_FILM=<folder>` gets the raw pictures (BGRA) and, beside them, when which keys were pressed. `SMOOTH_FILM_WINDOWS=<folder>` has
-//! what the windows show: `w0.png` and so on, and their programs, sizes and titles in `list.txt`. `SMOOTH_FILM_OF=dark-8,light-30-hidden`.
+//! what the windows show: `w0.png` and so on, and their programs, sizes and titles in `list.txt`. `SMOOTH_FILM_OF=dark-8,light-30-hidden`; `-here` has the
+//! windows of one screen only, and `-empty` none.
 use super::*;
 use crate::overlay::{Overlay, Shown, Windows};
 use crate::reel::Frame;
@@ -80,14 +82,14 @@ fn film() {
     let (Ok(dir), Ok(from)) = (std::env::var("SMOOTH_FILM"), std::env::var("SMOOTH_FILM_WINDOWS")) else { return };
     let (dir, from) = (std::path::PathBuf::from(dir), std::path::PathBuf::from(from));
     unsafe {
-        let desk = CreateDesktopW(w!("SmoothFilm"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+        let desk = CreateDesktopW(w!("ButterSmoothFilm"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
         assert!(!desk.is_invalid() && SetThreadDesktop(desk).as_bool());
     }
     crate::reel::on_stage();
     smooth_core::i18n::set_language("fr");
     crate::icons::MADE_UP.store(true, SeqCst);
     unsafe {
-        let class = WNDCLASSW { lpfnWndProc: Some(acts), hInstance: GetModuleHandleW(None).unwrap().into(), lpszClassName: w!("SmoothActor"), ..Default::default() };
+        let class = WNDCLASSW { lpfnWndProc: Some(acts), hInstance: GetModuleHandleW(None).unwrap().into(), lpszClassName: w!("ButterSmoothActor"), ..Default::default() };
         assert!(RegisterClassW(&class) != 0);
     }
     let list = std::fs::read_to_string(from.join("list.txt")).unwrap();
@@ -103,7 +105,7 @@ fn film() {
                 let (app, title) = (f.next().unwrap().to_string(), f.nth(2).unwrap().to_string());
                 let p = smooth_platform::image::load(from.join(format!("w{i}.png")).to_str().unwrap(), 4000).unwrap();
                 let (w, h) = (p.w as i32, p.h as i32);
-                let win = unsafe { CreateWindowExW(Default::default(), w!("SmoothActor"), &HSTRING::from(&title), WS_POPUP, 30 + 25 * i as i32, 30, w, h, None, None, None, None) }.unwrap();
+                let win = unsafe { CreateWindowExW(Default::default(), w!("ButterSmoothActor"), &HSTRING::from(&title), WS_POPUP, 30 + 25 * i as i32, 30, w, h, None, None, None, None) }.unwrap();
                 SHOWS.with_borrow_mut(|s| s.push((id(win), w, h, p.bgra)));
                 let _ = unsafe { ShowWindow(win, SW_SHOWNOACTIVATE) };
                 (id(win), app, title, (w as f32, h as f32))
@@ -137,7 +139,14 @@ fn shoot(name: &str, windows: &[(isize, String, String, (f32, f32))], dir: &std:
         st.wins.push(wins::Win { hwnd: *h, title: title.clone(), aumid: app.clone(), exe: String::new(), pid: 1, minimized, monitor: 1, size: *size });
         st.switch.push(*h);
     }
-    st.switch.rotate_left(1);
+    // Only those of one screen out of three, or there is none on it.
+    if has("here") || has("empty") {
+        crate::render::desk(&mut st);
+        st.cfg.general.alt_tab_of = smooth_core::config::AltTabOf::Here;
+        st.wins.iter_mut().enumerate().filter(|(i, _)| i % 2 == 1 || has("empty")).for_each(|(_, w)| w.monitor = 2);
+        st.switch.retain(|h| st.wins.iter().any(|w| w.hwnd == *h && w.monitor == 1));
+    }
+    st.switch = smooth_core::switch::away(std::mem::take(&mut st.switch), true);
     let (w, h, scale) = if has("tall") {
         (1200, 1920, 1.25)
     } else {
@@ -155,7 +164,7 @@ fn shoot(name: &str, windows: &[(isize, String, String, (f32, f32))], dir: &std:
     };
     let m = Monitor { id: 1, name: String::new(), x: 0, y: 0, w, h, scale, primary: true };
     let gfx = smooth_compose::Gfx::new().unwrap();
-    let mut o = Overlay::new(&gfx, &st, Windows::new(&m).unwrap()).unwrap();
+    let mut o = Overlay::new(&gfx, &st, Windows::new(&m).unwrap(), false, false).unwrap();
     let (motion, shown) = (Motion::default(), Shown::default());
     // Again, for the pictures that were missing.
     for _ in 0..3 {
@@ -207,8 +216,10 @@ fn shoot(name: &str, windows: &[(isize, String, String, (f32, f32))], dir: &std:
         roll(&mut o, &mut film, stays);
     }
     keys.push((now(), "Del"));
-    let gone = st.switch.remove(st.selected);
-    st.wins.retain(|w| w.hwnd != gone);
+    if st.selected < st.switch.len() {
+        let gone = st.switch.remove(st.selected);
+        st.wins.retain(|w| w.hwnd != gone);
+    }
     show(&mut o, &st);
     roll(&mut o, &mut film, 900);
     keys.push((now(), ""));

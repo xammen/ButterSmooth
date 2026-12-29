@@ -5,6 +5,8 @@ use crate::jobs::{Link, Msg};
 use crate::{guard, win};
 use smooth_core::release::{self, Memory, Release, Trouble, REPO};
 use smooth_core::store;
+use smooth_platform::contract;
+use smooth_platform::swap::swap;
 use smooth_platform::util::{sha256, thread};
 use smooth_platform::web::{self, Leash};
 use std::os::windows::process::CommandExt;
@@ -77,7 +79,7 @@ fn aside(exe: &Path, n: usize) -> PathBuf {
 const MANY: usize = 9;
 
 /// GitHub shows a private repository only to those who have signed in, and `gh` has, if it is there.
-/// Smooth itself never sees a password or a token.
+/// ButterSmooth itself never sees a password or a token.
 fn gh(args: &[&str]) -> Option<Vec<u8>> {
     if practice().is_some() {
         return None;
@@ -130,7 +132,7 @@ fn get_ready(exe: &Path, r: &Release, leash: &Arc<Leash>, say: &dyn Fn(f32)) -> 
     });
     // Nobody can start a file that is open.
     drop(file);
-    let done = done.and_then(|()| if says(&to).as_deref() == Some(&format!("{} {}", smooth_core::APP, r.version)) { Ok(()) } else { Err(Trouble::Broken) });
+    let done = done.and_then(|()| if says(&to).as_deref() == Some(&format!("{} {}", smooth_core::NAME, r.version)) { Ok(()) } else { Err(Trouble::Broken) });
     done.inspect_err(|_| drop(std::fs::remove_file(&to)))
 }
 fn bytes(r: &Release, leash: &Arc<Leash>, say: &dyn Fn(f32)) -> Result<Vec<u8>, Trouble> {
@@ -190,7 +192,7 @@ pub fn forget() {
 
 /// Let the one that waits take the place of this program. When that has worked, this one only has to end, and the new one
 /// begins by itself: `App::change_over` does that.
-pub fn swap(link: &Link, r: Release, trial: bool) {
+pub fn change(link: &Link, r: Release, trial: bool) {
     let link = link.clone();
     thread("update", move || {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -205,17 +207,15 @@ fn replace(exe: &Path, r: &Release, trial: bool) -> Result<(), Trouble> {
         return Err(Trouble::Changed);
     }
     make_room(exe, Duration::from_secs(30));
-    // Windows lets a program that is running be renamed, but not overwritten.
-    let swapped = std::fs::rename(exe, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, exe))));
-    swapped.map_err(|e| {
+    swap(exe, &new, &old).map_err(|e| {
         let _ = std::fs::remove_file(&new);
         Trouble::of(&e, r.size)
     })?;
     let mut c = Command::new(&old);
-    c.args(["--handover", &std::process::id().to_string(), &r.version.to_string()]).args(trial.then_some("--try"));
+    c.args(["--handover", &std::process::id().to_string(), &r.version.to_string(), &contract::speaks()]).args(trial.then_some("--try"));
     c.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn().map(drop).map_err(|e| {
-        let _ = std::fs::remove_file(exe);
-        let _ = std::fs::rename(&old, exe);
+        let _ = swap(exe, &old, &new);
+        let _ = std::fs::remove_file(&new);
         Trouble::Other(e.to_string())
     })
 }
@@ -259,7 +259,7 @@ fn wait(p: &mut Child, time: Duration) -> Option<bool> {
 /// does not get there the copy that runs just goes on. The one way to restart, whatever for; `args` are its other options.
 /// It returns at once, and works in the copy that is to be replaced as well as in any other process.
 pub fn take_over(exe: &Path, args: &[String]) -> std::io::Result<Child> {
-    Command::new(exe).arg(crate::heir::TAKE_OVER).args(args).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn()
+    Command::new(exe).args([crate::heir::TAKE_OVER, &contract::speaks()]).args(args).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn()
 }
 /// The old program, started under its new name: have the new one take over from the running copy, and put the files back if it ends
 /// badly or never gets anywhere. The running copy is still there then.
@@ -270,7 +270,7 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
 /// `me`: the old one, `pid`: the copy of it that runs. `patience`: how long the new one may take until that one has gone, and then
 /// until it can be spoken to, which is what `there` says.
 fn watch_over(me: &Path, pid: u32, version: &str, args: &[String], patience: [Duration; 2], there: &dyn Fn() -> bool, memory: &Path) {
-    // smooth.old.exe → smooth.exe
+    // ButterSmooth.old.exe → ButterSmooth.exe
     let exe = me.with_extension("").with_extension("exe");
     if exe == me {
         return;
@@ -303,7 +303,7 @@ fn watch_over(me: &Path, pid: u32, version: &str, args: &[String], patience: [Du
     }
     // Its guard may still be busy with the taskbar, so the file can be renamed but not deleted.
     let _ = std::fs::remove_file(new(&exe));
-    if std::fs::rename(&exe, new(&exe)).and_then(|_| std::fs::rename(me, &exe)).is_ok() {
+    if swap(&exe, me, &new(&exe)).is_ok() {
         let mut m: Memory = store::load(memory);
         m.failed = version.into();
         let _ = store::save(memory, &m);

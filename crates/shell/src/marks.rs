@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Whose service it is, as a picture. The shapes are those of the makers; where each comes from and under which licence
 //! is in `res/makers/README.md`. One without a source worth trusting is not in here, and gets a neutral sign.
 use crate::state::IconRef;

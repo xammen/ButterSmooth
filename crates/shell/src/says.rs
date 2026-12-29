@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What the bar says of the sound: its sign, and how loud it is. While the volume is turned both are something else many
 //! times a second, on every screen. So each has a layer of its own above the page, and shows pictures that are kept
 //! (`compose/flick.rs`): whatever it has said lately is not painted again.

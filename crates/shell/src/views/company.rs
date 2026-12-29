@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Who is in the call: the panel with everybody, and the guide in the settings that connects Discord for it. The steps are in
 //! `core/company.rs`; here are the words and the pictures.
 use super::bar::face;

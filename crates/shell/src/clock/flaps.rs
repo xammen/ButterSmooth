@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Les volets: a board as in an old station. Every number is a card in two halves. The upper one of what was falls over, dark as
 //! it turns away, and the lower one of what is now lands on the other side, once with a small bounce.
 use super::{heading, Kit, Look, Says};

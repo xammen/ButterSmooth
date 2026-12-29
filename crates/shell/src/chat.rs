@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The chat with ChatGPT, Claude, Gemini and those at OpenRouter: who can be asked, the conversations, and the answers on their way. What is
 //! asked and how it is read is in `core/chat.rs`, who carries it in `platform/chat.rs`; where everything stands is in
 //! `sheet.rs`, how it is shown in `speech.rs` and `views/chat.rs`. How somebody signs in is in `chat/enter.rs`.
@@ -441,22 +442,31 @@ impl App {
             return;
         }
         let Ok(known) = std::fs::read(models_file()) else { return };
-        self.chat_ways();
-        let known: HashMap<String, Known> = serde_json::from_slice(&known).unwrap_or_default();
-        for (name, k) in known {
-            let Some(m) = Maker::ALL.into_iter().find(|m| m.name() == name) else { continue };
-            let way = self.st.chat.way(&self.st.cfg.chat, m);
-            if k.program == (way == Way::Program) && k.account == (way == Way::Account) && !k.models.is_empty() {
-                let s = &mut self.st.chat.sites[m as usize];
-                (s.models, s.asked) = (Some(Ok(k.models)), k.at);
+        self.chat_ways(move |a| {
+            let known: HashMap<String, Known> = serde_json::from_slice(&known).unwrap_or_default();
+            for (name, k) in known {
+                let Some(m) = Maker::ALL.into_iter().find(|m| m.name() == name) else { continue };
+                let way = a.st.chat.way(&a.st.cfg.chat, m);
+                if k.program == (way == Way::Program) && k.account == (way == Way::Account) && !k.models.is_empty() {
+                    let s = &mut a.st.chat.sites[m as usize];
+                    (s.models, s.asked) = (Some(Ok(k.models)), k.at);
+                }
             }
-        }
+        });
     }
-    fn chat_ways(&mut self) {
-        (self.st.chat.signed, self.st.chat.helper) = (accounts::signed_in(), helper::state());
-        for m in Maker::ALL {
-            self.st.chat.sites[m as usize].key = os::has_key(m);
-        }
+    /// How somebody can reach them: only the store of Windows knows about the keys and the account. `then` can go by it.
+    fn chat_ways(&mut self, then: impl FnOnce(&mut App) + Send + 'static) {
+        let read = || (accounts::signed_in(), helper::state(), Maker::ALL.map(|m| (m, os::has_key(m))));
+        self.ask_store(true, read, move |a, (signed, helper, keys)| {
+            let c = &mut a.st.chat;
+            let other = (c.signed, &c.helper) != (signed, &helper) || keys.iter().any(|(m, k)| c.sites[*m as usize].key != *k);
+            (c.signed, c.helper) = (signed, helper);
+            keys.into_iter().for_each(|(m, k)| c.sites[m as usize].key = k);
+            then(a);
+            if other {
+                a.chat_changed();
+            }
+        });
     }
     /// Who can be reached. Asks nobody who was asked today.
     pub fn chat_looks(&mut self) {
@@ -464,14 +474,15 @@ impl App {
             return;
         }
         self.chat_known();
-        self.chat_ways();
-        for m in Maker::ALL {
-            let s = &self.st.chat.sites[m as usize];
-            if self.st.chat.ready(&self.st.cfg.chat, m) && (now() - s.asked > FRESH || !matches!(s.models, Some(Ok(_)))) {
-                self.ask_models(m);
+        self.chat_ways(|a| {
+            for m in Maker::ALL {
+                let s = &a.st.chat.sites[m as usize];
+                if a.st.chat.ready(&a.st.cfg.chat, m) && (now() - s.asked > FRESH || !matches!(s.models, Some(Ok(_)))) {
+                    a.ask_models(m);
+                }
             }
-        }
-        self.entry_left();
+            a.entry_left();
+        });
     }
     fn ask_models(&mut self, m: Maker) {
         let s = &mut self.st.chat.sites[m as usize];
@@ -946,13 +957,13 @@ impl App {
             Chatting::Leave => self.leave_edit(),
             Chatting::Copy(n) => {
                 if let Some(t) = self.st.chat.talk().and_then(|t| t.messages.get(n)).map(|m| m.text.clone()) {
-                    clipboard::write(self.link_host(), &clipboard::Clip::Text(t));
+                    self.copy(&t);
                     self.say_copied(Copied::Message(n));
                 }
             }
             Chatting::CopyCode(n) => {
                 if let Some(i) = self.st.chat.laid().and_then(|s| Some(s.items.get(n)?.2.clone())) {
-                    clipboard::write(self.link_host(), &clipboard::Clip::Text(i.text.clone()));
+                    self.copy(&i.text);
                     self.say_copied(Copied::Code(n));
                 }
             }
@@ -1014,7 +1025,7 @@ impl App {
             Chatting::KeepKey(m) => self.keep_key(m),
             Chatting::ForgetKey(m) => {
                 if !self.run.hands_off {
-                    os::forget_key(m);
+                    self.ask_store(false, move || os::forget_key(m), |_, _| ());
                 }
                 let s = &mut self.st.chat.sites[m as usize];
                 (s.key, s.models) = (false, None);
@@ -1091,11 +1102,13 @@ impl App {
     /// A key was typed or pasted. It is in nothing but Windows' own store after that.
     pub fn keep_key(&mut self, m: Maker) {
         let Some(f) = Field::key_of(m) else { return };
-        let Some(mut t) = self.st.drafts.remove(&f).map(|t| t.text).filter(|t| !t.trim().is_empty()) else { return };
-        let ok = self.run.hands_off && chat::sound(t.trim()) || !self.run.hands_off && os::keep_key(m, &t);
+        let Some(t) = self.st.drafts.remove(&f).map(|t| t.text).filter(|t| !t.trim().is_empty()) else { return };
+        let hands_off = self.run.hands_off;
         // Nothing of it stays in memory.
-        unsafe { t.as_bytes_mut() }.fill(0);
-        std::hint::black_box(&t);
+        let keep = move || smooth_platform::secret::wiped(t, |t| if hands_off { chat::sound(t.trim()) } else { os::keep_key(m, t) });
+        self.ask_store(false, keep, move |a, ok| a.key_kept(m, ok));
+    }
+    fn key_kept(&mut self, m: Maker, ok: bool) {
         self.st.chat.bad = (!ok).then_some(m);
         if ok {
             self.set_field(None);
@@ -1224,15 +1237,13 @@ impl App {
             }
             VK_C | VK_INSERT if ctrl && self.st.chat.marks().is_some() && !self.st.field.and_then(|f| self.st.drafts.get(&f)).is_some_and(|t| t.caret != t.anchor) => self.copy_marked(),
             VK_V if ctrl && writing => {
-                let host = self.link_host();
                 // Text that comes with a picture of itself is text.
-                if clipboard::read_text(host).is_some_and(|t| !t.is_empty()) {
-                    return false;
-                }
-                match clipboard::read(host) {
-                    Some(c) => _ = self.bring(c),
-                    None => return false,
-                }
+                let read = |host| clipboard::read_text(host).filter(|t| !t.is_empty()).map(clipboard::Clip::Text).or_else(|| clipboard::read(host));
+                self.ask_clipboard(read, |a, c| match c {
+                    Some(clipboard::Clip::Text(t)) => a.pasted(Field::Chat, Some(t)),
+                    Some(c) => _ = a.bring(c),
+                    None => {}
+                });
             }
             VK_N if ctrl => self.chatting(Chatting::New, 0),
             VK_B if ctrl => self.chatting(Chatting::List, 0),
@@ -1328,7 +1339,7 @@ impl App {
     }
     fn copy_marked(&mut self) {
         if let Some((s, (a, b))) = self.st.chat.laid().zip(self.st.chat.marks()) {
-            clipboard::write(self.link_host(), &clipboard::Clip::Text(s.part(a, b)));
+            self.copy(&s.part(a, b));
         }
     }
     /// Which key opens the chat.

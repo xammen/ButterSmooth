@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! How the bar comes when it is seen for the first time, and how it goes when the program is closed.
 //!
 //! One thing after the other. First the taskbar of Windows goes, and then the bar comes. How it does that depends on the
@@ -246,6 +247,9 @@ impl Overlay {
         let from = square.inset(square.w * 0.2, square.h * 0.25);
         let seed = Shape { rect: from, radius: from.h / 2.0 };
         let way = Way { from, all, spring: motion.spread().0, after: if mark.is_some() { after + motion.landing() } else { after } };
+        // To both ends of all there is, also of what lies apart.
+        let far = self.docks().iter().map(|d| px(d.1, k)).fold(all, |a, b| rect(a.x.min(b.x), a.y, a.right().max(b.right()) - a.x.min(b.x), a.h));
+        let far = Way { all: far, ..way };
         let glimpse = motion.content_out();
         if st.cfg.bar.dock() {
             fade(&self.slab, Some(0.0), 1.0, glimpse, way.after)?;
@@ -253,6 +257,16 @@ impl Overlay {
         }
         // Each of them has its own way to go, and what lies on it waits for that.
         let mut ways = vec![];
+        for w in self.wings.iter().filter(|w| st.cfg.bar.dock() && w.until.is_none()) {
+            let to = w.glass.target();
+            let r = to.rect;
+            let (near, end) = if r.cx() < square.cx() { (r.right() - r.h, r.right()) } else { (r.x, r.x) };
+            let (from, begins) = (rect(near, r.y, r.h.min(r.w), r.h), far.when(end));
+            ways.push(Way { from, all: r, spring: way.spring, after: begins });
+            w.glass.matter(false, Duration::ZERO, Duration::ZERO)?;
+            w.glass.matter(true, glimpse, begins)?;
+            w.glass.spread(Shape { rect: from, radius: to.radius }, to, motion.spread(), begins)?;
+        }
         for g in self.pieces(&cx) {
             let to = g.target();
             let r = to.rect;
@@ -273,7 +287,7 @@ impl Overlay {
             g.spread(from, to, motion.spread(), begins)?;
         }
         // Long enough for the last of them to be at rest.
-        let ends = cx.now + way.when(all.x).max(way.when(all.right())) * 2 + Duration::from_millis(500);
+        let ends = cx.now + far.when(far.all.x).max(far.when(far.all.right())) * 2 + Duration::from_millis(500);
         self.spreading = Some(Spreading { seed, begins: cx.now + way.after, ends });
         let (on, light) = motion.wake();
         let hidden: Vec<Island> = self.bar.iter().map(|b| b.0).filter(|i| !self.side.shows(&self.out, *i)).collect();
@@ -298,7 +312,8 @@ impl Overlay {
     /// A widget nobody knew of before the bar began to spread: it comes to light like the others, when the edge has passed.
     pub(super) fn joins(&self, motion: Motion, s: &Surface, ground: bool, b: Spreading, now: Instant) -> Result<()> {
         let r = s.glass.target().rect;
-        let all = self.dock.map_or(r, |d| px(d, self.scale));
+        let on = self.docks().into_iter().map(|d| px(d.1, self.scale)).find(|d| d.x <= r.cx() && r.cx() <= d.right());
+        let all = on.or(self.dock.map(|d| px(d, self.scale))).unwrap_or(r);
         let way = Way { from: b.seed.rect, all, spring: motion.spread().0, after: Duration::ZERO };
         let (at, dx) = way.wake(r, self.scale);
         let (on, light) = motion.wake();
@@ -344,6 +359,12 @@ impl Overlay {
         if st.cfg.bar.dock() {
             let r = to(self.block.target().rect);
             self.block.move_to(Shape { rect: r, radius: r.h / 2.0 }, spring)?;
+            for w in &self.wings {
+                // Each closes towards the block.
+                let s = w.glass.target();
+                let x = if s.rect.x < r.x { s.rect.right() - s.rect.h } else { s.rect.x };
+                w.glass.move_to(Shape { rect: rect(x, s.rect.y, s.rect.h.min(s.rect.w), s.rect.h), ..s }, spring)?;
+            }
             fade(&self.slab, None, 0.0, time.mul_f32(0.35), time.mul_f32(0.5))?;
         }
         for g in self.pieces(&cx) {

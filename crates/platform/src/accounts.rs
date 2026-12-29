@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Signs somebody in to ask ChatGPT with their plan, or the models at OpenRouter: opens a door for the browser, trades what it
 //! brings for keys, and keeps those where only this user can read them. What is said is in `core/accounts.rs`.
 //!
@@ -54,6 +55,9 @@ impl Line {
     // What is kept.
 
     fn held(&self) -> Held {
+        if let Some((_, h)) = unsaved().iter().find(|u| u.0 == self.file) {
+            return h.clone();
+        }
         let all = std::fs::read(&self.file).ok().and_then(|b| secret::open(&b));
         all.and_then(|mut b| {
             let h = serde_json::from_slice(&b).ok();
@@ -67,7 +71,20 @@ impl Line {
         let sealed = secret::seal(&b);
         secret::wipe(&mut b);
         let _ = self.file.parent().map(std::fs::create_dir_all);
-        sealed.is_some_and(|s| smooth_core::store::write_atomic(&self.file, &s).is_ok())
+        let kept = sealed.is_some_and(|s| smooth_core::store::write_atomic(&self.file, &s).is_ok());
+        if kept {
+            unsaved().retain(|u| u.0 != self.file);
+        }
+        kept
+    }
+    /// The key before it is used up by now, so this one must not get lost, even if the disk is full: then it is kept here until
+    /// there is room for it.
+    fn hold(&self, h: &Held) {
+        if !self.keep(h) {
+            let mut all = unsaved();
+            all.retain(|u| u.0 != self.file);
+            all.push((self.file.clone(), h.clone()));
+        }
     }
 
     // Signing in.
@@ -155,6 +172,7 @@ impl Line {
         let _alone = alone();
         let h = self.held();
         // First here, so that it is gone even without a network.
+        unsaved().retain(|u| u.0 != self.file);
         let gone = self.keep(&h.signed_out()) || std::fs::remove_file(&self.file).is_ok() || !self.file.exists();
         self.revoke(&h);
         gone
@@ -167,6 +185,9 @@ impl Line {
         let mut h = self.held();
         if !h.signed_in() {
             return Err(Trouble::SignIn);
+        }
+        if unsaved().iter().any(|u| u.0 == self.file) {
+            self.keep(&h);
         }
         if h.fresh(util::now()) && again.is_none_or(|a| a != h.access) {
             return Ok(h.access);
@@ -184,9 +205,14 @@ impl Line {
         if !t.refresh.is_empty() {
             h.refresh = t.refresh;
         }
-        self.keep(&h);
+        self.hold(&h);
         Ok(h.access)
     }
+}
+/// Keys that could not be written, by the file they belong in.
+fn unsaved() -> MutexGuard<'static, Vec<(PathBuf, Held)>> {
+    static ALL: Mutex<Vec<(PathBuf, Held)>> = Mutex::new(vec![]);
+    ALL.lock().unwrap_or_else(|e| e.into_inner())
 }
 fn alone() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
@@ -350,13 +376,13 @@ mod tests {
     struct Desk(Line);
     impl Desk {
         fn new(name: &str, at: &str) -> Desk {
-            let dir = std::env::temp_dir().join(format!("smooth-account-{}-{name}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("buttersmooth-account-{}-{name}", std::process::id()));
             Desk(Line {
                 auth: at.into(),
                 router: at.into(),
                 api: Some(at.into()),
                 file: dir.join("account"),
-                key: format!("Smooth/Test/Router/{}/{name}", std::process::id()),
+                key: format!("ButterSmooth/Test/Router/{}/{name}", std::process::id()),
                 patience: Duration::from_secs(10),
             })
         }
@@ -456,6 +482,27 @@ mod tests {
             format!("code=C&state={}", part(p, "state"))
         };
         assert!(go(&d, Gate::ChatGpt, again).0.is_ok());
+    }
+    #[test]
+    fn a_full_disk_does_not_sign_anybody_out() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (f, nonce) = openai(ALL, (200, LIST), true);
+        let d = Desk::new("full", &f.at);
+        let (r, _) = go(&d, Gate::ChatGpt, |p| {
+            *nonce.lock().unwrap() = part(p, "nonce");
+            format!("code=C&state={}&client_id=oaiapp_9", part(p, "state"))
+        });
+        assert!(r.is_ok());
+        // Whoever holds it like that lets others read it, and nobody write or replace it.
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(1).open(&d.0.file).unwrap();
+        assert_eq!(d.0.access(Some("A0")).unwrap(), "A1");
+        // The key before it is used up: asked with that one, OpenAI ends the whole sign-in.
+        assert_eq!(d.0.held().refresh, "R1");
+        assert_eq!(d.0.access(None).unwrap(), "A1");
+        drop(lock);
+        assert_eq!(d.0.access(None).unwrap(), "A1");
+        assert!(unsaved().iter().all(|u| u.0 != d.0.file), "it is in its file now");
+        assert_eq!((d.0.held().refresh.as_str(), f.count("grant_type=refresh_token")), ("R1", 1));
     }
     #[test]
     fn a_plan_that_does_not_go_this_way() {

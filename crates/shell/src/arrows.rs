@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The small arrows of what opens in its place, where one is part of a button. Each lies on a layer of its own and turns over
 //! as its list opens. The page is not painted for that.
 use crate::fold::Gone;

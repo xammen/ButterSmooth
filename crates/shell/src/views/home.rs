@@ -8,7 +8,7 @@ use crate::clock::{self, Clock, Look as Dress, Says};
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::Face;
-use smooth_core::date::{clock as time_of, countdown, minutes, Date};
+use smooth_core::date::{countdown, minutes, part, Date, Part};
 use smooth_core::diary::Id;
 use smooth_core::i18n::{capital, long_date, month_year, plural, tr, weekday_day, weekday_short};
 use smooth_core::moment::Moment;
@@ -347,9 +347,16 @@ pub fn body(ui: &mut Ui) {
     // Another day comes from the side it lies on.
     ui.strip("plan", ui.st.day.days(), (16.0, 0.0), |ui| the_plan(ui, a));
 }
-type Entry = (i64, i64, String, String, Option<usize>);
-fn all_day((start, end, _, _, own): &Entry) -> bool {
-    end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0)
+use crate::state::Entry;
+/// When it is on that day, or nothing if that is all day. What goes on over midnight only says there when it ends.
+pub fn when(st: &State, day: Date, (start, end, _, _, own, _): &Entry) -> Option<String> {
+    match part(*start, *end, day) {
+        Part::Whole => None,
+        // One of your own without a time is kept at midnight.
+        Part::From(0) if own.is_some() => None,
+        Part::From(m) => Some(st.clock(m)),
+        Part::Until(m) => Some(format!("– {}", st.clock(m))),
+    }
 }
 
 /// What there is on that day: the events, and then what is to be done.
@@ -361,22 +368,33 @@ fn the_plan(ui: &mut Ui, mut a: Rect) {
         return ui.part(("nothing", day.days()), r, |ui| ui.text(tr("Nothing planned"), r, 13.0, 400, c.dim));
     }
     for e in &st.agenda(day) {
-        let (start, end, title, place, own) = e;
+        let (start, end, title, place, own, meeting) = e;
         let mut r = a.cut_top(PLAN);
         ui.begin(("event", start, title), r);
-        let past = if all_day(e) { day < today } else { *end.max(start) < st.now };
-        let when = if all_day(e) { tr("All day").to_string() } else { time_of(minutes(*start), st.h24()) };
+        let when = when(st, day, e);
+        let past = if when.is_none() { day < today } else { *end.max(start) < st.now };
+        let when = when.unwrap_or_else(|| tr("All day").into());
         // "All day" is longer than a time in some languages.
-        let size = if ui.p.measure(&when, 13.0, 600) > 50.0 { 11.0 } else { 13.0 };
+        let wide = ui.p.measure(&when, 13.0, 600);
+        let size = if wide > 50.0 { (13.0 * 50.0 / wide).clamp(9.5, 11.0) } else { 13.0 };
         ui.text(&when, r.cut_left(52.0), size, 600, if past { c.faint } else { c.dim });
         if let Some(k) = own {
             ui.spot(rect(r.x - 52.0 - REACH, r.y + 1.0, r.w + 52.0 + REACH * 2.0, r.h - 2.0), title, 11.0, Act::None).detail = when.clone();
             cross(ui, r.right(), r.cy(), tr("Delete"), Act::EventDelete(*k));
             r.cut_right(26.0);
         }
+        // The whole day, as some go in early and others late.
+        if let Some(to) = meeting.as_ref().filter(|_| !past && day == today) {
+            let (words, w) = (tr("Join"), ui.p.measure(tr("Join"), 12.5, 600).ceil());
+            let at = rect(r.right() - w, r.y, w, r.h);
+            ui.part("join", at, |ui| ui.right(words, at, 12.5, 600, c.accent));
+            ui.spot(rect(at.x - 6.0, at.cy() - 11.0, w + 12.0, 22.0), words, 9.0, Act::Url(to.clone())).detail = title.clone();
+            r.cut_right(w + 12.0);
+        }
         let w = ui.p.measure(title, 13.0, 400).ceil().min(r.w);
         ui.text(title, r, 13.0, 400, if past { c.dim } else { c.text });
-        if !place.is_empty() && r.w - w > 60.0 {
+        // An address on the web says nothing beside the word that leads there.
+        if !place.is_empty() && !(meeting.is_some() && place.contains("://")) && r.w - w > 60.0 {
             ui.right(place, rect(r.x + w + 10.0, r.y, r.w - w - 10.0, r.h), 12.0, 400, c.faint);
         }
         ui.end();
@@ -412,7 +430,7 @@ fn player_target(st: &State, source: &str) -> Option<Act> {
         return Some(Act::App(id.to_owned()));
     }
     let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
-    let idx = smooth_core::tasks::match_app(source, source, &apps)?;
+    let idx = smooth_core::tasks::media_app(source, &apps)?;
     Some(Act::Launch(st.apps[idx].id.clone()))
 }
 

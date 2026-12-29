@@ -15,6 +15,7 @@ use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
 use smooth_core::screens::Reach;
 use smooth_core::usage::seats;
+use smooth_core::zones::Zone;
 use smooth_core::{rect, Rect};
 use smooth_platform::chat::Way;
 use std::rc::Rc;
@@ -270,6 +271,10 @@ impl List<'_, '_, '_> {
         let wide: Vec<f32> = items.iter().map(|i| self.ui.p.measure(&i.0, 12.5, 600).ceil() + 22.0).collect();
         let sum = wide.iter().sum::<f32>() + 2.0 * (items.len() as f32 - 1.0);
         let w = sum.min(most);
+        // Where a word would be cut (22 of a cell are air, 8 have to stay), they stand under the title instead.
+        if sub.is_empty() && wide.iter().any(|c| c * w / sum < c - 14.0) {
+            return self.choose_below(title, &wide, items);
+        }
         let Some(q) = self.row(title, sub, w) else { return };
         let r = control(q, w).inset(0.0, 1.0);
         let mut x = r.x;
@@ -283,12 +288,45 @@ impl List<'_, '_, '_> {
         // Whoever cannot see the row hears which one it is.
         self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
     }
+    /// The title, and under it the choices in as many lines as they need. The first begins where the title does.
+    fn choose_below(&mut self, title: &str, wide: &[f32], items: &[(String, bool, Act)]) {
+        const LINE: f32 = 32.0;
+        let room = self.a.w - 2.0 * ROW_PAD + 2.0 * LIT;
+        let (mut x, mut y) = (0.0, 0.0);
+        let mut cells: Vec<Rect> = vec![];
+        for w in wide {
+            if x > 0.0 && x + w > room {
+                (x, y) = (0.0, y + LINE + 2.0);
+            }
+            cells.push(rect(x, y, *w, LINE));
+            x += w + 2.0;
+        }
+        let high = y + LINE;
+        let Some(r) = self.slot(title, ROW_LOW + high + 8.0) else { return };
+        let c = self.ui.c;
+        let mut q = r.inset(ROW_PAD, 0.0);
+        let head = q.cut_top(ROW_LOW);
+        self.ui.part(("row", title), rect(head.x - 1.0, head.y, head.w + 1.0, head.h), |ui| ui.text(title, head, 13.5, 400, c.text));
+        let all = rect(q.x - LIT, q.y, room, high);
+        let cells: Vec<Rect> = cells.iter().map(|c| c.offset(all.x, all.y)).collect();
+        let from = self.ui.out.spots.len();
+        self.ui.within(title, |ui| ui.choices(all, &cells, items));
+        self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
+    }
     /// A widget of the bar: whether it is there, where, and how wide. What is not on the bar has only its switch.
     fn widget(&mut self, i: Island) {
         let (st, row) = (self.ui.st, self.ui.st.row_on(self.ui.st.on_desk()));
         let (name, at) = (island_name(i), row.order.iter().position(|o| *o == i));
         let (count, sizes, now) = (row.order.len(), st.cfg.widths(i), row.width(i));
-        let Some(card) = self.card(name, "", 440.0) else { return };
+        // So much stands at the right of it, and the rest is for its name.
+        let controls = if at.is_none() {
+            60.0
+        } else if sizes.len() > 1 {
+            440.0
+        } else {
+            210.0
+        };
+        let Some(card) = self.card(name, "", controls) else { return };
         let scope = self.ui.enter(name);
         self.widget_controls(i, card, (name, at, count, sizes, now));
         self.ui.leave(scope);
@@ -315,12 +353,15 @@ impl List<'_, '_, '_> {
             let r = rect(end.x - 8.0, card.y, end.w + 8.0 + ROW_PAD, card.h);
             ui.toggle(r.inset(0.0, LIT), ROW_PAD, ROW_RADIUS - LIT, at.is_some(), name, does(Rc::new(move |r| if r.has(i) { r.take_off(i) } else { r.add(i) })));
         }
-        q.cut_right(16.0);
+        q.cut_right(12.0);
         let Some(at) = at else { return };
         let place = format!("{name}, {} / {count}", at + 1);
-        let mut arrows = q.cut_right(84.0).center(84.0, 30.0);
+        let bar = st.row_on(desk);
+        let mut arrows = q.cut_right(110.0).center(110.0, 30.0);
         ui.begin("place", arrows);
-        for (r, glyph, label, right, able) in [(arrows.cut_left(28.0), g::LEFT, tr("Move left"), false, at > 0), (arrows.cut_right(28.0), g::RIGHT, tr("Move right"), true, at + 1 < count)] {
+        for (r, glyph, label, right, able) in
+            [(arrows.cut_left(26.0), g::LEFT, tr("Move left"), false, bar.can_shift(i, false)), (arrows.cut_right(26.0), g::RIGHT, tr("Move right"), true, bar.can_shift(i, true))]
+        {
             ui.p.icon(glyph, r, 12.0, if able { c.dim } else { c.faint.alpha(c.faint.a * 0.5) });
             let s = ui.spot(r, label, 10.0, does(Rc::new(move |r| r.shift(i, right))));
             s.detail = place.clone();
@@ -328,12 +369,18 @@ impl List<'_, '_, '_> {
                 (s.off, s.glow) = (true, None);
             }
         }
-        ui.center(&(at + 1).to_string(), arrows, 12.5, 600, c.dim);
+        // Between them: at the left of the screen, in the middle or at the right.
+        for (z, r) in Zone::ALL.into_iter().zip(arrows.columns(3, 0.0)) {
+            let on = bar.zone(i) == z;
+            ui.p.fill(r.center(14.0, 5.0), 2.5, if on { c.chosen } else { c.faint.alpha(c.faint.a * 0.45) });
+            let label = zone_name(z);
+            let s = ui.spot(r, label, 8.0, does(Rc::new(move |r| r.stand(i, z))));
+            (s.role, s.detail, s.tip) = (Role::Radio(on), name.into(), Some(label.into()));
+        }
         ui.end();
         // What is right of it: one with it, or on its own.
-        let bar = st.row_on(desk);
         let (one, next) = (bar.linked(i), bar.neighbour(i, true));
-        let r = q.cut_right(36.0).center(28.0, 30.0);
+        let r = q.cut_right(32.0).center(28.0, 30.0);
         if let Some(other) = one.or(next) {
             let label = if one.is_some() { tr("Separate from {}") } else { tr("Join with {}") }.replace("{}", island_name(other));
             ui.part("link", r, |ui| {
@@ -345,7 +392,7 @@ impl List<'_, '_, '_> {
                 (s.detail, s.tip) = (name.into(), Some(label.clone()));
             });
         }
-        q.cut_right(8.0);
+        q.cut_right(4.0);
         if sizes.len() > 1 {
             let w = SEGMENT * sizes.len() as f32;
             // In one column, whether or not there are three of them.
@@ -552,8 +599,10 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Trumpet => smooth_core::trumpet::NAME,
         Island::ShowDesktop => tr("Show desktop"),
         Island::Chat => tr("Assistants"),
+        Island::Keyboard => tr("Keyboard language"),
         Island::Clips => tr("Clipboard"),
         Island::Tools => tr("Arrange widgets"),
+        Island::Parcel => tr("Finished downloads"),
     }
 }
 pub fn width_name(w: Width) -> &'static str {
@@ -580,7 +629,11 @@ fn rows(l: &mut List, p: Page) {
             all.extend(smooth_core::i18n::offered().map(|l| language(l.code, l.name())));
             l.choose(tr("Language"), "", &all);
             l.field(tr("Your first name"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
-            l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
+            l.pick(
+                tr("Size"),
+                if st.look.text > 1.0 { tr("The text size of Windows counts as well") } else { "" },
+                picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
+            );
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
             l.section("Windows");
@@ -606,12 +659,19 @@ fn rows(l: &mut List, p: Page) {
                 tr("“Wallpaper” uses the least battery"),
                 picks!(cfg.look.glass, look.glass; tr("Transparent") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
-            if let Some(q) = l.row(tr("Opacity"), "", 220.0) {
+            if !st.may_shine() {
+                l.says(tr("Transparency is off right now"), tr("Because of Windows, battery saver or a remote connection"));
+            } else if let Some(q) = l.row(tr("Transparency"), tr("Text stays readable on any wallpaper"), 220.0) {
                 let r = control(q, 220.0);
-                l.ui.line_slider(r.inset(0.0, 2.0), (cfg.look.tint - 0.3) / 0.65, tr("Opacity"), Slide::Tint);
+                l.ui.line_slider(r.inset(0.0, 2.0), cfg.look.clearness(), tr("Transparency"), Slide::Tint);
             }
+            if st.may_shine() && cfg.look.glass != Glass::Solid && cfg.bar.dock() {
+                l.toggle(tr("Keep the bar solid"), "", !cfg.look.bar_clear, |c| c.look.bar_clear ^= true);
+            }
+            l.pick(tr("Shadow"), "", picks!(cfg.look.shadow, look.shadow; tr("None") => Shadow::None, tr("Soft") => Shadow::Soft, tr("Normal") => Shadow::Normal));
             accent(l);
             super::layouts::choose(l);
+            super::tiles::choose(l);
             if cfg.look.altered() {
                 l.button(tr("You have changed this theme"), "", tr("Back to the original"), Act::Set(Rc::new(|c| c.look.restore())));
             }
@@ -644,6 +704,7 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Shape"), "", picks!(cfg.bar.style, bar.style; tr("One bar") => BarStyle::Dock, tr("Several blocks") => BarStyle::Islands));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             if !many {
+                super::layouts::choose_groups(l);
                 l.toggle(tr("Show on every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             }
             if cfg.bar.all_screens {
@@ -732,6 +793,7 @@ fn rows(l: &mut List, p: Page) {
             }
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Search finds them even when they are hidden"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
+            l.button(tr("Pins of the Windows Start"), tr("Adds what is missing here. Windows keeps its own."), tr("Bring over"), Act::Pins(crate::pins::Pin::Import));
             start_button(l);
             l.section(tr("Search"));
             l.pick(
@@ -750,6 +812,10 @@ fn rows(l: &mut List, p: Page) {
         Page::Alerts => {
             l.section(tr("Notifications"));
             l.toggle(tr("Do not disturb"), tr("New notifications wait behind the bell"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
+            if let Some(on) = st.noted.windows {
+                let sub = if on && cfg.alerts.follow_windows { tr("It is on in Windows right now") } else { tr("When it is on there, ButterSmooth stays quiet too") };
+                l.toggle(tr("Follow “Do not disturb” of Windows"), sub, cfg.alerts.follow_windows, |c| c.alerts.follow_windows ^= true);
+            }
             l.toggle(tr("Show a bell beside the clock"), tr("Only when you have notifications to read"), cfg.home.notifications, |c| c.home.notifications ^= true);
             l.toggle(tr("Show notifications beside the clock"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
@@ -758,6 +824,16 @@ fn rows(l: &mut List, p: Page) {
                 l.toggle(tr("Copy codes as soon as they arrive"), tr("What you copied before stays in the clipboard list"), cfg.alerts.copy_codes, |c| c.alerts.copy_codes ^= true);
             }
             l.toggle(tr("Screenshots"), tr("They stay beside the clock for a moment, and you can drag them anywhere"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+            l.toggle(tr("Finished downloads"), tr("They wait at the end of the bar, and you can drag them anywhere"), cfg.alerts.downloads, |c| c.alerts.downloads ^= true);
+            if cfg.alerts.downloads {
+                let min = |n: u32| format!("{n} {}", tr("min"));
+                l.pick(
+                    tr("How long they stay"),
+                    tr("The files stay in your downloads folder"),
+                    picks!(cfg.alerts.downloads_seconds, alerts.downloads_seconds; "10 s" => 10, "30 s" => 30, &min(1) => 60, &min(5) => 300, tr("Until I remove them") => 0),
+                );
+                l.toggle(tr("Also show those on their way"), tr("With how far they are, if they take more than two seconds"), cfg.alerts.downloads_coming, |c| c.alerts.downloads_coming ^= true);
+            }
             l.section("T3 Code");
             l.pick(
                 tr("Tell me about AI agents"),
@@ -767,17 +843,20 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Notifications of other programs"));
             for id in &cfg.alerts.muted {
                 let k = id.clone();
-                l.button(&st.app_name(id), tr("Muted"), tr("Unmute"), Act::Set(Rc::new(move |c| c.alerts.muted.retain(|x| *x != k))));
+                l.button(&st.app_name(id), tr("On mute: they wait behind the bell without showing up"), tr("Show again"), Act::Noting(crate::notes::Noting::Unmute(k)));
             }
             if st.notes_denied {
                 l.button(tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"), tr("Open the Windows settings"), Act::Url("ms-settings:privacy-notifications".into()));
             }
-            l.button(
-                tr("Windows shows its own notifications too"),
-                tr("You can switch them off in the Windows settings"),
-                tr("Open the Windows settings"),
-                Act::Url("ms-settings:notifications".into()),
-            );
+            let own = Act::Url("ms-settings:notifications".into());
+            if st.once() {
+                l.button(tr("Windows no longer shows its own"), tr("“Do not disturb” is on in Windows. Switch it off there if you stop using ButterSmooth."), tr("Open the Windows settings"), own);
+            } else if st.noted.windows.is_some() {
+                let label = if st.noted.windows == Some(true) { tr("Only show them here") } else { tr("Open the Windows settings") };
+                l.button(tr("Windows shows its own notifications too"), tr("Switch on “Do not disturb” in Windows"), label, Act::Noting(crate::notes::Noting::Once));
+            } else {
+                l.button(tr("Windows shows its own notifications too"), tr("You can switch them off in the Windows settings"), tr("Open the Windows settings"), own);
+            }
         }
         Page::Keys => {
             l.section(tr("Keys that ButterSmooth uses"));
@@ -790,6 +869,16 @@ fn rows(l: &mut List, p: Page) {
                 },
                 picks!(cfg.general.alt_tab, general.alt_tab; "ButterSmooth" => AltTab::Bar, "Windows" => AltTab::Windows),
             );
+            if cfg.general.alt_tab == AltTab::Bar && st.plugs.len() > 1 {
+                l.pick(
+                    tr("Windows to show"),
+                    match cfg.general.alt_tab_of {
+                        AltTabOf::Every => tr("Alt+Tab shows all your windows"),
+                        AltTabOf::Here => tr("Alt+Tab only shows those of the screen you are on"),
+                    },
+                    picks!(cfg.general.alt_tab_of, general.alt_tab_of; tr("Every screen") => AltTabOf::Every, tr("This screen") => AltTabOf::Here),
+                );
+            }
             l.toggle(tr("Volume keys"), tr("The volume shows in the bar"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
             l.toggle(
                 "Win+V",
@@ -803,15 +892,21 @@ fn rows(l: &mut List, p: Page) {
                 ("Win", tr("Start and search")),
                 ("Win + 1…9", tr("Open or switch to an app on the bar")),
                 ("Win + Shift + 1…9", tr("Open another window of that app")),
+                ("Win + Ctrl + 1…9", tr("Go to the last window of that app")),
+                ("Win + Alt + 1…9", tr("Open the menu of that app")),
+                ("Win + Ctrl + Shift + 1…9", tr("Open that app as administrator")),
+                ("Win + T", tr("Use the bar with the arrow keys")),
                 ("Win + A", tr("Control centre")),
                 ("Win + N", tr("Notifications")),
                 ("Win + B", tr("Show the apps in the background")),
+                ("Win + X", tr("Tools of Windows, as with a right click on Start")),
                 ("Win + V", tr("Show what you have copied")),
                 (chat_key(cfg.chat.key), tr("Ask Claude, ChatGPT or Gemini")),
                 ("Win + Ctrl + V", tr("Sound")),
                 ("Ctrl + Win + Alt + 1…9", tr("Open a workspace")),
                 ("Ctrl + Win + Alt + 0", tr("All workspaces")),
                 ("Alt + Tab", tr("Switch windows")),
+                ("Ctrl + Alt + Tab", tr("Keep all windows in view, then choose")),
                 ("Ctrl + Enter", tr("Open a result as administrator")),
                 ("Esc", tr("Close")),
             ]
@@ -941,6 +1036,16 @@ fn rows(l: &mut List, p: Page) {
                 Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()),
             );
             l.toggle(tr("Remember what I copy"), tr("Except what comes from a password manager"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
+            if cfg.feeds.clipboard {
+                l.toggle(tr("Mask passwords"), tr("They are recognised on this PC, and an eye shows them"), cfg.feeds.mask, |c| c.feeds.mask ^= true);
+                if cfg.feeds.mask {
+                    l.pick(
+                        tr("Forget them after"),
+                        tr("The ones you pin stay"),
+                        picks!(cfg.feeds.forget, feeds.forget; tr("Never") => Forget::Never, tr("1 hour") => Forget::Hour, tr("1 day") => Forget::Day),
+                    );
+                }
+            }
             l.more("here", tr("Learn more"), |l| {
                 l.fact(Mark::Sign(g::FOLDER), tr("Notes, clipboard and screen time live in that folder and are never sent anywhere."));
                 l.fact(Mark::Sign(g::BELL), tr("Notifications are only read when you want to see them here, and login codes are forgotten when ButterSmooth closes, unless you pin one."));
@@ -970,12 +1075,11 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Look for new versions automatically"), tr("They are only installed when you agree"), cfg.general.updates, |c| c.general.updates ^= true);
             l.toggle(tr("The packet may speak"), tr("Three times at most for each version, and then it is quiet"), cfg.general.packet_talks, |c| c.general.packet_talks ^= true);
             l.button(tr("Report a bug"), tr("You write it here, and send it yourself on GitHub"), tr("Write a report"), Act::Report(Reporting::Start));
-            l.section(tr("Where ButterSmooth comes from"));
-            l.button("Smooth", tr("The program by fursonek that ButterSmooth is based on"), tr("Open"), Act::Url("https://github.com/fursonek/smooth".into()));
+            l.section(tr("The project"));
             l.button(smooth_core::NAME, tr("See the code and the versions"), tr("Open"), Act::Url(format!("https://github.com/{}", smooth_core::release::REPO)));
             l.button(tr("Licences"), tr("The terms of everything by others in the program"), tr("Open"), Act::Notices);
             l.more("legal", tr("Licence and thanks"), |l| {
-                l.fact(Mark::Sign(g::FILE), tr("ButterSmooth is free software under the GPL 3.0 licence. Most of the work is by fursonek, who wrote the original program."));
+                l.fact(Mark::Sign(g::FILE), tr("ButterSmooth is free software under the GPL 3.0 licence. It started as a fork of Smooth by fursonek, and much of it is still that work."));
                 l.fact(Mark::Sign(g::INFO), tr("An independent project, not connected with Microsoft or any other service it names. Their logos belong to them."));
                 l.fact(Mark::Sign(g::TEXT), tr("The name above is set in Departure Mono by Helena Zhang."));
                 l.fact(Mark::Sign(g::BRUSH), tr("The themes are inspired by the work of @ffddxx15931 on X."));
@@ -1147,6 +1251,14 @@ fn engine_name(e: Engine) -> &'static str {
     }
 }
 
+/// Where a widget stands.
+fn zone_name(z: Zone) -> &'static str {
+    match z {
+        Zone::Left => tr("On the left"),
+        Zone::Centre => tr("In the centre"),
+        Zone::Right => tr("On the right"),
+    }
+}
 /// The bar in small, as it is set right now. It changes along with the rows below.
 /// All there are for the bar of the screen this page is about: which of them are on it, where, and how large.
 fn widgets(l: &mut List) {
@@ -1156,12 +1268,21 @@ fn widgets(l: &mut List) {
         return;
     }
     l.section(tr("Widgets"));
+    if st.plugs.len() > 1 {
+        super::layouts::choose_groups(l);
+    }
     l.button(tr("Choose and move the widgets"), tr("You can also hold the mouse button down on a widget"), tr("Arrange"), Act::Arrange(true));
     l.more("join", tr("Join widgets"), |l| {
         l.fact(Mark::Sign(g::LINK), tr("Drag a widget onto another one to join them."));
         l.fact(Mark::Sign(g::CLOSE), tr("To separate them, right-click one of them or drag it away."));
     });
-    for i in [Island::Start].iter().chain(Island::ALL).copied().filter(|i| !matches!(i, Island::Tray | Island::Start) || st.row_on(desk).has(*i)) {
+    for i in [Island::Start]
+        .iter()
+        .chain(Island::ALL)
+        .copied()
+        .filter(|i| !matches!(i, Island::Tray | Island::Start) || st.row_on(desk).has(*i))
+        .filter(|i| *i != Island::Keyboard || crate::keyboard::several(st))
+    {
         l.widget(i);
     }
     l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));

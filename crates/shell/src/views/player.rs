@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The panel behind the cover in the bar when YouTube Music plays: the song, as large as there is room for it, or on top of
 //! its words. What a browser does not tell, like the next songs, has no place here, so none is empty.
 use super::home::{cover, timeline, transport_keys};

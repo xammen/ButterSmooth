@@ -331,7 +331,7 @@ mod tests {
     #[ignore = "needs a desktop; measures"]
     fn live_pictures_of_many_windows() {
         let _queue = unsafe {
-            let desk = CreateDesktopW(w!("SmoothPictures"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+            let desk = CreateDesktopW(w!("ButterSmoothPictures"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
             assert!(!desk.is_invalid() && SetThreadDesktop(desk).as_bool());
             RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
             CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()

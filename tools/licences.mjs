@@ -1,4 +1,4 @@
-// THIRD-PARTY-LICENSES.txt: the notices of everything of others that is in smooth.exe.
+// THIRD-PARTY-LICENSES.txt: the notices of everything of others that is in ButterSmooth.exe.
 //   node tools/licences.mjs           writes it
 //   node tools/licences.mjs --check   says whether it is up to date, and changes nothing
 // The crates are those Cargo builds into the program for Windows, and their texts come from the sources Cargo has fetched
@@ -41,15 +41,17 @@ const parts = [
   `Notices of others in ButterSmooth
 
 ButterSmooth itself is under the GNU General Public License, version 3; its text is in the file LICENSE and at
-https://www.gnu.org/licenses/gpl-3.0.txt, and its source at https://github.com/xammen/ButterSmooth. It is a fork of Smooth by
-fursonek, https://github.com/fursonek/smooth, under the same licence.
+https://www.gnu.org/licenses/gpl-3.0.txt, and its source at https://github.com/xammen/ButterSmooth. NOTICE.md
+there has the terms that add to that licence as its section 7 allows: keep the credit, and give a changed version a name of its own.
+It started as a fork of Smooth by fursonek, https://github.com/fursonek/smooth, under the same licence.
 
-smooth.exe also contains the work named below. Where its authors give a choice between licences, the one printed here is taken.
+ButterSmooth.exe also contains the work named below. Where its authors give a choice between licences, the one printed here is taken.
 This file is written by tools/licences.mjs.
 `,
   ...[...groups.values()].map(g => part(`${g.name} licence, for the crate${g.who.length > 1 ? 's' : ''}`, g.who, g.text)),
   part('MIT licence and others, for the standard library of Rust', ['https://github.com/rust-lang/rust'], RUST),
   part('SIL Open Font License 1.1, for the letters of our name', ['Departure Mono by Helena Zhang  https://departuremono.com'], res('pixel/DepartureMono-OFL.txt')),
+  part('Unicode License v3, for the names, the words and the order of the emojis', ['Unicode Emoji and CLDR  https://cldr.unicode.org'], res('emoji/LICENSE-unicode.txt')),
   part('MIT licence, for the marks of OpenAI, Grok, Gemini and Antigravity', ['lobe-icons  https://github.com/lobehub/lobe-icons'], res('makers/LICENSE-lobe-icons.txt')),
   part('MIT licence, for the mark of Orange', ['Boosted  https://boosted.orange.com'], res('marks/LICENSE-boosted.txt')),
   part('GNU General Public License, version 3, for the mark of Proton Mail', ['ProtonMail/WebClients  https://github.com/ProtonMail/WebClients'], 'The text is in the file LICENSE.'),

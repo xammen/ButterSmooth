@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The music panel: how somebody connects Spotify step by step, and what is asked of it, when and how often.
 //! `Ahead` is the same for the covers of the next songs in the bar. What travels is in `spotify.rs`, the words are in the shell.
 use crate::browse::Browse;
@@ -8,7 +9,7 @@ use crate::tube;
 /// The steps, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// What it does, and what Smooth gets to see.
+    /// What it does, and what ButterSmooth gets to see.
     About,
     Dashboard,
     Create,
@@ -549,7 +550,7 @@ impl Music {
                 if self.tab == Tab::Search && !matches!(a, Ask::Jump(..)) {
                     self.browse.used();
                 }
-                // What Smooth has mixed up it puts in order again. Whoever did that in Spotify wants it so.
+                // What ButterSmooth has mixed up it puts in order again. Whoever did that in Spotify wants it so.
                 if self.browse.mixed && !matches!(a, Ask::Jump(..)) {
                     return vec![Ask::Shuffle(false), a];
                 }

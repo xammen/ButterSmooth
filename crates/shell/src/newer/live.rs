@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The packet in a real bar, on a desktop of its own and with a server on this computer: from the first word about a version until
 //! it changes places with the program, and the first moments after that.
 use super::*;
@@ -19,7 +20,7 @@ fn begin(memory: &Memory) -> App {
     (c.general.language, c.general.welcomed, c.general.updates, c.feeds.clipboard) = ("fr".into(), true, false, false);
     (c.ai.t3, c.ai.codex, c.look.glass) = (false, false, Glass::Solid);
     c.save(&file("config.toml")).unwrap();
-    store::save(&update::memory_file(), memory).unwrap();
+    store::save(&update::memory_file(), &Memory { anew: true, ..memory.clone() }).unwrap();
     let mut a = App::new(Run { trial: true, hands_off: true, screens: 0, ..Default::default() }).unwrap();
     a.newer.busy = Some(Busy::default());
     a
@@ -80,7 +81,7 @@ fn with_screens(ids: &[isize]) -> Option<windows::System::DispatcherQueueControl
     let one = |(i, id): (usize, &isize)| Monitor { id: *id, name: String::new(), x: -30000 + 2000 * i as i32, y: -20000, w: 1920, h: 1080, scale: 1.25, primary: i == 0 };
     crate::bench::SCREENS.set(ids.iter().enumerate().map(one).collect());
     unsafe {
-        let desk = CreateDesktopW(w!("SmoothPacket"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+        let desk = CreateDesktopW(w!("ButterSmoothPacket"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
         assert!(!desk.is_invalid() && SetThreadDesktop(desk).as_bool());
         RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
         CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).ok()
@@ -117,7 +118,7 @@ fn from_the_first_word_to_the_next_version() {
     let own = Version::own().to_string();
     let exe = installed("live", &own);
     *EXE.lock().unwrap() = Some(exe.clone());
-    let new = exe.with_file_name("smooth.new.exe");
+    let new = exe.with_file_name("ButterSmooth.new.exe");
     let b = program("0.99.0", "well");
     *shop().file.lock().unwrap() = b.clone();
     *shop().latest.lock().unwrap() = Some(answer("0.99.0", "slow", &b));
@@ -198,7 +199,7 @@ fn from_the_first_word_to_the_next_version() {
 #[ignore = "needs a desktop"]
 fn once_the_next_version_is_there() {
     let Some(_queue) = on_a_desk() else { return };
-    let mut a = begin(&Memory { ran: "0.1.0".into(), spoken: 2, ..Default::default() });
+    let mut a = begin(&Memory { ran: "0.0.5".into(), spoken: 2, ..Default::default() });
     assert_eq!(a.st.update.sign(), Some(Sign::News));
     a.run_for(100);
     assert!(!a.screens[0].butters() && a.st.update.landing && a.screens[0].packet().is_some());
@@ -291,7 +292,7 @@ fn a_new_version_during_a_call() {
 #[ignore = "needs a desktop"]
 fn the_butter_is_never_lost() {
     let Some(_queue) = on_a_desk() else { return };
-    let mut a = begin(&Memory { ran: "0.5.0".into(), ..Default::default() });
+    let mut a = begin(&Memory { ran: "0.0.5".into(), ..Default::default() });
     a.newer.busy = None;
     calls(&mut a);
     until(&mut a, 2500, "a call keeps it away", |a| a.screens[0].butters());
@@ -377,7 +378,7 @@ fn a_sign_waits_for_a_panel() {
 #[ignore = "needs a desktop"]
 fn only_on_the_main_screen() {
     let Some(_queue) = with_screens(&[7, 8, 9]) else { return };
-    let mut a = begin(&Memory { ran: "0.1.0".into(), ..Default::default() });
+    let mut a = begin(&Memory { ran: "0.0.5".into(), ..Default::default() });
     let mains = |a: &App| a.screens.iter().map(|s| (s.m.id == 7, s.packet().is_some(), s.talks(), s.butters())).collect::<Vec<_>>();
     let only = |a: &App| mains(a).iter().all(|m| m.0 || (m.1, m.2, m.3) == (false, false, false));
     a.run_for(100);
@@ -437,7 +438,7 @@ fn one_scene_after_the_other() {
     use crate::showcase::Sight;
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     let Some(_queue) = on_a_desk() else { return };
-    let mut a = begin(&Memory { ran: "0.1.0".into(), ..Default::default() });
+    let mut a = begin(&Memory { ran: "0.0.5".into(), ..Default::default() });
     a.run_for(300);
     let md = crate::render::told(&["clock", "themes", "clips"], true);
     a.st.update.papers = vec![smooth_core::paper::read(Version::own(), None, &md, "fr")];

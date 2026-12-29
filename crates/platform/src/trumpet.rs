@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The way to BetterTrumpet, if it runs. What is said is in `core/trumpet.rs`. Everything happens on a thread of its own and
 //! only when somebody asked for something.
 use crate::tube::{me, End};
@@ -243,7 +244,7 @@ mod tests {
     impl Fake {
         fn new(says: impl Fn(&str) -> Option<String> + Send + 'static) -> Fake {
             static N: AtomicU32 = AtomicU32::new(0);
-            let name = format!(r"\\.\pipe\SmoothTest.Trumpet.{}.{}", std::process::id(), N.fetch_add(1, SeqCst));
+            let name = format!(r"\\.\pipe\ButterSmoothTest.Trumpet.{}.{}", std::process::id(), N.fetch_add(1, SeqCst));
             let f = Fake { name: name.clone(), heard: Default::default(), over: Default::default() };
             let (heard, over) = (f.heard.clone(), f.over.clone());
             let (tx, ready) = channel();
@@ -390,13 +391,13 @@ public static class Fake {
         use windows::core::{PCWSTR, PWSTR};
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
         use windows::Win32::System::Threading::*;
-        let file = std::env::temp_dir().join(format!("smooth-fake-menu-{}.ps1", std::process::id()));
+        let file = std::env::temp_dir().join(format!("buttersmooth-fake-menu-{}.ps1", std::process::id()));
         std::fs::write(&file, format!("\u{feff}{MENU_OF_ITS_OWN}")).unwrap();
         // A preset with the same name as the line, and one menu without it.
         let menus = [("Jeu|Open settings|Volume mixer|Open settings (beta)|Open settings", "FAKE 3"), ("Jeu|Ouvrir les paramètres", "FAKE 1"), ("Jeu|Mixer", "FAKE nothing")];
         let path = file.clone();
         let done = std::thread::spawn(move || unsafe {
-            let mut on: Vec<u16> = format!("smooth-menu-{}\0", std::process::id()).encode_utf16().collect();
+            let mut on: Vec<u16> = format!("buttersmooth-menu-{}\0", std::process::id()).encode_utf16().collect();
             let desk = CreateDesktopW(PCWSTR(on.as_ptr()), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
             assert!(!desk.is_invalid());
             crate::discord::tests::go_to(desk.0 as isize);
@@ -460,7 +461,7 @@ public static class Fake {
     fn without_it_nobody_waits() {
         let (tx, rx) = channel();
         let tx = Mutex::new(tx);
-        let name = format!(r"\\.\pipe\SmoothTest.Nobody.{}", std::process::id());
+        let name = format!(r"\\.\pipe\ButterSmoothTest.Nobody.{}", std::process::id());
         assert!(!is_there(&name));
         let to = start_with(name, PATIENCE, Arc::new(move |e| drop(tx.lock().unwrap().send(e))));
         let t = Instant::now();

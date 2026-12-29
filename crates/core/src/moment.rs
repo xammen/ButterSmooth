@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What time it is, the way a clock with hands or rolls shows it.
 
 /// A time of the day in seconds. The parts of a second count: a hand that glides is never on a line for long.

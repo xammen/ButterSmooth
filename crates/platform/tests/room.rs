@@ -41,7 +41,7 @@ fn until(ms: u64, what: impl Fn() -> bool) -> Duration {
 
 #[test]
 fn every_screen_gets_its_room_whatever_explorer_says() {
-    let home = std::env::temp_dir().join(format!("smooth-room-{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("buttersmooth-room-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     // Before anything else runs in this process.
     unsafe {

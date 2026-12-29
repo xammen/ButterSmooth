@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The few questions of the very first start, on a card over the bar. Which there are is `core::tour`, how they look is
 //! `views/welcome.rs`.
 //!

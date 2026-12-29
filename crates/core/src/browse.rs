@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Looking around in Spotify: what was found, which page is open, how one gets back, and what is asked for when.
 //! `music.rs` has the rest of the panel, `spotify.rs` what travels.
 use crate::music::Load;

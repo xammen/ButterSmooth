@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The calls of Discord, for as long as its widget is in the bar. Whether there may be one is told by the sound system of
 //! Windows, which wakes us up when a client takes the microphone or begins to play something. Only then is its window asked,
 //! as in `discord`, and from then on the window reports every change of the two switches by itself.

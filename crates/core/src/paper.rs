@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What is new in a version, as it is written in `CHANGELOG.md`: that text goes into the release, and into the program itself, so
 //! that after an update nobody has to be asked for it.
 //!
@@ -26,7 +27,11 @@ use crate::i18n;
 use crate::release::Version;
 
 /// All that was ever written about versions, up to this one.
+#[cfg(not(test))]
 const OWN: &str = include_str!("../../../CHANGELOG.md");
+/// There is only one version of ours so far. Those of the program it was made from show how it goes with several.
+#[cfg(test)]
+const OWN: &str = concat!(include_str!("../../../CHANGELOG.md"), "\n", include_str!("../../../docs/HISTORY-OF-SMOOTH.md"));
 /// More than this is no text for somebody who wants to know what is new.
 const LINES: usize = 60;
 const LETTERS: usize = 600;
@@ -382,9 +387,11 @@ Elle glisse.
     /// The list that is really in the program.
     #[test]
     fn our_own_list() {
-        assert_eq!(of(at("0.6.0"), "fr").len(), 1);
-        assert_eq!(since(at("0.5.0"), at("0.6.0"), "fr"), of(at("0.6.0"), "fr"));
+        assert_eq!(of(at("0.1.0"), "fr").len(), 1);
+        assert_eq!(since(at("0.0.0"), at("0.1.0"), "fr"), of(at("0.1.0"), "fr"));
         assert!(since(at("0.2.0"), at("0.6.0"), "en").len() >= 5);
+        let ours = include_str!("../../../CHANGELOG.md");
+        assert!(between(ours, at("0.1.0"), at("9.0.0"), "en").is_empty(), "what was before is told elsewhere");
     }
     #[test]
     fn scenes_first_and_the_rest_to_read() {

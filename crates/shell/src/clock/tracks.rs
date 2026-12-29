@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Les pistes: three tracks around the time. A light runs on the outer one and leaves a trail, once around in a minute; the
 //! minutes and the hours fill the other two, piece by piece, brightest where they are now.
 use super::strip::{Digits, Line, Place};

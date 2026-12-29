@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The themes side by side, each as a small control centre with a piece of bar below it. One of them is in the middle, and
 //! that is the one worn; the others wait beside it.
 //!
@@ -103,7 +104,7 @@ struct Dress {
 }
 impl Dress {
     fn new(cx: &Cx, look: &Look) -> Dress {
-        let glass = if cx.st.look.transparency { look.glass } else { Glass::Solid };
+        let glass = if cx.st.may_shine() { look.glass } else { Glass::Solid };
         Dress {
             pal: cx.st.colours(look),
             glass,
@@ -441,7 +442,7 @@ mod tests {
     fn every_way_to_choose_a_theme() {
         let Some(_) = std::env::var_os("SMOOTH_HOME") else { return };
         let _queue = unsafe {
-            let desk = CreateDesktopW(w!("SmoothThemes"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+            let desk = CreateDesktopW(w!("ButterSmoothThemes"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
             assert!(!desk.is_invalid() && SetThreadDesktop(desk).as_bool());
             RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
             CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()

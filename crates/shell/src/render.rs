@@ -1,4 +1,4 @@
-//! Draws any view into a file, without touching the screen: `smooth --render home out.png`.
+//! Draws any view into a file, without touching the screen: `ButterSmooth --render home out.png`.
 //! Used to look at the interface while working on it, and for the pictures in the docs.
 use crate::state::*;
 use crate::ui::*;
@@ -20,6 +20,7 @@ use smooth_core::stash::{Picture, Sort, Source, StashKind};
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::tasks::Task;
 use smooth_core::usage::{Plan, Window};
+use smooth_core::zones::Ready;
 use smooth_core::{rect, Rect};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
@@ -110,7 +111,8 @@ pub fn run(args: &[String]) -> Result<()> {
 
 /// The control centre in one of its layouts, and on a PC of any kind: `gauges`, `ruler-wired-dim-many-sound`.
 fn controls(st: &mut State, name: &str) -> Option<What> {
-    use smooth_core::config::Controls;
+    use smooth_core::config::{Controls, Tile};
+    use smooth_core::links::{Phase, Way};
     let mut parts = name.split('-');
     st.cfg.look.controls = match parts.next()? {
         "tiles" => Controls::Tiles,
@@ -128,6 +130,31 @@ fn controls(st: &mut State, name: &str) -> Option<What> {
             "sound" => page = Quick::Sound,
             "wifi" => page = Quick::Wifi,
             "bluetooth" => page = Quick::Bluetooth,
+            "vpn" => page = Quick::Vpn,
+            "hotspot" => page = Quick::Hotspot,
+            // Everything a PC can have, and all of it chosen.
+            "links" => {
+                st.links = demo_links();
+                st.cfg.look.tiles = vec![Tile::Quiet, Tile::Dark, Tile::Screenshot, Tile::NightLight, Tile::Vpn, Tile::Hotspot, Tile::Wireless, Tile::Saver];
+            }
+            "few" => st.cfg.look.tiles.truncate(2),
+            "none" => st.links = Default::default(),
+            "trouble" => link_trouble(st),
+            "working" => {
+                st.links.vpns.iter_mut().for_each(|v| (v.phase, v.trouble) = (Phase::Coming, None));
+                st.links.share.iter_mut().for_each(|s| s.phase = Phase::Coming);
+                st.devices.iter_mut().filter(|d| d.way != Way::None).for_each(|d| d.going = Some(!d.connected));
+            }
+            "idle" => {
+                st.links.vpns.iter_mut().for_each(|v| (v.phase, v.trouble) = (Phase::Off, None));
+                st.links.share.iter_mut().for_each(|s| s.phase = Phase::Off);
+            }
+            "key" => st.share_key = Some("7q83#Zk2-beurre".into()),
+            "flight" => {
+                st.links.air = Some(smooth_core::links::Air { flight: true, silent: true, refused: false });
+                (st.net.name, st.net.online, st.net.wireless, st.net.wifi, st.net.bluetooth) = (String::new(), false, false, Some(false), Some(false));
+            }
+            "paired" => st.devices = demo_paired(),
             "power" => page = Quick::Power,
             // No brightness to set, and no battery: a PC on a desk.
             "desk" => (st.screens, st.battery) = (vec![], None),
@@ -150,13 +177,22 @@ fn controls(st: &mut State, name: &str) -> Option<What> {
             "devices" => st.devices = demo_batteries(),
             "ask" => st.wifi_ask = Some("Library".into()),
             "networks" => {
-                let wifi = |s: &str, signal, known, connected| os::net::Wifi { ssid: s.into(), signal, secure: signal != 70, known, connected, profile: String::new() };
+                let wifi = |s: &str, signal, known, connected| os::net::Wifi {
+                    ssid: s.into(),
+                    signal,
+                    secure: signal != 70,
+                    known,
+                    connected,
+                    auto: known.then_some(!s.starts_with("iPhone")),
+                    by_windows: signal == 38,
+                    ..Default::default()
+                };
                 st.net.networks = vec![
                     wifi("Livebox-A4F2_5GHz-Salon-et-Bureau-du-fond", 82, true, true),
                     wifi("Freebox-7C31D0", 64, false, false),
                     wifi("SFR WiFi FON", 70, false, false),
                     wifi("Bbox-2.4GHz-Répéteur du deuxième étage gauche", 41, true, false),
-                    wifi("DIRECT-8f-HP OfficeJet Pro 9010", 38, false, false),
+                    wifi("eduroam", 38, false, false),
                     wifi("iPhone d’Aurélie", 27, true, false),
                     wifi("NUMERICABLE-0B52", 12, false, false),
                     wifi("Atelier", 8, false, false),
@@ -368,6 +404,7 @@ fn joining(st: &mut State, word: &str) -> Option<What> {
 
 /// What a computer has, and something typed: `search:chorme`.
 fn searched(st: &mut State, typed: &str) {
+    crate::tools::look(&st.tools);
     let fr = smooth_core::i18n::language_code() == "fr";
     let store = |id: &str| format!("{id}_8wekyb3d8bbwe!App");
     let app = |id: String, en: &str, name: &str, target: &str| os::apps::App { id, name: if fr { name } else { en }.into(), target: target.into(), ..Default::default() };
@@ -408,7 +445,7 @@ fn searched(st: &mut State, typed: &str) {
     (st.results, st.selected) = (crate::search::results(st, typed), 0);
     // These files are nowhere, but others of their kind have the same icons.
     for h in st.files.hits.clone() {
-        let like = std::env::temp_dir().join(format!("smooth-kind-{}", std::process::id())).join(if h.folder { "folder" } else { &h.name });
+        let like = std::env::temp_dir().join(format!("buttersmooth-kind-{}", std::process::id())).join(if h.folder { "folder" } else { &h.name });
         let _ = std::fs::create_dir_all(if h.folder { &like } else { like.parent().unwrap_or(&like) });
         if !h.folder {
             let _ = std::fs::write(&like, "");
@@ -628,6 +665,8 @@ fn first_card(st: &mut State, name: &str) -> Option<Vec<What>> {
             "same" => others = Choice::Same,
             "off" => others = Choice::Nothing,
             "peek" => t.peeks = true,
+            "once" => (st.noted.windows, st.cfg.alerts.follow_windows) = (Some(true), false),
+            "twice" => st.noted.windows = Some(false),
             "discord" => st.apps.push(os::apps::App { id: "com.squirrel.Discord.Discord".into(), name: "Discord".into(), ..Default::default() }),
             "some" => [Island::Mail, Island::Cpu, Island::ScreenTime].into_iter().for_each(|i| put(&mut st.cfg.bar, i, true)),
             _ => return None,
@@ -730,8 +769,33 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "month" => What::Home,
         "menu-face" => What::Menu(Menu::Face),
         "menu-more" => What::Menu(Menu::More),
+        "menu-tools" => What::Menu(Menu::Tools),
+        "menu-tools-update" => {
+            st.can.update = true;
+            What::Menu(Menu::Tools)
+        }
+        "menu-wifi" => What::Menu(Menu::Wifi("Lighthouse".into())),
+        "menu-power" => What::Menu(Menu::Power),
+        "menu-power-switch" | "menu-power-remote" => {
+            (st.can.switch, st.can.remote) = (name.ends_with("switch"), name.ends_with("remote"));
+            What::Menu(Menu::Power)
+        }
+        "menu-power-update" => {
+            st.can.update = true;
+            What::Menu(Menu::Power)
+        }
+        "menu-keyboard" => What::Menu(Menu::Keyboard),
+        "menu-keyboard-ja" => {
+            crate::keyboard::sample(st, &["en", "ja"], 1);
+            What::Menu(Menu::Keyboard)
+        }
         "timer-begin" => What::Timer,
         "notes" => What::Notes,
+        _ if name.strip_prefix("notes-").is_some_and(|w| goes_on(st, w).is_some()) => What::Notes,
+        "menu-note" => {
+            crate::notes::made(st, "apps");
+            What::Menu(Menu::Note(11))
+        }
         "timer" => {
             goes_on(st, "rest-timer")?;
             What::Timer
@@ -821,6 +885,45 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 st.deleted.push(st.stash.take(&ids));
                 st.clips = st.stash.find(st.draft(Field::Clips), st.sort);
             }
+            What::Clips
+        }
+        // Some passwords among them, none of them real: `secrets-at1`, `-pointing`, `-closer`, `-seen` by the eye, `-search`.
+        _ if name.starts_with("secrets") => {
+            secrets(st);
+            st.field = Some(Field::Clips);
+            if name.contains("search") {
+                st.drafts.insert(Field::Clips, TextBox::new(&tr("Password").to_lowercase()));
+            }
+            st.clips = st.stash.find(st.draft(Field::Clips), st.sort);
+            st.selected = name.split('-').find_map(|p| p.strip_prefix("at")?.parse().ok()).unwrap_or(0);
+            (st.closer, st.pointing) = (name.contains("closer"), name.contains("pointing"));
+            if let Some(id) = st.clips.get(st.selected).filter(|_| name.contains("seen")) {
+                st.stash.lift(*id);
+            }
+            if name.contains("menu") {
+                let id = st.clips[st.selected];
+                return Some(vec![What::Menu(Menu::Stash(id))]);
+            }
+            What::Clips
+        }
+        // The other place of the panel, for `scale=1.5`: `emojis`, `emojis-new` with none used yet, `emojis-search`, `-tone`.
+        _ if name.starts_with("emojis") => {
+            copy(st);
+            st.field = Some(Field::Clips);
+            if name.contains("search") {
+                st.drafts.insert(Field::Clips, TextBox::new("coeur"));
+            }
+            if name.contains("nothing") {
+                st.drafts.insert(Field::Clips, TextBox::new("xyz"));
+            }
+            if name.contains("tone") {
+                st.emoji.used.tone = 4;
+            }
+            if !name.contains("new") {
+                ["🎉", "👍", "😂", "❤️", "🙏", "🔥", "😅", "👀", "✅", "🤔", "☕", "🚀"].iter().rev().for_each(|s| st.emoji.used.add(s));
+            }
+            let typed = st.draft(Field::Clips).to_string();
+            st.emoji.stand(&typed, 1.5);
             What::Clips
         }
         // The way to it in the bar.
@@ -979,6 +1082,14 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         _ if name.starts_with("closing") => closing(st, name)?,
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
+        // The screen is kept on: `awake-quick`, `awake-stay-quick`, and any other view, such as `awake-bar`.
+        _ if name.starts_with("awake-") => {
+            let (now, rest) = (os::util::now(), &name["awake-".len()..]);
+            st.awake = Some(smooth_core::store::Awake::new(now, Some(42 * 60)));
+            let Some(stay) = rest.strip_prefix("stay-") else { return pick(st, rest) };
+            st.awake = Some(smooth_core::store::Awake::new(now, None));
+            return pick(st, stay);
+        }
         _ if name.starts_with("controls-") => controls(st, &name[9..])?,
         "tray-quick" | "tray-pins" | "tray-bar" => {
             for (id, label) in [
@@ -1033,7 +1144,30 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
-        "menu" => What::Menu(Menu::App("Notes".into())),
+        "menu" => {
+            let f = smooth_platform::frames::Frame { can_minimize: true, can_maximize: true, can_close: true, ..Default::default() };
+            st.frames = st.windows_on("Notes", 1).iter().map(|w| (w.hwnd, f)).collect();
+            What::Menu(Menu::App("Notes".into()))
+        }
+        "menu-clock" => What::Menu(Menu::Bar(Some(Island::Status))),
+        "menu-system" => What::Menu(Menu::Bar(Some(Island::System))),
+        // On the picture of a window: `menu-window`, or `menu-window-large` for a maximised one.
+        "menu-window" | "menu-window-large" => {
+            let h = st.windows_on("Notes", 1)[0].hwnd;
+            let f = smooth_platform::frames::Frame { maximized: name.ends_with("large"), can_minimize: true, can_maximize: true, can_close: true, ..Default::default() };
+            desk(st);
+            st.displays.truncate(2);
+            st.frames = vec![(h, f)];
+            What::Menu(Menu::Window(h))
+        }
+        // With what the app has to offer itself: `menu-jumps`, or `menu-jumps-top` under a bar at the top.
+        "menu-jumps" | "menu-jumps-top" => {
+            if name.ends_with("top") {
+                st.cfg.bar.edge = smooth_core::config::Edge::Top;
+            }
+            st.jumps = Some(made_jumps());
+            What::Menu(Menu::App("Notes".into()))
+        }
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
@@ -1041,10 +1175,50 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             goes_on(st, name.split_once('-').map_or("loud", |n| n.1))?;
             What::Level
         }
+        // Windows can be asked, and somebody is muted; `settings-alerts-once` when it keeps its own to itself.
+        "settings-alerts-twice" | "settings-alerts-once" => {
+            (st.noted.windows, st.cfg.alerts.follow_windows) = (Some(name.ends_with("once")), !name.ends_with("once"));
+            st.cfg.alerts.muted = vec!["MSEdge".into()];
+            What::Settings(Page::Alerts)
+        }
+        // More small tiles to choose from than there is room for.
+        "settings-tiles" => {
+            st.links = demo_links();
+            What::Settings(Page::Look)
+        }
         // The longest words for which windows a bar shows.
         "settings-install" => {
             st.loose = true;
             What::Settings(Page::General)
+        }
+        // With several screens, Alt+Tab can keep to one of them.
+        "settings-keys-screens" => {
+            desk(st);
+            st.cfg.general.alt_tab_of = smooth_core::config::AltTabOf::Here;
+            What::Settings(Page::Keys)
+        }
+        // Finished downloads: `arrivals`, `arrivals-one`, `arrivals-list`, `arrivals-quiet`, and the menu of one that would do something.
+        // On their way: `arrivals-coming`, `arrivals-coming-list`, and with `-quiet`, `-unknown`, `-several`, `-paused` or `-failed`.
+        "arrivals"
+        | "arrivals-one"
+        | "arrivals-list"
+        | "arrivals-quiet"
+        | "arrivals-menu"
+        | "arrivals-all"
+        | "arrivals-coming"
+        | "arrivals-coming-list"
+        | "arrivals-coming-quiet"
+        | "arrivals-coming-0"
+        | "arrivals-coming-15"
+        | "arrivals-coming-50"
+        | "arrivals-coming-80"
+        | "arrivals-coming-100"
+        | "arrivals-coming-unknown"
+        | "arrivals-coming-several"
+        | "arrivals-coming-paused"
+        | "arrivals-coming-failed" => {
+            arrived(st, name);
+            What::Menu(if name == "arrivals-all" { Menu::Arrivals } else { Menu::Arrival(st.arrivals.shelf.items[1.min(st.arrivals.shelf.items.len() - 1)].id) })
         }
         "settings-bar-main" | "settings-bar-own" => {
             use smooth_core::config::AppsOn;
@@ -1262,6 +1436,7 @@ fn home(st: &mut State, words: &str) -> Option<What> {
             "dots" => st.cfg.home.face = Face::Dots,
             "day" => (st.cal.chosen, st.field) = (true, Some(Field::Add)),
             "other" => (st.cal.chosen, st.field, st.day) = (true, Some(Field::Add), st.today().add(1)),
+            "join" => joins(st),
             "seconds" => st.now += 37,
             "session" => st.timer = Some(Timer::new(1500, Duration::from_millis(1_111_900), true, st.now)),
             "paused" => st.timer.as_mut()?.pause(st.now),
@@ -1282,6 +1457,11 @@ fn home(st: &mut State, words: &str) -> Option<What> {
     }
     Some(What::Home)
 }
+/// A meeting that is about to begin.
+fn joins(st: &mut State) {
+    let e = &mut st.events[0];
+    (e.start, e.end, e.link) = (st.now + 120, st.now + 2820, Some("https://meet.google.com/abc-defg-hij".into()));
+}
 fn goes_on(st: &mut State, words: &str) -> Option<()> {
     (st.code, st.timer) = (None, None);
     st.seen = st.notes.iter().map(|n| n.id).collect();
@@ -1300,7 +1480,8 @@ fn goes_on(st: &mut State, words: &str) -> Option<()> {
                 let devices = demo_batteries();
                 let low: Vec<_> = devices.iter().filter(|d| d.low()).collect();
                 let (title, body) = views::quick::low_words(&low);
-                let note = smooth_platform::notify::Note { id: 0, app: smooth_core::NAME.into(), aumid: String::new(), title, body, at: os::util::now(), face: None, link: None };
+                let note =
+                    smooth_platform::notify::Note { id: 0, app: smooth_core::NAME.into(), aumid: String::new(), title, body, at: os::util::now(), face: None, link: None, launch: None, tray: None };
                 st.toast = Some(Toast { note, until: soon, to: To::Sender });
             }
             "music" | "small" => {}
@@ -1329,6 +1510,8 @@ fn goes_on(st: &mut State, words: &str) -> Option<()> {
                 let loud = smooth_core::mixer::Loud { volume: 0.62, muted: word == "quiet" };
                 st.level = Some(crate::state::Level { app: "Notes".into(), monitor: 1, loud: (word != "silent").then_some(loud), over: st.cfg.bar.order.contains(&Island::Music) });
             }
+            // How far programs are, one state after the other.
+            "loads" => st.loads = made_loads(st),
             "timer" => st.timer = Some(Timer::new(1500, Duration::from_millis(1_111_900), true, st.now)),
             "paused" => st.timer.as_mut()?.pause(st.now),
             // The timer is pointed at.
@@ -1337,7 +1520,10 @@ fn goes_on(st: &mut State, words: &str) -> Option<()> {
                 st.on_timer = Some(1);
             }
             "event" => st.events[0].start = st.now + 720,
+            "join" => joins(st),
             "shot" => copy(st),
+            // From several apps, with long ones among them; `apart` with one unfolded, `whole` with all of an app, `mute` just after one was muted.
+            "apps" | "apart" | "whole" | "mute" => crate::notes::made(st, word),
             // More notifications than there is room for.
             "many" => {
                 let more: Vec<_> = st.notes.iter().chain(&st.notes).map(|n| os::notify::Note { at: n.at - 7200, ..n.clone() }).collect();
@@ -1358,6 +1544,8 @@ fn goes_on(st: &mut State, words: &str) -> Option<()> {
                     at: os::util::now(),
                     face: None,
                     link: None,
+                    launch: None,
+                    tray: None,
                 };
                 st.toast = Some(Toast { note, until: soon, to: To::Sender });
             }
@@ -1370,6 +1558,30 @@ fn goes_on(st: &mut State, words: &str) -> Option<()> {
     }
     st.cfg.alerts.agents = Agents::All;
     Some(())
+}
+
+/// One app is busy, one is running, one waits, one has failed.
+fn made_loads(st: &State) -> std::collections::BTreeMap<isize, smooth_core::progress::Load> {
+    use smooth_core::progress::{Kind, Load};
+    let all = [(Kind::Running, 62), (Kind::Paused, 45), (Kind::Failed, 30), (Kind::Busy, 0), (Kind::Running, 8)];
+    let open = st.tasks.iter().filter_map(|t| t.windows.first());
+    open.zip(all).map(|(w, (kind, percent))| (*w, Load { kind, percent })).collect()
+}
+/// Nobody's files.
+pub(crate) fn made_jumps() -> crate::jumps::Jumps {
+    use smooth_platform::jumps::{Entry, Go, Head, Section};
+    let (fr, file) = (smooth_core::i18n::language_code() == "fr", |t: &str| Entry { title: t.into(), icon: None, go: Go::File(format!("C:\\{t}")) });
+    let files = |all: [&str; 4]| all.map(file).to_vec();
+    let recent = if fr {
+        files(["Liste des courses.txt", "Budget du voyage en Islande, version finale.xlsx", "Recette du pain.md", "Idées pour le jardin.txt"])
+    } else {
+        files(["Shopping list.txt", "Budget for the trip to Iceland, final version.xlsx", "Bread recipe.md", "Ideas for the garden.txt"])
+    };
+    let tasks = if fr { ["Nouvelle note", "Nouvelle liste"] } else { ["New note", "New list"] };
+    crate::jumps::Jumps::new(
+        "Notes".into(),
+        vec![Section { head: Head::Recent, entries: recent }, Section { head: Head::Tasks, entries: tasks.map(|t| Entry { title: t.into(), icon: None, go: Go::Link(Default::default()) }).to_vec() }],
+    )
 }
 
 /// `join.status.start`: these are one widget. `onto.status.start`: the first is in the hand, over the second.
@@ -1438,6 +1650,7 @@ fn day(st: &mut State, name: &str) -> Option<What> {
                     st.apps.push(os::apps::App { id, name: format!("{} 2", a.name), ..a });
                 }
             }
+            w if folders(st, w) => {}
             "nowall" => st.cfg.search.band = smooth_core::config::Band::None,
             "am" => st.cfg.general.clock = smooth_core::config::Clock::H12,
             "plain" => st.cfg.look.start = smooth_core::config::Start::Plain,
@@ -1452,13 +1665,61 @@ fn day(st: &mut State, name: &str) -> Option<What> {
     }
     // The files are nowhere, but others of their kind look the same.
     for (name, path) in st.recent.clone() {
-        let like = std::env::temp_dir().join(format!("smooth-kind-{}-{name}", std::process::id()));
+        let like = std::env::temp_dir().join(format!("buttersmooth-kind-{}-{name}", std::process::id()));
         let _ = std::fs::write(&like, "");
         let i = crate::icons::load(&like.to_string_lossy(), None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
         let _ = std::fs::remove_file(&like);
         st.icons.borrow_mut().insert(path, i);
     }
     Some(What::Start)
+}
+/// The folders of Start: `day-folder`, and after that `-many` (forty pins), `-card` (it is open), `-name` (it is written), `-onto` and `-into`
+/// (something hangs over an app, over the folder), `-gap` (or between two), `-offer`.
+fn folders(st: &mut State, word: &str) -> bool {
+    use crate::pins::Held;
+    use smooth_core::folders::{Folder, Key, Place};
+    let pins = st.cfg.bar.start_pins.clone().unwrap_or_default();
+    match word {
+        "folder" => {
+            let of = |words: &[&str]| -> Vec<String> { words.iter().filter_map(|w| st.apps.iter().find(|a| a.name.to_lowercase().contains(w))).map(|a| a.id.clone()).collect() };
+            let tools = of(&["remote", "distance", "information", "calc", "notepad", "bloc", "paint"]);
+            let others = of(&["code", "github", "terminal"]);
+            let mut all: Vec<String> = pins.into_iter().filter(|p| !tools.contains(p) && !others.contains(p)).collect();
+            all.splice(2..2, tools.iter().cloned());
+            all.splice(1..1, others.iter().cloned());
+            st.cfg.bar.start_pins = Some(all);
+            let name = |id: u32, apps: Vec<String>, st: &State| Folder { id, name: st.suggested(&apps), apps };
+            st.pins.folders.all = vec![Folder { name: "Outils".into(), ..name(1, tools, st) }, name(2, others, st)];
+        }
+        "many" => {
+            let mut all = pins.clone();
+            for i in 0..40usize.saturating_sub(pins.len()) {
+                let (id, like) = (format!("many{i}"), st.apps[i % st.apps.len()].clone());
+                st.cfg.bar.icons.insert(id.clone(), like.id.clone());
+                st.apps.push(os::apps::App { id: id.clone(), ..like });
+                all.push(id);
+            }
+            st.cfg.bar.start_pins = Some(all);
+        }
+        "card" => st.pins.open = Some(1),
+        "name" => {
+            st.pins.open = Some(1);
+            let mut t = TextBox::new(&st.folder_name(st.board().folder(1).unwrap()));
+            t.select_all();
+            st.drafts.insert(Field::Folder, t);
+            st.field = Some(Field::Folder);
+        }
+        "onto" | "into" | "gap" => {
+            let b = st.board();
+            let key = b.0.iter().rev().find_map(|e| e.app()).unwrap().to_string();
+            let onto = b.0.iter().map(|e| e.key()).find(|k| matches!(k, Key::Folder(1)) == (word == "into") && !matches!(k, Key::Folder(2)));
+            let gap = if word == "gap" { Some(Place::Top(3)) } else { b.place(&Key::App(key.clone())) };
+            st.pins.held = Some(Held::new(Key::App(key), gap, onto.filter(|_| word != "gap")));
+        }
+        "offer" => st.pins.offer = true,
+        _ => return false,
+    }
+    true
 }
 /// The faces of the player: `face-cover`, `face-colour`, `face-wave`, with whose music it is and what is said of it:
 /// `face-colour-spotify`, `face-cover-tube-long`, `face-wave-bare-live`, `face-cover-film`, `-second` (another song).
@@ -1662,16 +1923,25 @@ fn widgets(st: &mut State, name: &str) -> Option<Vec<What>> {
     let find = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     let size = |s: &str| Width::ALL.iter().copied().find(|w| format!("{w:?}").to_lowercase() == s);
     st.cfg.bar.order.clear();
-    let (mut one, mut hover) = (None, false);
+    let (mut one, mut hover, mut ready) = (None, false, None);
     for word in name.split('-').skip(1) {
         match word {
             "arrange" => st.arranging = Some(1),
+            // The arrangements that are ready: `ready.windows`, `ready.spread`.
+            _ if word.starts_with("ready.") => ready = Ready::ALL.into_iter().find(|r| format!("{r:?}").to_lowercase() == word[6..]),
             // Three screens, and `apart`: one of them has a bar of its own. `every`: what is changed counts for all.
             "screens" => desk(st),
             "apart" => {
                 let plugs = st.plugs.clone();
                 st.cfg.bar.part_from(&plugs, 2);
             }
+            // How clear the glass is, in hundredths, and the shadow: `clear.60`, `shadow.none`.
+            _ if word.starts_with("clear.") => {
+                st.cfg.look.clear(word[6..].parse::<f32>().ok()? / 100.0);
+                st.pal = st.colours(&st.cfg.look);
+            }
+            _ if word.starts_with("shadow.") => st.cfg.look.shadow = smooth_core::config::Shadow::ALL.iter().copied().find(|s| format!("{s:?}").to_lowercase() == word[7..])?,
+            "look" => one = Some(What::Settings(Page::Look)),
             "every" => st.reach = smooth_core::screens::Reach::Everywhere,
             "still" => st.look.animations = false,
             "islands" => st.cfg.bar.style = smooth_core::config::BarStyle::Islands,
@@ -1799,6 +2069,9 @@ fn widgets(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
     }
     st.cfg.repair();
+    if let Some(r) = ready {
+        st.cfg.bar.ready(r);
+    }
     if hover {
         let mut ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
         let w = layout::islands(st, &Gfx::fonts().ok()?, &mut ctx, None).iter().find(|i| i.0 == Island::Music)?.1.w;
@@ -2012,7 +2285,7 @@ fn closing(st: &mut State, name: &str) -> Option<What> {
         "early" => (st.top.early, island) = (true, Island::Cpu),
         "hover" => HOVER.set(Some(2)),
         why => {
-            let all = [Why::Windows, Why::Smooth, Why::Shared, Why::Account, Why::Rights, Why::Guarded, Why::Unknown];
+            let all = [Why::Windows, Why::Ours, Why::Shared, Why::Account, Why::Rights, Why::Guarded, Why::Unknown];
             return Some(What::Tip(views::programs::reason(*all.get(why.strip_prefix("why")?.parse::<usize>().ok()?)?).into()));
         }
     }
@@ -2024,7 +2297,13 @@ fn owner(out: &Out, i: usize) -> usize {
 }
 /// The buttons that show only there, as the compositor would.
 fn hidden(p: &Painter, st: &State, out: &Out) {
+    if let Some(b) = out.butter {
+        smooth_compose::butter::paint(p, b.r, b.known.then(|| b.way.target()), b.held, st.pal.dark);
+    }
     let on = HOVER.get().map(|i| (i, owner(out, i)));
+    for y in out.yields.iter().filter(|y| on.is_none_or(|o| o.1 != y.of)) {
+        p.text(&y.text, y.r, y.style);
+    }
     for x in out.reveals.iter().filter(|x| x.look == Look::On || on.is_some_and(|o| o.1 == x.of)) {
         let s = &out.spots[x.at];
         if on.is_some_and(|o| o.0 == x.at) && !s.off {
@@ -3024,6 +3303,28 @@ pub fn messy(st: &mut State) {
     }
 }
 
+/// What people copy together with a password. All of it made up.
+fn secrets(st: &mut State) {
+    const EDGE: &str = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+    let from = |name: &str, program: &str| Some(Source { name: name.into(), program: program.into() });
+    let (edge, notes) = (from("Microsoft Edge", EDGE), from("Bloc-notes", r"C:\Windows\notepad.exe"));
+    st.stash = Default::default();
+    st.stash.judge(true);
+    let all = [
+        (9000, "#2F7CF6", &notes),
+        (5200, "sk-demo-4f8Kq2mVt7Rw4Ln9Bs3Hd6Yf", &notes),
+        (3400, "https://www.rust-lang.org/learn", &edge),
+        (1900, "postgres://camille:voilier-du-port@db.example.org/regates", &notes),
+        (1100, "Réunion déplacée à jeudi 14 h, salle du fond", &edge),
+        (240, "Voilier2024!", &edge),
+        (90, "camille@example.org", &edge),
+        (15, "kT7#wZ4&nBq9$Lx2", &edge),
+    ];
+    for (ago, t, s) in all {
+        st.stash.push_from(StashKind::Text(t.into()), os::util::now() - ago, None, s.clone());
+    }
+}
+
 /// A copied picture is selected, `picture=shot.png` for one of one's own, and its words are on their way.
 fn words(st: &mut State, name: &str, picture: Option<&str>) {
     let why = match name {
@@ -3168,14 +3469,48 @@ fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
 }
 
+/// What the compositor lays under it: the wallpaper, blurred, and with what would hide the words taken back.
+fn behind(p: &Painter, st: &State, r: Rect, radius: f32) {
+    let Some(b) = st.wallpaper.as_ref() else { return };
+    let (w, h) = (320, 320 * p.area().h as u32 / p.area().w as u32);
+    let mut px = Pixels { w: b.w, h: b.h, bgra: b.bgra.to_vec() }.shrink(w, h.max(1));
+    px.blur(4);
+    let k = w as f32 / p.area().w;
+    let (x, y) = ((r.x * k).max(0.0) as u32, (r.y * k).max(0.0) as u32);
+    let (cw, ch) = (((r.w * k) as u32).clamp(1, px.w - x), ((r.h * k) as u32).clamp(1, px.h - y));
+    let mut cut = Vec::with_capacity((cw * ch * 4) as usize);
+    for row in y..y + ch {
+        for c in px.bgra[((row * px.w + x) * 4) as usize..][..(cw * 4) as usize].as_chunks::<4>().0 {
+            let v = [c[0], c[1], c[2]].map(|c| st.pal.veil.at(c as f32 / 255.0));
+            let grey = 0.0722 * v[0] + 0.7152 * v[1] + 0.2126 * v[2];
+            let more = if st.pal.dark { 1.55 } else { 1.35 };
+            cut.extend(v.map(|v| ((grey + (v - grey) * more).clamp(0.0, 1.0) * 255.0).round() as u8));
+            cut.push(255);
+        }
+    }
+    p.image(&Bitmap::new(cw, ch, cut), r, radius, 1.0);
+}
+/// The solid bar.
+fn slab(p: &mut Painter, st: &State, r: Rect, radius: f32) {
+    glass(p, st, r, radius);
+    if !st.bar_shines() {
+        p.fill(r, radius, st.pal.solid);
+        p.stroke(r, radius, 1.0, st.pal.rim);
+    }
+}
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
     for i in (1..=14).rev() {
         let g = i as f32 * 1.6;
-        p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
+        p.fill(
+            rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g),
+            radius + g,
+            Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 } * crate::overlay::Overlay::shadow(st) / st.pal.shade),
+        );
     }
     if st.cfg.look.glass == Glass::Solid {
         p.fill(r, radius, st.pal.solid);
     } else {
+        behind(p, st, r, radius);
         p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
     }
     p.stroke(r, radius, 1.0, st.pal.rim);
@@ -3384,6 +3719,9 @@ fn pieces(st: &State, ctx: Ctx, all: &[(Island, Rect)]) -> Vec<(Vec<Island>, Rec
     out
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, name: &str) -> Result<(u32, u32, Vec<u8>)> {
+    if name.starts_with("arrivals") && !matches!(name, "arrivals-menu" | "arrivals-all") {
+        return corner(gfx, st, scale);
+    }
     let sh = &gfx.shared;
     let word = |w: &str| name.split('-').find_map(|x| x.strip_prefix(w));
     let wide = name.split('-').find_map(|x| x.strip_prefix('w')?.parse().ok()).unwrap_or(1920.0);
@@ -3437,11 +3775,10 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, name: &str) -> Re
                             all.extend(held);
                         }
                     }
-                    if let Some((r, q)) = dock {
+                    let wings = dock.filter(|_| !ctx.docked).map(|d| layout::wings(st, ctx, &slots).into_iter().map(move |w| (w.1, d.1)));
+                    for (r, q) in dock.into_iter().chain(wings.into_iter().flatten()) {
                         let r = r.offset(0.0, down);
-                        glass(p, st, r, q);
-                        p.fill(r, q, st.pal.solid);
-                        p.stroke(r, q, 1.0, st.pal.rim);
+                        slab(p, st, r, q);
                     }
                     for (r, offered) in grounds(st, ctx, &all, &slots) {
                         let r = r.offset(0.0, down);
@@ -3507,6 +3844,93 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, name: &str) -> Re
     Ok((pw, ph, px))
 }
 
+/// Some downloads that have just come. None of these files exists.
+pub fn arrived(st: &mut State, name: &str) {
+    use smooth_core::arrivals::Face;
+    let all = [
+        ("ButterSmooth-Setup.exe", 14_800_000, Some("github.com"), Face::Risky),
+        ("Billets de train Lyon - Annecy (aller et retour).pdf", 248_000, Some("sncf-connect.com"), Face::Kind),
+        ("lac-d-annecy.jpg", 3_420_000, Some("commons.wikimedia.org"), Face::Picture),
+    ];
+    let now = Instant::now();
+    for (n, bytes, site, face) in all.into_iter().skip(if name == "arrivals-one" { 2 } else { 0 }) {
+        let path = if face == Face::Picture { r"C:\Windows\Web\Screen\img104.jpg".into() } else { format!(r"C:\Users\Ada\Downloads\{n}") };
+        let id = st.arrivals.shelf.put(path, bytes, site.map(String::from), face, None, now);
+        st.arrivals.shelf.items.iter_mut().filter(|a| a.id == id).for_each(|a| a.name = n.into());
+    }
+    (st.arrivals.on, st.arrivals.open) = (Some(1), name.ends_with("-list"));
+    st.cfg.alerts.do_not_disturb |= name.ends_with("-quiet");
+    if name.contains("-coming") {
+        use smooth_core::progress::Kind;
+        let several = name.ends_with("-several");
+        let kind = if name.ends_with("-paused") {
+            Kind::Paused
+        } else if name.ends_with("-failed") {
+            Kind::Failed
+        } else {
+            Kind::Running
+        };
+        let part = (!name.ends_with("-unknown")).then_some(0.42);
+        let one = (!several).then(|| "Vacances 2026.zip".into());
+        // Any other part of the way: `arrivals-coming-15`.
+        let part = name.rsplit('-').next().and_then(|n| n.parse::<f32>().ok()).map(|n| n / 100.0).or(part);
+        let far = smooth_core::coming::Far { name: one, files: if several { 3 } else { 1 }, kind, part, bytes: Some(48_000_000) };
+        let mut way = crate::arrivals::Way::new(1, far, true);
+        way.glide.tell(now, part.unwrap_or(0.0));
+        way.said = way.glide.percent(now);
+        st.arrivals.way = Some(way);
+    }
+    // As much in the bar as most have.
+    st.cfg.bar.order = vec![Island::Apps, Island::Music, Island::System, Island::Status];
+}
+/// The end of the bar with the parcel of downloads in it, and the list over it if that is open.
+fn corner(gfx: &Rc<Gfx>, st: &State, scale: f32) -> Result<(u32, u32, Vec<u8>)> {
+    let (w, h) = (640.0, 340.0);
+    let mut ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+    let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
+    let px = gfx.offscreen(pw, ph, scale, |p| {
+        match &st.wallpaper {
+            Some(b) => p.image(b, p.area(), 0.0, 1.0),
+            None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x3a4a7a)), (1.0, rgb(0xb0688c))], true),
+        }
+        let all = layout::islands(st, &gfx.shared, &mut ctx, None);
+        let end = all.iter().map(|a| a.1.right()).fold(0.0, f32::max);
+        let by = (w - 90.0 - end, h - ctx.h);
+        let dock = layout::dock(st, ctx, &all);
+        if let Some((r, q)) = dock {
+            let r = r.offset(by.0, by.1);
+            glass(p, st, r, q);
+            p.fill(r, q, st.pal.solid);
+            p.stroke(r, q, 1.0, st.pal.rim);
+        }
+        for (i, r) in &all {
+            let (r, what) = (r.offset(by.0, by.1), What::Island(*i));
+            if dock.is_none() && !ctx.in_run(*i) {
+                glass(p, st, r, views::radius(&st.pal, &what, r.h));
+            }
+            if ctx.line(*i) {
+                p.fill(views::bar::line(r.h).offset(r.x, r.y), 0.0, st.pal.line);
+            }
+            view(p, st, ctx, &what, r);
+        }
+        let Some((_, parcel)) = all.iter().find(|a| a.0 == Island::Parcel).filter(|_| st.arrivals.open) else { return };
+        // The end of the bar grows. What moves it there is not here, but what it is in the end.
+        let ids = st.arrivals.above();
+        let base = dock.map_or(*parcel, |d| d.0);
+        let (_, seen) = smooth_core::arrivals::lines(ids.len(), base.y);
+        let s = smooth_core::arrivals::sheet(base, *parcel, seen, false);
+        let r = s.at.offset(by.0, by.1);
+        let q = dock.map_or(views::radius(&st.pal, &What::Island(Island::Parcel), parcel.h), |d| d.1);
+        p.fill(r, q, st.pal.solid);
+        p.stroke(r, q, 1.0, st.pal.rim);
+        view(p, st, ctx, &What::Island(Island::Parcel), parcel.offset(by.0, by.1));
+        for (i, id) in ids.into_iter().enumerate() {
+            view(p, st, ctx, &What::Arrival(id), smooth_core::arrivals::line(i, base.y, s.lines, 0.0, false).offset(by.0, by.1));
+        }
+    })?;
+    Ok((pw, ph, px))
+}
+
 /// In this theme, on the side that was asked for.
 pub fn dress(st: &mut State, theme: Option<&str>, dark: bool) {
     let Some(id) = theme else { return };
@@ -3524,7 +3948,7 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
-    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, language: "en", accent: None });
+    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 });
     let day = Date::new(2026, 5, 14);
     (st.now, st.day) = (day.at(16 * 60 + 29), day);
     st.place = (48.86, 2.35);
@@ -3650,7 +4074,7 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         input: "m".into(),
         inputs: vec![dev("m", "Microphone (USB Audio Device)", false), dev("n", "Headset (WH-1000XM4)", true)],
     };
-    let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
+    let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, auto: known.then_some(true), ..Default::default() };
     st.net = os::net::Net {
         online: true,
         name: "Lighthouse".into(),
@@ -3662,6 +4086,7 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         networks: vec![wifi("Lighthouse", 90, true, true, true), wifi("Harbour Guest", 70, false, false, false), wifi("Library", 40, true, false, false)],
         blocked: false,
         failed: Some("Harbour Guest".into()),
+        refused: None,
     };
     st.wifi_ask = Some("Library".into());
     st.devices = vec![demo_device("Headphones", os::devices::Kind::Headset, true, Some(80)), demo_device("Keyboard", os::devices::Kind::Keyboard, false, None)];
@@ -3692,6 +4117,8 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         at: utc - ago,
         face: None,
         link: None,
+        launch: None,
+        tray: None,
     };
     st.notes = vec![
         note(1, say("Mails", "Mail"), "MSEdge", "Olek Kowal", say("C’est toujours bon pour demain ? J’apporte les tirages.", "Are we still on for tomorrow? I can bring the prints."), 240),
@@ -3718,7 +4145,16 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         .iter()
         .map(|t| Todo { text: t.0.into(), done: t.1, day, ..Default::default() })
         .collect();
-    let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false, feed: 0 };
+    let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event {
+        title: t.into(),
+        place: place.into(),
+        start: day.add(d).at(m),
+        end: day.add(d).at(m + len),
+        link: None,
+        all_day: false,
+        feed: 0,
+        unknown_zone: None,
+    };
     st.events = vec![
         ev(say("Revue de conception", "Design review"), say("Petite salle", "Small room"), 0, 990, 45),
         ev(say("Dîner avec Ola", "Dinner with Ola"), "", 0, 1140, 90),
@@ -3752,6 +4188,8 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
     st.wallpapers = os::wallpaper::choices(12);
     st.towns = vec![];
+    st.can = os::session::Can { sleep: true, hibernate: true, ..Default::default() };
+    crate::keyboard::sample(&mut st, &["fr", "bepo", "en", "ja"], 0);
     st
 }
 
@@ -3773,6 +4211,42 @@ pub fn demo_batteries() -> Vec<os::devices::Device> {
     ]
 }
 
+/// Headphones that can be connected and let go, a controller that can only be let go, and what comes by itself.
+pub fn demo_paired() -> Vec<os::devices::Device> {
+    use os::devices::{Device, Kind};
+    use smooth_core::links::Way;
+    let way = |way, d: Device| Device { way, ..d };
+    vec![
+        way(Way::Sound, demo_device("Casque WH-1000XM5 de Camille (bureau du fond)", Kind::Headset, true, Some(70))),
+        way(Way::Cut, demo_device("DualSense Wireless Controller", Kind::Gamepad, true, Some(100))),
+        demo_device("Logitech MX Master 3S for Business (Graphite)", Kind::Mouse, true, Some(3)),
+        way(Way::Sound, demo_device("Enceinte de la cuisine", Kind::Speaker, false, None)),
+        way(Way::Cut, demo_device("Manette Xbox de Théo", Kind::Gamepad, false, None)),
+        demo_device("Pixel 9", Kind::Phone, false, None),
+    ]
+}
+/// VPNs with names as companies give them, one of them on, and a connection that three others share.
+pub fn demo_links() -> smooth_core::links::Links {
+    use smooth_core::links::*;
+    let vpn = |name: &str, phase| Vpn { name: name.into(), phase, trouble: None };
+    Links {
+        vpns: vec![vpn("Bureau", Phase::On), vpn("Société Dupont & Associés, accès des collaborateurs à distance", Phase::Off), vpn("Maison", Phase::Off)],
+        share: Some(Share { phase: Phase::On, name: "PC-DE-CAMILLE-ATELIER 6452".into(), guests: 3, trouble: None }),
+        air: Some(Air::default()),
+    }
+}
+/// The same with everything that can go wrong.
+fn link_trouble(st: &mut State) {
+    use smooth_core::links::*;
+    let all = [Trouble::Ask, Trouble::NoAnswer, Trouble::Offline];
+    st.links.vpns.iter_mut().zip(all).for_each(|(v, t)| (v.phase, v.trouble) = (Phase::Off, Some(t)));
+    st.links.share.iter_mut().for_each(|s| (s.phase, s.trouble) = (Phase::Off, Some(Refusal::WifiOff)));
+    st.links.air.iter_mut().for_each(|a| a.refused = true);
+    st.devices.iter_mut().filter(|d| d.way != Way::None).for_each(|d| d.failed = Some(!d.connected));
+}
+
+#[cfg(test)]
+mod odd;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3873,7 +4347,8 @@ mod tests {
     }
     /// One of nearly every kind of page.
     #[rustfmt::skip]
-    const PAGES: [&str; 49] = [
+    const PAGES: [&str; 53] = [
+        "controls-tiles-links-wifi", "controls-tiles-links-trouble-vpn", "controls-tiles-links-hotspot", "controls-tiles-paired-bluetooth",
         "start", "search", "home", "month", "quick", "wifi", "sound", "controls-tiles-networks-wifi", "controls-gauges",
         "controls-gauges-desk-many-sound", "controls-meters", "controls-meters-sound", "controls-ruler", "controls-ruler-devices-bluetooth",
         "controls-big", "controls-big-desk-power", "trumpet-sound", "trumpet-panel", "trumpet-panel-outputs-route-many",

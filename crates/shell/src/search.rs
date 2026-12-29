@@ -1,10 +1,12 @@
 //! What typing in Start finds.
+use crate::calendar::Diary;
 use crate::chat::Chatting;
 use crate::spaces::Spacing;
 use crate::state::*;
+use crate::tools;
 use crate::ui::g;
 use smooth_core::chat::{self, Maker};
-use smooth_core::i18n::tr;
+use smooth_core::i18n::{self, tr};
 use smooth_core::removal::Remove;
 use smooth_core::search::{self, Name, Query, SURE};
 use smooth_core::{calc, quickadd};
@@ -104,17 +106,26 @@ fn file_hit(f: &Found, score: i32) -> Hit {
 }
 
 /// What ButterSmooth does itself, and what else that is called.
-const COMMANDS: [(&str, &str, char); 20] = [
+const COMMANDS: [(&str, &str, char); 30] = [
     ("Settings", "preferences;options;préférences", g::SETTINGS),
     ("Lock", "verrouiller", g::LOCK),
     ("Sleep", "suspend;mettre en veille", g::MOON),
+    ("Hibernate", "hibernation;suspend to disk;veille prolongée;ruhezustand;hibernar;hibernación;hibernação;ibernazione;ibernare;hibernacja;hibernuj;гибернация;休眠", g::HIBERNATE),
+    ("Update and restart", "windows update;mettre à jour", g::RESTART),
+    ("Update and shut down", "windows update;mettre à jour", g::POWER),
     ("Restart", "reboot;relancer", g::RESTART),
     ("Shut down", "power off;turn off;arrêter;éteindre", g::POWER),
     ("Sign out", "log off;log out;déconnexion", g::SIGN_OUT),
+    ("Switch user", "change user;other account;autre compte;autre utilisateur", g::PERSON),
+    ("Close the remote connection", "disconnect;remote desktop;rdp;bureau à distance", g::SCREEN),
     ("Focus", "pomodoro", g::FOCUS),
     ("Control centre", "quick settings;paramètres rapides", g::SETTINGS),
     ("Screenshot", "snip;copie d'écran;print screen", g::PICTURE),
     ("Clipboard", "copier coller;copy paste", g::STASH),
+    ("Emojis", "emoji;smiley;smileys;émoji;émojis", '\u{E76E}'),
+    ("Keep the screen on until I stop it", "awake;caffeine;stay on;no sleep;screen on;écran allumé;ne pas éteindre;empêcher la veille", g::CUP),
+    ("Keep the screen on for an hour", "awake;caffeine;stay on;no sleep;screen on;écran allumé;ne pas éteindre;empêcher la veille", g::CUP),
+    ("Let the screen go dark as usual", "awake;caffeine;screen off;écran allumé;veille", g::CUP),
     ("Mail", "inbox;courrier;boîte de réception", g::MAIL),
     ("Screen time", "usage;temps passé", g::SCREEN),
     ("Colour picker", "color picker;pipette", g::PICKER),
@@ -123,6 +134,7 @@ const COMMANDS: [(&str, &str, char); 20] = [
     ("Assistants", "claude;chatgpt;gemini;chat;ai;ia", g::CHAT),
     ("Workspaces", "spaces;layouts;espaces de travail", g::SPACES),
     ("Save what is open as a workspace", "new workspace;nouvel espace", g::SPACES),
+    ("Switch windows", "alt tab;alt+tab;windows of this screen;fenêtres de cet écran", g::KEYBOARD),
     ("Report a bug", "feedback;issue;problem;crash;plantage;problème", g::EDIT),
     ("Pick up where I left off", "restore windows;reopen;reprendre;rouvrir", g::REFRESH),
 ];
@@ -130,13 +142,22 @@ fn command(name: &str) -> Act {
     match name {
         "Lock" => Act::Session(Session::Lock),
         "Sleep" => Act::Session(Session::Sleep),
+        "Hibernate" => Act::Session(Session::Hibernate),
+        "Update and restart" => Act::Session(Session::UpdateRestart),
+        "Update and shut down" => Act::Session(Session::UpdateShutDown),
         "Restart" => Act::Session(Session::Restart),
         "Shut down" => Act::Session(Session::ShutDown),
         "Sign out" => Act::Session(Session::SignOut),
+        "Switch user" => Act::Session(Session::SwitchUser),
+        "Close the remote connection" => Act::Session(Session::Disconnect),
         "Focus" => Act::Focus,
         "Control centre" => Act::Open(What::Quick(Quick::Main)),
         "Screenshot" => Act::Url("ms-screenclip:".into()),
         "Clipboard" => Act::Open(What::Clips),
+        "Emojis" => Act::Emoji(crate::emoji::Emojing::Open),
+        "Keep the screen on until I stop it" => Act::Awake(crate::awake::Waking::Stay),
+        "Keep the screen on for an hour" => Act::Awake(crate::awake::Waking::Hour),
+        "Let the screen go dark as usual" => Act::Awake(crate::awake::Waking::Off),
         "Mail" => Act::Open(What::Mail),
         "Screen time" => Act::Open(What::Widget(smooth_core::config::Island::ScreenTime)),
         "Colour picker" => Act::ColorPicker,
@@ -145,6 +166,7 @@ fn command(name: &str) -> Act {
         "Assistants" => Act::Open(What::Chat),
         "Workspaces" => Act::Open(crate::spaces::PANEL),
         "Save what is open as a workspace" => Act::Space(Spacing::New),
+        "Switch windows" => Act::Open(What::Settings(Page::Keys)),
         "Report a bug" => Act::Report(crate::report::Reporting::Start),
         "Pick up where I left off" => crate::resume::again(),
         _ => Act::Open(What::Settings(Page::General)),
@@ -161,9 +183,12 @@ struct Ready {
 thread_local!(static READY: RefCell<Ready> = RefCell::default());
 
 impl Ready {
+    fn text(&mut self, q: &Query, t: &'static str) -> Option<i32> {
+        q.score(self.texts.entry(t).or_insert_with(|| Name::new(t)))
+    }
     /// Something of ours: by its name in the language in use, in English, or as people call it.
     fn ours(&mut self, q: &Query, en: &'static str, called: &'static str) -> Option<i32> {
-        let mut of = |t: &'static str| q.score(self.texts.entry(t).or_insert_with(|| Name::new(t)));
+        let mut of = |t: &'static str| self.text(q, t);
         let named = of(tr(en)).max(of(en));
         let called = called.split(';').filter(|c| !c.is_empty()).filter_map(&mut of).filter(|s| *s >= SURE).max();
         named.max(called.map(|s| s / 2 + 60))
@@ -205,8 +230,13 @@ pub fn results(st: &State, typed: &str) -> Vec<Hit> {
     let q = Query::new(typed);
     let mut v: Vec<(i32, usize, Of)> = vec![];
     let done = |h: Hit| (h.score, h.title.len(), Of::Hit(Box::new(h)));
-    if let Some(x) = calc::eval(typed, smooth_platform::util::decimal_comma()) {
-        let s = calc::show(x);
+    let comma = smooth_platform::util::decimal_comma();
+    if let Some(d) = smooth_core::date::typed(typed, smooth_platform::util::day_first()) {
+        // Nobody takes days from a year.
+        v.push(done(hit(&i18n::capital(&i18n::long_date(d)), &d.y.to_string(), IconRef::Glyph(g::CALENDAR), tr("Calendar"), Act::Cal(Diary::Show(d)), 1500)));
+    } else if let Some(x) = calc::eval(typed, comma, smooth_platform::util::thousands_dot()) {
+        // Copied with a point it would be a date for a spreadsheet there.
+        let s = if comma { calc::show(x).replace('.', ",") } else { calc::show(x) };
         v.push(done(hit(&s, typed, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1500)));
     }
     if let Some(s) = quickadd::timer(typed) {
@@ -222,8 +252,15 @@ pub fn results(st: &State, typed: &str) -> Vec<Hit> {
         if ready.apps.len() > 2 * st.apps.len() + 64 {
             ready.apps.clear();
         }
+        let mut as_tool = HashMap::new();
+        for found in tools::find(st, &q, typed, |t| ready.text(&q, t), lift) {
+            match found {
+                tools::Found::App(a, s) => _ = as_tool.insert(&a.id, s),
+                tools::Found::Tool(h) => v.push(done(*h)),
+            }
+        }
         for a in &st.apps {
-            if let Some(s) = ready.app(&q, a) {
+            if let Some(s) = ready.app(&q, a).max(as_tool.get(&a.id).copied()) {
                 // Something already open or often used is more likely to be meant.
                 let open = st.tasks.iter().any(|t| t.id == a.id) as i32 * 25;
                 let usual = if st.cfg.search.habits { st.usual.get(&a.id).copied().unwrap_or(0) } else { 0 };
@@ -231,7 +268,20 @@ pub fn results(st: &State, typed: &str) -> Vec<Hit> {
             }
         }
         for (name, called, glyph) in COMMANDS {
-            if name == "Weather" && st.weather.is_none() || name == "Pick up where I left off" && !st.left_off() {
+            if st.awake.is_none() && matches!(command(name), Act::Awake(crate::awake::Waking::Off)) {
+                continue;
+            }
+            let there = match name {
+                "Weather" => st.weather.is_some(),
+                "Pick up where I left off" => st.left_off(),
+                "Sleep" => st.can.sleep && !st.can.remote,
+                "Hibernate" => st.can.hibernate && !st.can.remote,
+                "Switch user" => st.can.switch,
+                "Close the remote connection" => st.can.remote,
+                "Update and restart" | "Update and shut down" => st.can.update,
+                _ => true,
+            };
+            if !there {
                 continue;
             }
             if let Some(s) = ready.ours(&q, name, called) {
@@ -239,7 +289,7 @@ pub fn results(st: &State, typed: &str) -> Vec<Hit> {
             }
         }
         let mut shown = vec![];
-        for (name, called, url, page, glyph) in PAGES {
+        for (name, called, url, page, glyph) in PAGES.iter().chain(tools::PAGES).filter(|p| tools::page_there(st, p.0)) {
             if let Some(s) = ready.ours(&q, name, called) {
                 shown.push(*page);
                 v.push(done(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(url.to_string()), s - 45 + lift(url))));
@@ -327,6 +377,7 @@ pub fn results(st: &State, typed: &str) -> Vec<Hit> {
 pub fn habit(h: &Hit) -> Option<&str> {
     match &h.act {
         Act::Launch(id) | Act::Setting(id) => Some(id),
+        Act::Tool(i, _) => Some(tools::key(*i)),
         Act::Url(u) if u.starts_with("ms-settings:") => Some(u),
         _ => None,
     }
@@ -354,7 +405,7 @@ pub fn answered(st: &State, typed: &str) -> bool {
 mod tests {
     use super::*;
     fn state() -> State {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 };
         let mut st = State::new(Default::default(), look);
         st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| smooth_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st
@@ -365,6 +416,13 @@ mod tests {
         let first = |q: &str| results(&st, q)[0].title.clone();
         assert_eq!(first("notep"), "Notepad");
         assert_eq!(first("2+2*3"), "8");
+        assert_eq!(first("2026 - 12 - 29"), "1985");
+        for typed in ["2026-12-29", "29/12/2026"] {
+            let all = results(&st, typed);
+            assert_eq!((all[0].title.as_str(), all[0].sub.as_str()), ("Tuesday, December 29", "2026"));
+            assert!(matches!(all[0].act, Act::Cal(Diary::Show(d)) if d.key() == "2026-12-29"));
+            assert!(!all.iter().any(|h| h.kind == "Result"));
+        }
         assert_eq!(first("timer 10"), "Timer 10m");
         assert_eq!(first("minuteur 10"), "Timer 10m");
         assert_eq!(first("таймер 10"), "Timer 10m");
@@ -423,7 +481,7 @@ mod tests {
                 }
             }
         }
-        let mut all: Vec<String> = PAGES.iter().map(|p| p.0.to_string()).chain(COMMANDS.iter().map(|c| c.0.to_string())).collect();
+        let mut all: Vec<String> = PAGES.iter().chain(tools::PAGES).map(|p| p.0.to_string()).chain(tools::names()).chain(COMMANDS.iter().map(|c| c.0.to_string())).collect();
         walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
         all.retain(|t| !t.contains("\").skip"));
         assert!(all.len() > 300);
@@ -553,9 +611,10 @@ mod tests {
     #[test]
     #[ignore = "measures"]
     fn what_a_key_costs() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "fr", accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "fr", accent: None, text: 1.0 };
         smooth_core::i18n::set_language("fr");
         let mut st = State::new(Default::default(), look);
+        tools::look(&st.tools);
         st.apps = (0..500)
             .map(|i| smooth_platform::apps::App {
                 id: format!("app{i}"),

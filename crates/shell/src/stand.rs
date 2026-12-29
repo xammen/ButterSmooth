@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What stands in for the icons and the pictures of Windows and of other programs, where a picture of ours is made to be shown
 //! to others (`icons::MADE_UP`): a sign on a tile, a sheet of paper, a sun over hills. All of it is drawn here.
 use crate::icons::{BIG, CARD_PICTURE, LARGE, SIZE};
@@ -13,6 +14,10 @@ pub fn of(key: &str) -> Option<Pixels> {
     let low = path.to_lowercase();
     if low.contains(r"\windows\web\") {
         return Some(land(&low, if key == path || key.starts_with(BIG) { 256 } else { 960 }));
+    }
+    if let Some(k) = key.strip_prefix(crate::icons::KIND) {
+        let side = SIZE.load(Relaxed).max(16) as u32;
+        return Some(if k == "exe" { tile(side, "setup") } else { sheet(side, k) });
     }
     if key.is_empty() || key == crate::state::SETTINGS || low.split_once(':').is_some_and(|(p, _)| p.len() > 1) {
         return None;

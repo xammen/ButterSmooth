@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Which site a browser plays. Windows is only told the name of the browser, so the rest is put together from what can be
 //! seen anyway: a window says it while its page is in front, and a site that was installed as an app has a name of its own.
 //! What was seen once is remembered while the page is behind others. In doubt nobody is named, above all not YouTube Music

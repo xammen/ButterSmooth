@@ -9,14 +9,14 @@ use ctrl+f lmao.
 
 ```
 cargo build -p smooth-shell --profile fast     builds in seconds, runs like the release
-target\fast\smooth.exe --try                   beside your taskbar, no keys taken
+target\fast\ButterSmooth.exe --try                   beside your taskbar, no keys taken
 ```
 
-please use `--try` while working. if you do hide the taskbar and something goes wrong, `smooth --restore` brings it back.
+please use `--try` while working. if you do hide the taskbar and something goes wrong, `ButterSmooth --restore` brings it back.
 
 `cargo build --release` optimises the whole program at once, which `fast` doesn't, so it can fail where that one passes. try it after a larger change.
 if LLVM itself stops there (`SmallVector unable to grow`),
-`cargo rustc --release -p smooth-shell --bin smooth -- -C llvm-args=--debug-pass=Executions` names the function it was in as the last one before the error.
+`cargo rustc --release -p smooth-shell --bin ButterSmooth -- -C llvm-args=--debug-pass=Executions` names the function it was in as the last one before the error.
 look there for what is only known as it runs and could be written out instead, as with the arrows in `gallery.rs`.
 
 ## before you send a change
@@ -29,7 +29,7 @@ cargo test --workspace
 
 - nothing pops. what a view paints has a name, so it can glide or fade when it changes: "Changes on a page" in [DESIGN](docs/DESIGN.md) says how.
 - logic belongs in `core`, with a test. a bug that can be tested gets a test that failed before the fix.
-- a change to a view comes with a picture: `smooth --render home out.png`, dark and light, and once with `fr` and `pl`, because their texts are longer. it also
+- a change to a view comes with a picture: `ButterSmooth --render home out.png`, dark and light, and once with `fr` and `pl`, because their texts are longer. it also
   tells you which texts didn't fit.
 - nothing runs while nothing happens, and what is closed gives its memory back. if you touched timers, animations, pictures or caches, run these. each uses the whole
   program far off the desktop, takes about a minute, and wants a new folder of its own:
@@ -67,7 +67,7 @@ if you speak one of them, that's probably the easiest way in, btw. at the top of
 - `@add_…`: words that are understood when somebody adds an appointment or starts a timer, with commas between them. `@add_short` are those names of days that are also
   ordinary words, `@add_joiners` the words in front of a day or a time ("on", "at"), `@add_at` those of them that only stand before a time.
 
-look at the result with `smooth --render settings-general out.png fr`, and at narrow places such as `quick`, `home`, `settings-bar` and `settings-ai`. the command names
+look at the result with `ButterSmooth --render settings-general out.png fr`, and at narrow places such as `quick`, `home`, `settings-bar` and `settings-ai`. the command names
 the texts that were cut.
 
 ## making a release

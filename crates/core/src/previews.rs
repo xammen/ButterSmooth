@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Where the pictures of an app's windows go: each in its true proportions, all about as large, with as much room around
 //! the outer ones as the corners need to fit into each other.
 use crate::{inner, rect, Rect};

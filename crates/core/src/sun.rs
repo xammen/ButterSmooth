@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Where the sun is, worked out here: no question of where somebody is, and nothing from the network. The place is the largest
 //! city of the time zone Windows is set to, which is right to within minutes for most people.
 //! The sums are those of the NOAA solar calculator.

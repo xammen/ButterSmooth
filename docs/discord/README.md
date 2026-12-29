@@ -1,6 +1,6 @@
 # Mute and deafen in the preview of Discord
 
-Pictures in French with made-up data, painted by `smooth --render discord-<name> <file> fr scale=1.5 [light]`.
+Pictures in French with made-up data, painted by `ButterSmooth --render discord-<name> <file> fr scale=1.5 [light]`.
 
 | | Dark | Light |
 | --- | --- | --- |

@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Alt+Tab in the whole program, on a desktop nobody sees and with windows of its own: every way to use it, and how long it
 //! takes from a key to what the compositor gets. The keys come as the hook sends them; the hook itself is tried in `keys.rs`.
 //! `SMOOTH_HOME=<new folder> cargo test -p smooth-shell --profile fast switching:: -- --ignored --nocapture --test-threads=1`
@@ -7,7 +8,7 @@ use crate::state::{Act, State, What};
 use crate::ui::Role;
 use crate::win::{self, Button, Ev};
 use smooth_compose::tally::{self, What as Did};
-use smooth_core::config::{BarStyle, Config, Edge, Glass, Hide, Island};
+use smooth_core::config::{AltTabOf, BarStyle, Config, Edge, Glass, Hide, Island};
 use smooth_platform::keys::{Key, SWITCHING};
 use smooth_platform::util::{hwnd, id, Monitor};
 use smooth_platform::wins;
@@ -36,7 +37,9 @@ fn begin(name: PCWSTR, change: impl Fn(&mut Config)) -> Option<(windows::System:
         CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
     };
     let screen = |n: i32, w, h, scale| Monitor { id: n as isize, name: String::new(), x: -30000 + n * 5000, y: -20000, w, h, scale, primary: n == 1 };
-    crate::bench::SCREENS.set(vec![screen(1, 2560, 1440, 1.25), screen(2, 1920, 1080, 1.0), screen(3, 3840, 2160, 1.5)]);
+    if crate::bench::SCREENS.with_borrow(|s| s.is_empty()) {
+        crate::bench::SCREENS.set(vec![screen(1, 2560, 1440, 1.25), screen(2, 1920, 1080, 1.0), screen(3, 3840, 2160, 1.5)]);
+    }
     let _ = std::fs::create_dir_all(smooth_platform::util::data_dir());
     let mut c = Config::default();
     (c.general.language, c.general.welcomed, c.general.updates, c.feeds.clipboard, c.look.glass) = ("fr".into(), true, false, false, Glass::Solid);
@@ -78,7 +81,7 @@ fn shows(a: &App) -> bool {
     for s in &a.screens {
         let on = at == Some(s.m.id);
         assert_eq!(s.surface(Slot::Centre).is_some(), on, "only one screen shows them, and that one does");
-        let row = on && s.side == Side::Here;
+        let row = on && s.side == Side::Here && !a.st.switch.is_empty();
         assert_eq!((s.surface(Slot::Sheet).is_some(), s.windows_at().is_some()), (row, row), "and its bar, if it has one");
         assert_eq!(s.hanging().1, on, "live pictures are seen with the panel only");
         if !on {
@@ -109,7 +112,7 @@ fn place(a: &App, slot: Slot, h: isize) -> (isize, i32, i32) {
 #[test]
 #[ignore = "needs a desktop"]
 fn every_way_through_the_windows() {
-    let Some((_queue, mut a)) = begin(w!("SmoothSwitch"), |_| {}) else { return };
+    let Some((_queue, mut a)) = begin(w!("ButterSmoothSwitch"), |_| {}) else { return };
     let mut all = open(6);
     a.run_for(400);
     // A quick press goes to the one before and shows nothing.
@@ -295,6 +298,123 @@ fn every_way_through_the_windows() {
     assert!(!shows(&a));
 }
 
+/// Windows knows nothing of the pretended screens. A window that lies on one belongs to the one with most of it, as with real ones.
+pub fn on_pretended(mut list: Vec<wins::Win>, screens: &[Monitor]) -> Vec<wins::Win> {
+    for w in &mut list {
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        let _ = unsafe { GetWindowPlacement(hwnd(w.hwnd), &mut p) };
+        let r = p.rcNormalPosition;
+        let on = |m: &Monitor| (r.right.min(m.x + m.w) - r.left.max(m.x)).max(0) as i64 * (r.bottom.min(m.y + m.h) - r.top.max(m.y)).max(0) as i64;
+        if let Some(m) = screens.iter().filter(|m| on(m) > 0).max_by_key(|m| on(m)) {
+            w.monitor = m.id;
+        }
+    }
+    list
+}
+#[test]
+#[ignore = "needs a desktop"]
+fn only_the_windows_of_this_screen() {
+    // Side by side, so that a window can lie on two of them.
+    let screen = |n: i32, w| Monitor { id: n as isize, name: String::new(), x: -30000 + (n - 1) * 2560, y: -20000, w, h: 1440, scale: 1.25, primary: n == 1 };
+    crate::bench::SCREENS.set(vec![screen(1, 2560), screen(2, 2560), screen(3, 1920)]);
+    let Some((_queue, mut a)) = begin(w!("ButterSmoothHere"), |c| c.general.alt_tab_of = AltTabOf::Here) else { return };
+    let front = |h: isize| crate::bench::FRONT.set(Some(h));
+    let one = |title: PCWSTR, x: i32, away: bool| unsafe {
+        let h = CreateWindowExW(Default::default(), w!("STATIC"), title, WS_OVERLAPPEDWINDOW, -30000 + x, -19800, 800, 500, None, None, None, None).unwrap();
+        let _ = ShowWindow(h, if away { SW_SHOWMINNOACTIVE } else { SW_SHOWNOACTIVATE });
+        id(h)
+    };
+    let (a1, a2, a3) = (one(w!("Annecy"), 100, false), one(w!("Leeks"), 300, false), one(w!("Pictures"), 500, true));
+    // The last one begins on the first screen, and most of it is on the second.
+    let (b1, b2, wide) = (one(w!("Packing list"), 2700, false), one(w!("cargo build"), 2900, false), one(w!("The Quiet Hours"), 2400, false));
+    a.windows();
+    [wide, a3, a2, b2, b1, a1].into_iter().for_each(|h| a.recent.touch(h));
+
+    // A quick press goes to the last one used on this screen, though one on another was used later.
+    front(a1);
+    a.key(Key::Alt);
+    a.run_for(20);
+    tab(&mut a, false);
+    assert_eq!((a.st.switch.clone(), chosen(&a), shows(&a)), (vec![a2, a3, a1], a2, false));
+    done(&mut a, Key::SwitchDone);
+    // And back again at once, before anything was looked at.
+    front(a2);
+    tab(&mut a, false);
+    assert_eq!((a.st.switch.clone(), chosen(&a)), (vec![a1, a3, a2], a1));
+    done(&mut a, Key::SwitchDone);
+    a.run_for(120);
+    assert!(!shows(&a) && a.st.switch.is_empty() && a.st.switch_at.is_none());
+
+    let at = |a: &App| a.shown.panel.as_ref().map(|p| p.monitor);
+    // Backwards, and held. The panel is where the windows are, wherever the pointer is.
+    front(b1);
+    a.st.monitor = 3;
+    a.key(Key::Alt);
+    tab(&mut a, true);
+    assert_eq!((a.st.switch.clone(), chosen(&a)), (vec![b2, wide, b1], wide));
+    // The window in front changes meanwhile, and the screen does not.
+    front(a1);
+    a.run_for(140);
+    assert!(shows(&a) && at(&a) == Some(2));
+    tab(&mut a, false);
+    a.settle();
+    assert!(shows(&a) && at(&a) == Some(2) && chosen(&a) == b1);
+    done(&mut a, Key::SwitchCancel);
+
+    // Nothing in front, or something minimised: the pointer says which screen.
+    for h in [0, a3] {
+        (a.st.monitor, _) = (2, front(h));
+        tab(&mut a, false);
+        a.run_for(140);
+        assert!(shows(&a) && at(&a) == Some(2) && a.st.switch.len() == 3 && a.st.switch.contains(&wide));
+        done(&mut a, Key::SwitchCancel);
+    }
+    // No window at all there: it says so, the bar stays as it is, and nothing happens.
+    (a.st.monitor, _) = (3, front(0));
+    tab(&mut a, false);
+    a.settle();
+    assert!(!shows(&a) && a.waiting(Tick::Switcher));
+    tab(&mut a, false);
+    a.settle();
+    assert!(shows(&a) && at(&a) == Some(3) && a.st.switch.is_empty() && a.screens.iter().all(|s| s.windows_at().is_none()));
+    for k in [VK_DOWN, VK_LEFT, VK_END, VK_DELETE] {
+        a.key(Key::SwitchKey(k.0));
+    }
+    a.settle();
+    assert!(shows(&a) && a.st.selected == 0);
+    done(&mut a, Key::SwitchDone);
+    a.run_for(60);
+    assert!(!shows(&a) && a.panel().is_none());
+
+    // One goes to the third screen, and counts there: alone.
+    unsafe { SetWindowPos(hwnd(b2), None, -30000 + 5300, -19800, 800, 500, SWP_NOZORDER | SWP_NOACTIVATE).unwrap() };
+    front(b2);
+    tab(&mut a, false);
+    a.run_for(140);
+    assert!(shows(&a) && at(&a) == Some(3) && a.st.switch == [b2] && chosen(&a) == b2);
+    // The screen is unplugged while they are shown. Letting go of Alt leads nowhere.
+    a.pretend.pop();
+    win::push(Ev::Display);
+    a.run_for(1500);
+    assert!(a.screens.len() == 2 && !shows(&a) && SWITCHING.load(SeqCst) && a.st.switch.is_empty());
+    // Another Tab goes on where one is now.
+    front(b1);
+    tab(&mut a, false);
+    a.run_for(140);
+    assert!(shows(&a) && at(&a) == Some(2) && a.st.switch == [wide, b1]);
+    done(&mut a, Key::SwitchCancel);
+
+    // All of them, as ever.
+    a.set(|c| c.general.alt_tab_of = AltTabOf::Every);
+    tab(&mut a, false);
+    assert_eq!(a.st.switch.len(), 6);
+    done(&mut a, Key::SwitchCancel);
+    crate::bench::FRONT.set(None);
+    for h in [a1, a2, a3, b1, b2, wide] {
+        unsafe { DestroyWindow(hwnd(h)).unwrap() };
+    }
+}
+
 /// From a key until the compositor has all of it: milliseconds of our own work, and all of the time.
 fn time(a: &mut App, act: impl FnOnce(&mut App)) -> (f64, f64) {
     let (there, end) = (Arc::new(AtomicBool::new(false)), Rc::new(Cell::new(None)));
@@ -318,7 +438,7 @@ fn time(a: &mut App, act: impl FnOnce(&mut App)) -> (f64, f64) {
 #[test]
 #[ignore = "needs a desktop; measures"]
 fn from_a_key_to_the_picture() {
-    let Some((_queue, mut a)) = begin(w!("SmoothSwift"), |_| {}) else { return };
+    let Some((_queue, mut a)) = begin(w!("ButterSmoothSwift"), |_| {}) else { return };
     let mut worst = 0.0f64;
     for n in [8, 15, 30] {
         let all = open(n);
@@ -380,7 +500,7 @@ fn from_a_key_to_the_picture() {
 #[test]
 #[ignore = "needs a desktop; measures"]
 fn live_pictures_leave_nothing_behind() {
-    let Some((_queue, mut a)) = begin(w!("SmoothSteady"), |_| {}) else { return };
+    let Some((_queue, mut a)) = begin(w!("ButterSmoothSteady"), |_| {}) else { return };
     let all = open(15);
     a.windows();
     a.run_for(1500);

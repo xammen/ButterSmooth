@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The very first opening of the program, once and never again: the block melts over the taskbar of Windows and becomes the bar.
 //! When which part of it begins is decided here; how it looks is in `overlay/pour.rs`, and what is heard in `core/score.rs`.
 //!

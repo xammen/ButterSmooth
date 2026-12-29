@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The packet in the bar that stands for a new version: when it makes itself noticed, how much, and what it says then. It must not
 //! annoy anybody after a day, so it is quiet for longer and longer, says little, and is silent for good once it was pointed at.
 use crate::i18n::tr;

@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The way between ButterSmooth and its extension in the browser: native messaging. The browser starts this program once
 //! more, with our extension as the first argument. That copy has no windows and no settings. It only carries messages
 //! between the browser and a pipe on which the ButterSmooth that runs is listening, and ends with either of them.
@@ -44,9 +45,23 @@ pub fn extension() -> PathBuf {
 /// Put the extension on the disk, by what belongs in it, and say where this program is. `root` is HKEY_CURRENT_USER.
 pub fn set_up(root: HKEY, exe: &Path, files: &[(&str, &[u8])]) -> io::Result<()> {
     write(&extension(), files)?;
+    // A browser goes on loading them from where they were when somebody added them.
+    let before = earlier().join("extension");
+    if before != extension() && before.is_dir() {
+        write(&before, files)?;
+    }
     let file = folder().join("host.json");
     smooth_core::store::write_atomic(&file, says::manifest(&exe.to_string_lossy()).as_bytes())?;
     util::reg_set_text(root, &format!(r"{HOSTS}\{}", says::HOST), "", &file.to_string_lossy()).map_err(|e| io::Error::other(e.message()))
+}
+/// Where a version before 0.1.0 had it.
+fn earlier() -> PathBuf {
+    crate::before::dir().join("youtube-music")
+}
+/// Whether browsers are still led to the program that was there before 0.1.0.
+pub fn leads_back(root: HKEY) -> bool {
+    let file = earlier().join("host.json");
+    file != folder().join("host.json") && util::reg_text(root, &format!(r"{HOSTS}\{}", says::HOST), "").is_some_and(|f| Path::new(&f) == file)
 }
 /// The program lies somewhere else now. Only if it was this copy that the browser knew.
 pub fn moved(from: &Path, to: &Path) -> io::Result<()> {
@@ -73,6 +88,7 @@ fn write(dir: &Path, files: &[(&str, &[u8])]) -> io::Result<()> {
 pub fn undo(root: HKEY) {
     util::reg_delete_tree(root, &format!(r"{HOSTS}\{}", says::HOST));
     let _ = std::fs::remove_dir_all(folder());
+    let _ = std::fs::remove_dir_all(earlier());
 }
 
 // The pipe.
@@ -96,12 +112,13 @@ unsafe fn text(sid: &PSID) -> Result<String> {
     LocalFree(Some(HLOCAL(s.0 as _)));
     Ok(out)
 }
-/// Another data folder is another ButterSmooth. The name before this one stays in it: right after an update the browser may still
-/// run the carrier of the old version, and both have to meet here. Nobody ever sees it.
+/// Another data folder is another ButterSmooth. Right after an update the browser may still run the carrier of the version before, and
+/// both have to meet here, so this name stays. That of a version before 0.1.0 waited elsewhere: it ends together with it, and by the
+/// time the extension asks for the next one, the entry in the registry leads here.
 fn name(sid: &str) -> HSTRING {
     let home = util::data_dir().to_string_lossy().to_lowercase();
     let sum = home.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-    format!(r"\\.\pipe\BetterSmooth.YouTubeMusic.{sid}.{sum:016x}").into()
+    format!(r"\\.\pipe\ButterSmooth.YouTubeMusic.{sid}.{sum:016x}").into()
 }
 
 /// One end of the pipe. Reading and writing at the same time takes overlapped calls on Windows.
@@ -440,7 +457,7 @@ mod tests {
     #[test]
     fn what_is_written_down_is_taken_away_again() {
         use windows::Win32::System::Registry::*;
-        let dir = std::env::temp_dir().join(format!("smooth-tube-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("buttersmooth-tube-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut root = HKEY::default();
         unsafe { RegLoadAppKeyW(&HSTRING::from(dir.join("hive").as_os_str()), &mut root, KEY_ALL_ACCESS.0, 0, None) }.ok().unwrap();

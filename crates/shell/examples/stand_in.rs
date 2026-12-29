@@ -23,7 +23,7 @@ fn main() {
         if how == "mute" {
             std::process::exit(3);
         }
-        return println!("Smooth {version}");
+        return println!("ButterSmooth {version}");
     }
     // Whoever tries it reads there who was started, and with what.
     use std::io::Write;

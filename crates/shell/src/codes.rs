@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Login codes on their way: when to ask for them, to offer each of them once, and how long each took.
 //!
 //! About a code that was there only times are kept, and the way it came: in memory, and in the log of the program if somebody has
@@ -162,8 +163,8 @@ impl App {
             return self.link.send(crate::jobs::Msg::CodeCopied(digits.into(), true));
         }
         // What is in the clipboard now is read first, unless it is nothing for the list.
-        let look = self.may_read_clipboard();
-        let _ = self.to.clips.send(Copying::Put(digits.into(), look));
+        let digits = digits.to_string();
+        self.whats_copied(move |a, look| _ = a.to.clips.send(Copying::Put(digits, look)));
     }
     /// The code is in the clipboard, without a click.
     pub fn code_copied_by_itself(&mut self, digits: &str) {

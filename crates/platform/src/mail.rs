@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The connection to a mail server: it carries what `smooth_core::mail` says, one thread for each mailbox, and rests until
 //! the server or somebody here has something to say.
 use crate::{secret, util, Post};
@@ -69,7 +70,7 @@ impl Course {
 }
 
 fn target(account: &Mailbox) -> String {
-    format!("Smooth/IMAP/{}/{}", account.server, account.user)
+    format!("ButterSmooth/IMAP/{}/{}", account.server, account.user)
 }
 
 pub fn remember(account: &Mailbox, password: String) -> bool {
@@ -527,7 +528,14 @@ impl Worker {
                         break;
                     }
                     // The way may be free again, or somebody waits for it. The pauses begin anew.
-                    Wake::Probe | Wake::Renew | Wake::Expect(_) => {
+                    Wake::Probe | Wake::Renew => {
+                        delay = 0;
+                        break;
+                    }
+                    // Whoever asks once a second is sent out as soon as there is a line.
+                    Wake::Expect(long) => {
+                        self.burst.set(Instant::now() + long);
+                        self.pass_on(Wake::Expect(long));
                         delay = 0;
                         break;
                     }
@@ -713,6 +721,7 @@ pub fn start(account: Mailbox, post: Post<(u64, Event)>) -> Watch {
 }
 fn watch(account: Mailbox, post: Post<(u64, Event)>, plain: Option<u16>) -> Watch {
     static NEXT: AtomicU64 = AtomicU64::new(1);
+    smooth_core::letter::READER.get_or_init(|| util::code_page);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (wake, input) = channel();
     let over = Arc::new(AtomicBool::new(false));
@@ -862,6 +871,26 @@ mod tests {
         t.watch.expect(Duration::from_secs(60));
         assert_eq!(comes(&t, "771209", 0).1, Road::Told);
         assert_eq!(count(&t, "LOGIN"), 1);
+    }
+    /// The line is down when somebody begins to wait. That is not forgotten until it is there again.
+    #[test]
+    fn a_server_that_tells_late_is_asked_after_a_pause_too() {
+        let t = Try::far(Played { late: Duration::from_secs(20), trips: Some("EXAMINE"), ..Played::google() }, 40, 1 << 20);
+        let state = |t: &Try| t.hear(|e| if let Event::State(s) = e { Some(s) } else { None });
+        assert!(state(&t) == Status::Offline);
+        let start = Instant::now();
+        t.watch.expect(Duration::from_secs(60));
+        assert!(state(&t) == Status::Connected && start.elapsed() < Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(700));
+        let (ms, road) = comes(&t, "771200", 2000);
+        assert!(ms < 2500.0 && matches!(road, Road::Asked | Road::Opened), "{ms} {road:?}");
+        // Nobody waits any more by the time it is back: then it is not asked either.
+        let t = Try::far(Played { late: Duration::from_secs(20), trips: Some("EXAMINE"), ..Played::google() }, 40, 1 << 20);
+        assert!(state(&t) == Status::Offline);
+        t.watch.expect(Duration::ZERO);
+        assert!(state(&t) == Status::Connected);
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(t.played.lock().unwrap().said.iter().filter(|s| *s == "LOGIN").count(), 2);
     }
     /// Quietly: small questions, one connection, and nothing at all when nobody is there.
     #[test]
@@ -1188,6 +1217,26 @@ mod tests {
         assert_eq!(exchanges("nobody.invalid"), Some(vec![]));
     }
 
+    #[test]
+    fn letters_of_russia_china_and_japan() {
+        use smooth_core::letter::{Block, Letter};
+        smooth_core::letter::READER.get_or_init(|| util::code_page);
+        let of = |charset: &str, bytes: &[u8]| {
+            let head = format!("Subject: x\r\nContent-Type: text/plain; charset=\"{charset}\"\r\n\r\n");
+            let l = Letter::read(&[head.as_bytes(), bytes].concat());
+            (l.blocks.into_iter().map(|b| if let Block::Text(t) = b { t } else { String::new() }).collect::<String>(), l.code)
+        };
+        assert_eq!(of("windows-1251", b"\xca\xee\xe4 \xef\xee\xe4\xf2\xe2\xe5\xf0\xe6\xe4\xe5\xed\xe8\xff: 482913"), ("Код подтверждения: 482913".into(), Some("482913".into())));
+        assert_eq!(of("KOI8-R", b"\xf0\xd2\xc9\xd7\xc5\xd4").0, "Привет");
+        assert_eq!(of("gb2312", b"\xd1\xe9\xd6\xa4\xc2\xeb\xa3\xba482913"), ("验证码：482913".into(), Some("482913".into())));
+        assert_eq!(of("Shift_JIS", b"\x82\xb1\x82\xf1").0, "こん");
+        assert_eq!(of("iso-2022-jp", b"\x1b$B$3$s\x1b(B").0, "こん");
+        assert_eq!(of("euc-kr", b"\xb0\xa1").0, "가");
+        assert_eq!(of("big5", b"\xa4\xa4").0, "中");
+        assert_eq!(of("x-unheard-of", "é".as_bytes()).0, "é");
+        let head = smooth_core::letter::Head::read(1, 0, false, b"Subject: =?gb2312?B?0enWpMI=?= =?gb2312?B?6w==?=\r\n\r\n");
+        assert_eq!(head.subject, "验证码");
+    }
     #[test]
     #[ignore = "connects to Google's public IMAP greeting without logging in"]
     fn public_greeting() {

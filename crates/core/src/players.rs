@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Several apps play at once: which of them the bar shows. Windows only knows which one was touched last, so with a browser
 //! open the bar would jump to every preview and back. Here somebody has to mean it: what plays wins, but not for a moment,
 //! and what the user has chosen stays.
@@ -83,7 +84,7 @@ impl Players {
     pub fn free(&mut self) {
         self.chosen = None;
     }
-    /// Somebody started a song of Spotify in Smooth. No need to wait whether they mean it.
+    /// Somebody started a song of Spotify in ButterSmooth. No need to wait whether they mean it.
     pub fn song(&mut self, now: Instant) {
         self.songs = Some(now + SOON);
     }

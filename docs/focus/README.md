@@ -1,6 +1,6 @@
 # The focus session
 
-Pictures in French, painted by `smooth --render` at one and a half times the size.
+Pictures in French, painted by `ButterSmooth --render` at one and a half times the size.
 
 It was small because there was only one form of it, the one for a full bar: a ring of 13 and the digits, on any screen. Now it has the sizes of the clock.
 

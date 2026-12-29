@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Films of the chat as the compositor really moves it, off stage:
 //! `SMOOTH_FILM=<folder> cargo test -p smooth-shell chat::film -- --ignored --nocapture`, one at a time.
 use super::*;

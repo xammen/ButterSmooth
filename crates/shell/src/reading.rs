@@ -13,7 +13,7 @@ fn line(p: &mut Painter, x: f32, y: f32, size: f32, color: Color, s: &str) {
 
 fn picture(gfx: &std::rc::Rc<Gfx>, name: &str, w: u32, h: u32, draw: impl FnOnce(&mut Painter)) -> std::path::PathBuf {
     let bgra = gfx.offscreen(w, h, 1.0, draw).unwrap();
-    let path = std::env::temp_dir().join(format!("smooth-reading-{name}-{}.png", std::process::id()));
+    let path = std::env::temp_dir().join(format!("buttersmooth-reading-{name}-{}.png", std::process::id()));
     save_png(&path, &Pixels { w, h, bgra }).unwrap();
     path
 }
@@ -125,7 +125,7 @@ fn drawn_pictures_are_read() {
     for (name, path, wanted) in &pictures {
         let start = Instant::now();
         let at = path.to_str().unwrap().to_string();
-        let read = std::thread::spawn(move || ocr::read(&at)).join().unwrap();
+        let read = std::thread::spawn(move || ocr::read(&std::fs::read(at).unwrap())).join().unwrap();
         let took = start.elapsed();
         let _ = std::fs::remove_file(path);
         // A computer may have no language that Windows can read, such as a bare build server.

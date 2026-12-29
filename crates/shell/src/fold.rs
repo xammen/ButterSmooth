@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! A widget in the bar that turns into its controls: the words give way, the buttons come from beside them, all on
 //! layers of their own. What moves is one number (`compose::parts::Morph`), so it turns around wherever it is.
 //! In the wide music the words stay as they are, and only the wave steps aside.

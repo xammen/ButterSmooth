@@ -546,7 +546,7 @@ impl Text {
     /// "482913 is your code", "482913 - votre code de connexion".
     fn told_after(&self, c: &Candidate) -> Option<bool> {
         let next = self.words.get(c.last + 1).filter(|w| !w.cut && !w.colon)?;
-        if like_a_year(&c.code) || self.before(c.first, 1).any(|w| has(OTHER, &w.s)) {
+        if self.before(c.first, 1).any(|w| has(OTHER, &w.s)) {
             return None;
         }
         let gap = &self.chars[self.words[c.last].end..next.at];
@@ -557,7 +557,9 @@ impl Text {
         }
         let near = self.after(c.last, 10).count();
         let name = (c.last + 1..=c.last + near).find(|&i| self.names[i].is_some())?;
-        (!self.astray(c.last + 1..name) && (is || !self.denied(name))).then_some(self.names[name] == Some(true))
+        // "2024 is your Acme login code". Further away it is about something else.
+        let said = is && name - c.last <= 5;
+        (!self.astray(c.last + 1..name) && (said || !like_a_year(&c.code)) && (is || !self.denied(name))).then_some(self.names[name] == Some(true))
     }
 
     /// "Use 482913 to verify your account".
@@ -817,6 +819,12 @@ mod tests {
         for t in ["Your verification code is 2024", "Kod: 2024. Ważny 10 minut", "Twój kod to 2024", "Code:2024", "验证码：2024", "認証コードは2024です"] {
             assert_eq!(find(t).as_deref(), Some("2024"), "{t}");
         }
+        for t in ["2024 is your login code", "2024 to Twój kod", "2024 est votre code de connexion", "2024 ist Ihr Bestätigungscode"] {
+            assert_eq!(find(t).as_deref(), Some("2024"), "{t}");
+        }
+        for t in ["2024 is the year when your code was written", "2024 - your login code changes"] {
+            assert_eq!(find(t), None, "{t}");
+        }
         for t in ["Last login: 2024-12-25", "Login code: 2024-12-25", "New login in 2024", "Verify your account by May 2026", "Your code expires: 2026"] {
             assert_eq!(find(t), None, "{t}");
         }
@@ -824,6 +832,8 @@ mod tests {
     }
     #[test]
     fn telephone_numbers_are_no_codes() {
+        assert_eq!(find("Your verification code was sent to (202) 555-0199"), None);
+        assert_eq!(find("Your code is 48291. Not you? Call (202) 555-0199").as_deref(), Some("48291"));
         assert_eq!(find("Your verification code is 48291. Questions? Call 800 555 0199").as_deref(), Some("48291"));
         assert_eq!(find("Twój kod: 7391. Infolinia 801 302 302").as_deref(), Some("7391"));
         assert_eq!(find("Call +1 800-555-0199 if this login was not you"), None);

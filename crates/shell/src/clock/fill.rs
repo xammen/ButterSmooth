@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Les chiffres se remplissent: large digits that light rises in like water, from the first second of a minute to the last. With the
 //! new minute it drains, and begins again.
 use super::strip::{Digits, HOURS, HOURS_12, MINUTES, SECONDS};

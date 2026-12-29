@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! YouTube Music, as our own extension in the browser tells about it: what may come from there, what it means, and what is
 //! asked of it. It is handed over in the shapes of `spotify.rs`, so that the panel is the same for both. The way it travels
 //! is in `platform/tube.rs`, the extension in `extension/`.
@@ -305,8 +306,8 @@ mod tests {
         for bad in ["chrome-extension://abc/", "https://music.youtube.com/", "", &format!("chrome-extension://{EXTENSION}x/"), &format!("chrome-extension://{EXTENSION}/../"), EXTENSION] {
             assert!(!origin(bad), "{bad}");
         }
-        let v: Value = serde_json::from_str(&manifest(r"C:\A folder\smooth.exe")).unwrap();
-        assert_eq!((v["path"].as_str(), v["allowed_origins"].as_array().map(Vec::len)), (Some(r"C:\A folder\smooth.exe"), Some(1)));
+        let v: Value = serde_json::from_str(&manifest(r"C:\A folder\ButterSmooth.exe")).unwrap();
+        assert_eq!((v["path"].as_str(), v["allowed_origins"].as_array().map(Vec::len)), (Some(r"C:\A folder\ButterSmooth.exe"), Some(1)));
     }
     #[test]
     fn pictures_come_from_google_only() {

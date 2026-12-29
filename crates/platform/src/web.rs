@@ -57,9 +57,11 @@ impl Leash {
 }
 
 const LIMIT: usize = 8 << 20;
+/// For all of an answer. Each piece of it has its own time besides, but a server that sends a byte now and then would never end.
+const TIME: Duration = Duration::from_secs(90);
 
 pub fn get(url: &str) -> Result<String> {
-    fetch(url, LIMIT, |_| {}).map(|b| String::from_utf8_lossy(&b).into_owned())
+    fetch(url, LIMIT, TIME).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 /// The server has answered that there is no such thing.
 pub fn missing(e: &Error) -> bool {
@@ -69,19 +71,15 @@ fn status(code: u32) -> HRESULT {
     HRESULT(0x8019_0000u32 as i32 | code as i32)
 }
 
-/// Not more than about `limit` bytes. `so_far` hears how many there are.
-pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+/// A document as a whole. More than `limit` bytes, or more than `time` for all of them, are an error: half a document looks like a
+/// whole one to whoever reads it.
+pub fn fetch(url: &str, limit: usize, time: Duration) -> Result<Vec<u8>> {
+    let begun = Instant::now();
     let a = Exchange::open("GET", url, "", &[], true)?;
     if a.code != 200 {
         return Err(Error::new(status(a.code), format!("HTTP {}", a.code)));
     }
-    let mut out = vec![];
-    a.read(|b| {
-        out.extend_from_slice(b);
-        so_far(out.len());
-        out.len() <= limit
-    })?;
-    Ok(out)
+    a.whole(limit, &|| begun.elapsed() < time)
 }
 
 /// What a server said, whatever it was.
@@ -94,20 +92,10 @@ pub struct Reply {
 /// Say something to a server, with headers of one's own, a line each. Nobody is sent on to another address: the headers
 /// may hold a key. More than `limit` bytes are an error.
 pub fn send(method: &str, url: &str, headers: &str, body: &[u8], limit: usize) -> Result<Reply> {
+    let begun = Instant::now();
     let a = Exchange::open(method, url, headers, body, false)?;
-    let mut out = vec![];
-    let mut whole = true;
-    a.read(|b| {
-        whole = out.len() + b.len() <= limit;
-        if whole {
-            out.extend_from_slice(b);
-        }
-        whole
-    })?;
-    if !whole {
-        return Err(E_INVALIDARG.into());
-    }
-    Ok(Reply { status: a.code, wait: a.header(WINHTTP_QUERY_RETRY_AFTER).and_then(|s| s.trim().parse().ok()), body: out })
+    let body = a.whole(limit, &|| begun.elapsed() < TIME)?;
+    Ok(Reply { status: a.code, wait: a.header(WINHTTP_QUERY_RETRY_AFTER).and_then(|s| s.trim().parse().ok()), body })
 }
 
 /// Ask for a document, as long as somebody wants it: no more than `limit` bytes, no longer than `time` for all of them, and it is
@@ -115,19 +103,8 @@ pub fn send(method: &str, url: &str, headers: &str, body: &[u8], limit: usize) -
 pub fn ask(url: &str, limit: usize, time: Duration, wanted: &dyn Fn() -> bool) -> Result<Reply> {
     let begun = Instant::now();
     let a = Exchange::open("GET", url, "", &[], false)?;
-    let mut out = vec![];
-    let mut whole = true;
-    a.read(|b| {
-        whole = out.len() + b.len() <= limit && begun.elapsed() < time && wanted();
-        if whole {
-            out.extend_from_slice(b);
-        }
-        whole
-    })?;
-    if !whole {
-        return Err(E_INVALIDARG.into());
-    }
-    Ok(Reply { status: a.code, wait: a.header(WINHTTP_QUERY_RETRY_AFTER).and_then(|s| s.trim().parse().ok()), body: out })
+    let body = a.whole(limit, &|| begun.elapsed() < time && wanted())?;
+    Ok(Reply { status: a.code, wait: a.header(WINHTTP_QUERY_RETRY_AFTER).and_then(|s| s.trim().parse().ok()), body })
 }
 
 /// Say something and hear the answer as it comes, piece by piece, for as long as `more` wants another one. It may take minutes
@@ -229,12 +206,40 @@ impl Exchange {
             Ok(Exchange { request: r, _connection: c, _session: s, code })
         }
     }
+    /// All of it, or an error if that is more than `limit` bytes or `go_on` says no before the end.
+    fn whole(&self, limit: usize, go_on: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+        let (mut out, mut whole) = (vec![], true);
+        self.read(|b| {
+            whole = out.len() + b.len() <= limit && go_on();
+            if whole {
+                out.extend_from_slice(b);
+            }
+            whole
+        })?;
+        if whole {
+            Ok(out)
+        } else {
+            Err(E_INVALIDARG.into())
+        }
+    }
     /// Piece by piece, for as long as `more` wants another one.
     fn read(&self, mut more: impl FnMut(&[u8]) -> bool) -> Result<()> {
         let mut b = [0u8; 16384];
+        // Windows says nothing when a line breaks in the middle, so what was announced is counted.
+        let mut left = self.header(WINHTTP_QUERY_CONTENT_LENGTH).and_then(|n| n.trim().parse::<u64>().ok()).unwrap_or(0);
         loop {
             let mut n = 0;
-            unsafe { WinHttpReadData(self.request.0, b.as_mut_ptr() as _, b.len() as u32, &mut n)? };
+            unsafe {
+                // Without this question Windows waits until all of `b` is full, and who drips a byte now and then is never left.
+                WinHttpQueryDataAvailable(self.request.0, &mut n)?;
+                if n > 0 {
+                    WinHttpReadData(self.request.0, b.as_mut_ptr() as _, n.min(b.len() as u32), &mut n)?;
+                }
+            }
+            if n == 0 && left > 0 {
+                return Err(HRESULT::from_win32(ERROR_WINHTTP_CONNECTION_ERROR).into());
+            }
+            left = left.saturating_sub(n as u64);
             if n == 0 || !more(&b[..n as usize]) {
                 return Ok(());
             }
@@ -306,9 +311,44 @@ mod tests {
         });
         assert_eq!(get(&format!("{at}/before/latest")).unwrap(), "the newest");
     }
+    /// A server that answers everybody like this, and then hangs up.
+    fn serves(say: impl Fn(&mut std::net::TcpStream) + Send + 'static) -> String {
+        use std::io::{BufRead, BufReader};
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}/", door.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in door.incoming().flatten() {
+                BufReader::new(s.try_clone().unwrap()).lines().map_while(|l| l.ok()).take_while(|l| !l.is_empty()).for_each(drop);
+                say(&mut s);
+            }
+        });
+        at
+    }
+    #[test]
+    fn half_a_document_is_none() {
+        use std::io::Write;
+        let long = serves(|s| _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: 50000\r\nConnection: close\r\n\r\n{}", "x".repeat(50_000)));
+        assert_eq!(fetch(&long, 50_000, TIME).unwrap().len(), 50_000);
+        assert!(fetch(&long, 49_999, TIME).is_err(), "more than anybody asked for, and the end is missing");
+        let short = serves(|s| _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: 50000\r\nConnection: close\r\n\r\nxxx"));
+        assert!(fetch(&short, 50_000, TIME).is_err(), "it hung up in the middle");
+    }
+    #[test]
+    fn a_server_that_never_ends_is_left() {
+        use std::io::Write;
+        let slow = serves(|s| {
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+            while s.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let begun = Instant::now();
+        assert!(fetch(&slow, 50_000, Duration::from_millis(300)).is_err());
+        assert!(begun.elapsed() < Duration::from_secs(5), "{:?}", begun.elapsed());
+    }
     #[test]
     fn only_https_is_fetched() {
-        assert!(fetch("http://example.com/a", 10, |_| {}).is_err());
-        assert!(fetch("", 10, |_| {}).is_err());
+        assert!(fetch("http://example.com/a", 10, TIME).is_err());
+        assert!(fetch("", 10, TIME).is_err());
     }
 }

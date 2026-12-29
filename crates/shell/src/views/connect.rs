@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Spotify in the settings: whether it is connected, and a guide for connecting it that takes nothing for granted.
 //! The steps and where they lead are in `core/music.rs`; here are the words and the pictures.
 use super::mail::{number, verdict, At, Button, STEP};
@@ -125,7 +126,7 @@ fn outcome(s: Stand) -> (&'static str, &'static str) {
     }
 }
 
-/// What Smooth asks to be allowed, one line for each of `core::spotify::SCOPES`; the last one covers `SHARED` too.
+/// What ButterSmooth asks to be allowed, one line for each of `core::spotify::SCOPES`; the last one covers `SHARED` too.
 fn rights() -> [&'static str; 5] {
     [
         tr("Show the song that plays and the next ones"),
@@ -421,7 +422,7 @@ mod tests {
     }
     #[test]
     fn the_guide_follows_the_connection() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 };
         let mut st = State::new(Default::default(), look);
         st.music.guide = Some(Guide::at(Step::Allow));
         let mut at = |l| {

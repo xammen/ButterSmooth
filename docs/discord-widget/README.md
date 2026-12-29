@@ -1,6 +1,6 @@
 # The Discord widget
 
-Pictures in French with made-up data, painted by `smooth --render widgets-w1440-music-apps-discord.<size>-status-call.<state> <file> fr scale=1.5 [light]`.
+Pictures in French with made-up data, painted by `ButterSmooth --render widgets-w1440-music-apps-discord.<size>-status-call.<state> <file> fr scale=1.5 [light]`.
 
 From left to right: on, microphone off, both off, and not known for sure (Discord 2 is minimised). From top to bottom: compact, normal, wide. The last row:
 no call but always kept there, the same with something unread, and the separate blocks.

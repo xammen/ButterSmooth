@@ -11,7 +11,7 @@ programs, and a maximised window that moves as Explorer moved it in the trace of
 | [mixed](mixed.gif) | Three screens, each in its own way: attached, desktop, attached |
 | [islands](islands.gif) | Each island opens from the side of the block when the edge would get there |
 | [handover](handover.gif) | After an update: the old bar stays until the new one lies over it, here with another song |
-| [exit](exit.gif) | Smooth is closed by hand, at the edge and on the free desktop |
+| [exit](exit.gif) | ButterSmooth is closed by hand, at the edge and on the free desktop |
 
 ![attached](attached.gif)
 

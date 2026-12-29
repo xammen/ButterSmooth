@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What the faces really look like as they move, filmed off stage as in `reel.rs`: opening, a new minute, a new hour.
 //!
 //! `SMOOTH_FILM=<folder> SMOOTH_ONLY=Dial cargo test -p smooth-shell clock::film -- --ignored --nocapture --test-threads=1`

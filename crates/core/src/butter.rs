@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The block of butter while Start opens and closes: five ways, drawn pixel by pixel on the grid of its own size. A pose
 //! is a few numbers, and every picture is painted anew from them; nothing is ever turned or stretched as a picture.
 //! `docs/identity/start-motion` has the study these come from. At rest it is the very drawing of `res/pixel/block-*.txt`.

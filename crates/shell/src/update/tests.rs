@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! All of the way of an update, against a server on this computer and with a program that stands in for the real one
 //! (`examples/stand_in.rs`). Nothing here talks to anybody else.
 use super::*;
@@ -20,15 +21,15 @@ pub fn program(version: &str, how: &str) -> Vec<u8> {
 }
 /// A folder with an installed program in it.
 pub fn installed(name: &str, version: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("smooth-update-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("buttersmooth-update-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let exe = dir.join("smooth.exe");
+    let exe = dir.join("ButterSmooth.exe");
     std::fs::write(&exe, program(version, "well")).unwrap();
     exe
 }
 pub fn version(exe: &Path) -> String {
-    says(exe).unwrap_or_default().replace("Smooth ", "")
+    says(exe).unwrap_or_default().replace("ButterSmooth ", "")
 }
 fn tidy(exe: &Path) {
     let dir = exe.parent().unwrap();
@@ -58,7 +59,7 @@ fn started(exe: &Path, at_least: usize) -> Vec<String> {
     all
 }
 
-// The server. What it does with a file is in its address: `…/download/<how>/smooth.exe`.
+// The server. What it does with a file is in its address: `…/download/<how>/ButterSmooth.exe`.
 
 /// What it publishes: the file of `whole`, and what it says when it is asked for the newest version.
 pub struct Shop {
@@ -113,7 +114,7 @@ fn serve(mut c: TcpStream) {
         "short" => b.truncate(5000),
         "long" => b.extend([0; 100_000]),
         // As GitHub does: the file lies somewhere else.
-        "elsewhere" => return say("302 Found", &format!("Location: http://127.0.0.1:{}/x/download/whole/smooth.exe\r\n", s.port), b""),
+        "elsewhere" => return say("302 Found", &format!("Location: http://127.0.0.1:{}/x/download/whole/ButterSmooth.exe\r\n", s.port), b""),
         _ => {}
     }
     let (code, more) = match from {
@@ -147,9 +148,9 @@ pub fn answer(version: &str, how: &str, b: &[u8]) -> String {
         "tag_name": format!("v{version}"), "published_at": "2027-01-10T09:12:44Z", "html_url": format!("https://github.com/{REPO}/releases/tag/v{version}"),
         "body": "### New\n- **A packet.** It stands at the end of the bar.\n",
         "assets": [{
-            "name": "smooth.exe", "size": b.len(), "digest": format!("sha256:{}", sha256(b)),
+            "name": "ButterSmooth.exe", "size": b.len(), "digest": format!("sha256:{}", sha256(b)),
             "url": format!("https://api.github.com/repos/{REPO}/releases/assets/1"),
-            "browser_download_url": format!("https://github.com/{REPO}/releases/download/{how}/smooth.exe"),
+            "browser_download_url": format!("https://github.com/{REPO}/releases/download/{how}/ButterSmooth.exe"),
         }],
     })
     .to_string()
@@ -177,8 +178,8 @@ fn it_comes_and_nothing_else_has_changed() {
     for how in ["whole", "elsewhere"] {
         let (done, exe, parts) = try_it("comes", how, |_| {});
         assert_eq!(done, Ok(()), "{how}");
-        assert_eq!(beside(&exe), ["smooth.exe", "smooth.new.exe"]);
-        assert_eq!((says(&exe).unwrap(), says(&new(&exe)).unwrap()), ("Smooth 0.7.0".into(), "Smooth 0.99.0".into()));
+        assert_eq!(beside(&exe), ["ButterSmooth.exe", "ButterSmooth.new.exe"]);
+        assert_eq!((says(&exe).unwrap(), says(&new(&exe)).unwrap()), ("ButterSmooth 0.7.0".into(), "ButterSmooth 0.99.0".into()));
         assert!(parts.windows(2).all(|w| w[0] < w[1]) && parts.last() == Some(&1.0) && parts.len() <= 51, "{parts:?}");
         tidy(&exe);
     }
@@ -217,7 +218,7 @@ fn what_can_go_wrong_leaves_everything_as_it_was() {
         // It says it is another version than the one that was published.
         ("whole", |r| r.version = Version(0, 98, 0), Trouble::Broken),
         // Nobody is there.
-        ("nobody", |r| r.url = "http://127.0.0.1:9/smooth.exe".into(), Trouble::Silence),
+        ("nobody", |r| r.url = "http://127.0.0.1:9/ButterSmooth.exe".into(), Trouble::Silence),
     ];
     for (i, (how, change, trouble)) in cases.into_iter().enumerate() {
         let (done, exe, _) = try_it(&format!("wrong{i}"), how, change);
@@ -225,8 +226,8 @@ fn what_can_go_wrong_leaves_everything_as_it_was() {
             (Err(Trouble::Room(_)), Trouble::Room(_)) => {}
             _ => assert_eq!(done, Err(trouble.clone()), "{i} {how}"),
         }
-        assert_eq!(beside(&exe), ["smooth.exe"], "{i} {how}: something was left there");
-        assert_eq!(says(&exe).unwrap(), "Smooth 0.7.0");
+        assert_eq!(beside(&exe), ["ButterSmooth.exe"], "{i} {how}: something was left there");
+        assert_eq!(says(&exe).unwrap(), "ButterSmooth 0.7.0");
         assert!(!trouble.says().is_empty());
         tidy(&exe);
     }
@@ -241,7 +242,7 @@ fn a_program_that_is_not_ours() {
         *shop().file.lock().unwrap() = b;
         let (done, exe, _) = try_it("foreign", "whole", |_| {});
         assert_eq!(done, Err(trouble));
-        assert_eq!(beside(&exe), ["smooth.exe"]);
+        assert_eq!(beside(&exe), ["ButterSmooth.exe"]);
         tidy(&exe);
     }
     *shop().file.lock().unwrap() = was;
@@ -259,7 +260,7 @@ fn a_folder_one_may_not_write_to() {
     rights(&["/remove:d", "*S-1-1-0"]);
     assert_eq!(done, Err(Trouble::Denied));
     assert_eq!(shop().asked.load(Relaxed), 0, "that is known before anything was fetched");
-    assert_eq!(beside(&exe), ["smooth.exe"]);
+    assert_eq!(beside(&exe), ["ButterSmooth.exe"]);
     tidy(&exe);
 }
 #[test]
@@ -278,7 +279,7 @@ fn given_up_halfway() {
     let cut = t.join().unwrap();
     assert!(done.is_err() && cut.elapsed() < Duration::from_millis(500), "it goes on for {:?}", cut.elapsed());
     assert!(since.elapsed() < Duration::from_secs(5));
-    assert_eq!(beside(&exe), ["smooth.exe"]);
+    assert_eq!(beside(&exe), ["ButterSmooth.exe"]);
     tidy(&exe);
 }
 
@@ -306,14 +307,14 @@ const PATIENT: [Duration; 2] = [Duration::from_secs(30), SOON[1]];
 fn changing_places() {
     let (exe, r, memory) = waiting("places", "well");
     assert_eq!(replace(&exe, &r, false), Ok(()));
-    assert_eq!((says(&exe).unwrap(), says(&old(&exe)).unwrap()), ("Smooth 0.99.0".into(), "Smooth 0.7.0".into()));
-    assert_eq!(started(&exe, 1), [format!("smooth.old.exe 0.7.0 --handover {} 0.99.0", std::process::id())]);
+    assert_eq!((says(&exe).unwrap(), says(&old(&exe)).unwrap()), ("ButterSmooth 0.99.0".into(), "ButterSmooth 0.7.0".into()));
+    assert_eq!(started(&exe, 1), [format!("ButterSmooth.old.exe 0.7.0 --handover {} 0.99.0 --speaks=1", std::process::id())]);
     // And that old one sees that the new one takes over from the copy that runs, and is well.
     let (before, mut p) = running("before", Duration::from_millis(400));
     watch_over(&old(&exe), p.id(), "0.99.0", &["--try".into()], PATIENT, &|| true, &memory);
     p.wait().unwrap();
-    assert_eq!(started(&exe, 2)[1], "smooth.exe 0.99.0 --take-over --try");
-    assert_eq!(says(&exe).unwrap(), "Smooth 0.99.0");
+    assert_eq!(started(&exe, 2)[1], "ButterSmooth.exe 0.99.0 --take-over --speaks=1 --try");
+    assert_eq!(says(&exe).unwrap(), "ButterSmooth 0.99.0");
     assert!(store::load::<Memory>(&memory).failed.is_empty());
     tidy(&exe);
     tidy(&before);
@@ -328,8 +329,8 @@ fn a_new_one_that_does_not_start() {
         let (before, mut p) = running(&format!("before-{how}"), Duration::from_secs(30));
         watch_over(&old(&exe), p.id(), "0.99.0", &[], SOON, &|| false, &memory);
         assert!(p.try_wait().unwrap().is_none(), "{how}: nobody has touched the one that runs");
-        assert_eq!(says(&exe).unwrap(), "Smooth 0.7.0", "{how}: the old file is back in its place");
-        assert_eq!(started(&exe, 2)[1..], ["smooth.exe 0.99.0 --take-over"], "{how}: and there is no second one of it");
+        assert_eq!(says(&exe).unwrap(), "ButterSmooth 0.7.0", "{how}: the old file is back in its place");
+        assert_eq!(started(&exe, 2)[1..], ["ButterSmooth.exe 0.99.0 --take-over --speaks=1"], "{how}: and there is no second one of it");
         // What is said at the next start, if nobody could say it before, and that it is not offered again by itself.
         let mut m: Memory = store::load(&memory);
         assert_eq!(m.failed, "0.99.0");
@@ -351,8 +352,8 @@ fn a_new_one_that_ends_after_that() {
     let (before, mut p) = running("before-after", Duration::from_millis(300));
     watch_over(&old(&exe), p.id(), "0.99.0", &[], SOON, &|| false, &memory);
     p.wait().unwrap();
-    assert_eq!(started(&exe, 3)[1..], ["smooth.exe 0.99.0 --take-over", "smooth.exe 0.7.0"]);
-    assert_eq!((says(&exe).unwrap(), store::load::<Memory>(&memory).failed), ("Smooth 0.7.0".into(), "0.99.0".into()));
+    assert_eq!(started(&exe, 3)[1..], ["ButterSmooth.exe 0.99.0 --take-over --speaks=1", "ButterSmooth.exe 0.7.0"]);
+    assert_eq!((says(&exe).unwrap(), store::load::<Memory>(&memory).failed), ("ButterSmooth 0.7.0".into(), "0.99.0".into()));
     clean_beside(&exe);
     tidy(&exe);
     tidy(&before);
@@ -363,23 +364,23 @@ fn what_waited_is_checked_again() {
     let (exe, r, _) = waiting("later", "well");
     std::fs::write(new(&exe), program("6.6.6", "well")).unwrap();
     assert_eq!(replace(&exe, &r, false), Err(Trouble::Changed));
-    assert_eq!(says(&exe).unwrap(), "Smooth 0.7.0");
+    assert_eq!(says(&exe).unwrap(), "ButterSmooth 0.7.0");
     assert!(!new(&exe).exists() && started(&exe, 0).is_empty());
     tidy(&exe);
 }
 #[test]
 fn names_of_the_files() {
-    let exe = Path::new(r"C:\Some.folder\smooth.exe");
-    assert_eq!(new(exe), Path::new(r"C:\Some.folder\smooth.new.exe"));
+    let exe = Path::new(r"C:\Some.folder\ButterSmooth.exe");
+    assert_eq!(new(exe), Path::new(r"C:\Some.folder\ButterSmooth.new.exe"));
     assert_eq!(old(exe).with_extension("").with_extension("exe"), exe);
 }
 /// Two updates in a row: the second one waits for whoever reads the file, and moves it out of the way if it is running.
 #[test]
 fn the_place_of_the_one_before_is_made_free() {
     use std::os::windows::fs::OpenOptionsExt;
-    let dir = std::env::temp_dir().join(format!("smooth-room-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("buttersmooth-room-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let exe = dir.join("smooth.exe");
+    let exe = dir.join("ButterSmooth.exe");
     let old = old(&exe);
     std::fs::write(&old, "the one before").unwrap();
     let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&old).unwrap();

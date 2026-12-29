@@ -355,7 +355,9 @@ impl Glass {
                 if let Ok(behind) = c.CreateHostBackdropBrush() {
                     // Raw blur washes colours out; put some life back.
                     let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
-                    let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 });
+                    let src = src.cast::<IGraphicsEffectSource>()?;
+                    let src = if p.veil.is_none() { src } else { Effect::veil(src, p.veil).cast()? };
+                    let fx = Effect::saturation(src, if p.dark { 1.55 } else { 1.35 });
                     let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
                     brush.SetSourceParameter(h!("behind"), &behind)?;
                     self.backdrop.SetBrush(&brush)?;
@@ -371,7 +373,9 @@ impl Glass {
             let live = matches!(s.backdrop, Backdrop::Live);
             if live {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
-                let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, 20.0 * s.shadow.scale))?.CreateBrush()?;
+                let blur = Effect::blur(src.cast::<IGraphicsEffectSource>()?, 20.0 * s.shadow.scale);
+                let blur = if p.veil.is_none() { blur } else { Effect::veil(blur.cast()?, p.veil) };
+                let brush = c.CreateEffectFactory(&blur)?.CreateBrush()?;
                 brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
                 f.SetBrush(&brush)?;
             }
@@ -599,6 +603,19 @@ impl Glass {
         }
         Ok(())
     }
+    /// Put what has arrived where it belongs once more. A spring that runs while the screen is off can get
+    /// stuck on its way, and nothing tells.
+    pub fn settle(&self) -> Result<()> {
+        let now = Instant::now();
+        for (a, name) in self.values.borrow_mut().iter_mut().zip(NAMES) {
+            // What a pointer carries has no spring.
+            if a.settled(now) && !self.carried.get() {
+                let to = a.target();
+                drive(&self.gfx.compositor, &self.props, name, a, to, None, now)?;
+            }
+        }
+        Ok(())
+    }
     /// There is no time left for any of that: all of it is in its place and in sight.
     pub fn hurry(&self, time: Duration) -> Result<()> {
         for v in [&self.content, &self.above] {
@@ -688,6 +705,10 @@ impl Glass {
             return Ok(());
         }
         go(&self.root, h!("Offset.Y"), None, dy, on, Duration::ZERO)
+    }
+    /// Let something of anything follow the shape: a formula in which `g.px`, `g.py`, `g.w`, `g.h` and `g.r` are its numbers.
+    pub fn tie(&self, v: &impl Interface, name: &HSTRING, e: &str) -> Result<()> {
+        v.cast::<CompositionObject>()?.StartAnimation(name, &self.expr(&HSTRING::from(e))?)
     }
     /// The point that stays while the glass grows, for expressions about it.
     pub fn rest(&self, v: &Visual) -> Result<()> {

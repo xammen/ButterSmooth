@@ -19,5 +19,5 @@ const res = fileURLToPath(new URL('../../../crates/shell/res/', import.meta.url)
   });
   const head = Buffer.alloc(6 + 16 * all.length); head.writeUInt16LE(1, 2); head.writeUInt16LE(all.length, 4);
   let at = head.length; all.forEach(([s], i) => { const o = 6 + 16 * i; head[o] = head[o + 1] = s & 255; head.writeUInt16LE(1, o + 4); head.writeUInt16LE(32, o + 6); head.writeUInt32LE(body[i].length, o + 8); head.writeUInt32LE(at, o + 12); at += body[i].length; });
-  writeFileSync(res + 'smooth.ico', Buffer.concat([head, ...body]));
+  writeFileSync(res + 'buttersmooth.ico', Buffer.concat([head, ...body]));
 }

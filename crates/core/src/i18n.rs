@@ -154,6 +154,10 @@ struct Head {
     long_date: &'static str,
     /// The same with `{month}` and `{year}`.
     month_year: &'static str,
+    /// With `{weekday}` and `{day}` alone.
+    weekday_day: &'static str,
+    /// With `{year}`, `{month}` and `{day}`, for a language where the year does not simply follow the day. Empty when it does.
+    full_date: &'static str,
     months: Vec<&'static str>,
     months_nominative: Vec<&'static str>,
     days: Vec<&'static str>,
@@ -190,6 +194,8 @@ impl Head {
             first_day: "1",
             long_date: "{weekday}, {month} {day}",
             month_year: "{month} {year}",
+            weekday_day: "{weekday} {day}",
+            full_date: "",
             months: vec![],
             months_nominative: vec![],
             days: vec![],
@@ -217,6 +223,8 @@ impl Head {
                 "first_day" => c.first_day = value,
                 "long_date" => c.long_date = value,
                 "month_year" => c.month_year = value,
+                "weekday_day" => c.weekday_day = value,
+                "full_date" => c.full_date = value,
                 "months" => {
                     c.months = list(value);
                     c.words.months = list(value);
@@ -278,8 +286,8 @@ macro_rules! languages {
 }
 // English first, then by name, and whether it can be chosen. A new language is added here and gets its file in `lang/`.
 languages!(
-    "en" true "cs" false "de" false "es" false "fr" true "it" false "hu" false "pl" true "pt" false "vi" false "tr" false "ru" false "ja" false
-    "zh-cn" false "zh-tw" false "ko" false
+    "en" true "cs" false "de" true "es" true "fr" true "it" true "hu" false "pl" true "pt" true "vi" false "tr" false "ru" true "ja" false
+    "zh-cn" true "zh-tw" false "ko" false
 );
 
 pub fn locales() -> &'static [Locale] {
@@ -382,7 +390,13 @@ pub fn percent(n: impl std::fmt::Display) -> String {
 
 /// What stands between a name and what is said about it.
 pub fn colon() -> String {
-    current().head().colon.replace("{}", "") + " "
+    let colon = current().head().colon.replace("{}", "");
+    // The wide one of Chinese has its space in itself.
+    if colon.ends_with('：') {
+        colon
+    } else {
+        colon + " "
+    }
 }
 
 /// A name from the list of the language, or from English where it has none.
@@ -422,16 +436,32 @@ pub fn long_date(d: crate::date::Date) -> String {
 pub fn day_month(d: crate::date::Date) -> String {
     without(&long_date(d), weekday(d.weekday()))
 }
-/// With the year: `December 24, 2026` / `24 décembre 2026` / `24 grudnia 2026`.
+/// With the year: `December 24, 2026` / `24 décembre 2026` / `24 de diciembre de 2026` / `2026年12月24日`.
 pub fn full_date(d: crate::date::Date) -> String {
+    let form = current().head().full_date;
+    if !form.is_empty() {
+        return form.replace("{year}", &d.y.to_string()).replace("{month}", month_after(d.m)).replace("{day}", &d.d.to_string());
+    }
     let s = day_month(d);
     // Where the day is last, the year stands apart from it.
-    let apart = if s.ends_with(|c: char| c.is_ascii_digit()) { ", " } else { " " };
+    let apart = if s.ends_with(|c: char| c.is_ascii_digit()) {
+        ", "
+    } else {
+        // After the month it is joined as in the heading of a month: `diciembre de 2026`.
+        current().head().month_year.strip_prefix("{month}").and_then(|t| t.strip_suffix("{year}")).unwrap_or(" ")
+    };
     format!("{s}{apart}{}", d.y)
 }
-/// The same without the month: `Thursday 24` / `jeudi 24` / `czwartek 24`.
+/// All of it: `Thursday, December 24, 2026` / `jeudi 24 décembre 2026` / `2026年12月24日 星期四`.
+pub fn whole_date(d: crate::date::Date) -> String {
+    long_date(d).replacen(&day_month(d), &full_date(d), 1)
+}
+/// The same without the month: `Thursday 24` / `Donnerstag, 24.` / `24日 星期四`. A heading with little room, so Portuguese says
+/// `quinta 24` as one does aloud: `quinta-feira 24` runs into the dial of the clock.
 pub fn weekday_day(d: crate::date::Date) -> String {
-    format!("{} {}", weekday(d.weekday()), if d.d == 1 { current().head().first_day.to_string() } else { d.d.to_string() })
+    let (head, name) = (current().head(), weekday(d.weekday()));
+    let day = if d.d == 1 { head.first_day.to_string() } else { d.d.to_string() };
+    head.weekday_day.replace("{weekday}", name.strip_suffix("-feira").unwrap_or(name)).replace("{day}", &day)
 }
 fn without(s: &str, word: &str) -> String {
     s.replacen(word, "", 1).trim_matches([',', ' ']).to_string()
@@ -460,6 +490,7 @@ mod tests {
         assert_eq!((f(1), f(2)), ("1 window".into(), "2 windows".into()));
         assert_eq!(long_date(crate::date::Date::new(2026, 12, 24)), "Thursday, December 24");
         assert_eq!(full_date(crate::date::Date::new(2026, 12, 24)), "December 24, 2026");
+        assert_eq!(whole_date(crate::date::Date::new(2026, 12, 24)), "Thursday, December 24, 2026");
         assert_eq!(tr("Settings"), "Settings");
         assert_eq!((weekday_short(0), weekday_short(7), month(12)), ("Mon", "Mon", "December"));
         assert_eq!(language_code(), "en");
@@ -493,7 +524,7 @@ mod tests {
         assert_eq!(plural(2, "agent at work", "agents at work"), "2 агента работают");
         assert_eq!(plural(5, "account with limits", "accounts with limits"), "5 аккаунтов с лимитами");
         assert_eq!(plural(3, "a thing", "things"), "3 things");
-        assert_eq!((span(4 * 3600 + 13 * 60), exact(90)), ("4ч 13м".into(), "1м 30с".into()));
+        assert_eq!((span(4 * 3600 + 13 * 60), exact(90)), ("4\u{202f}ч 13\u{202f}мин".into(), "1\u{202f}мин 30\u{202f}с".into()));
 
         set_language("klingon");
         assert_eq!(language_code(), "en");
@@ -502,8 +533,9 @@ mod tests {
     fn the_system_language_and_the_choice() {
         assert_eq!(["ru-RU", "pl", "PL_pl", "en-US", "plt-MG", ""].map(detect), ["ru", "pl", "pl", "en", "en", "en"]);
         assert_eq!([resolve("auto", "pl"), resolve("fr", "pl"), resolve("klingon", "pl"), resolve("klingon", "klingon"), resolve("en", "pl")], ["pl", "fr", "pl", "en", "en"]);
-        // Windows in Russian, or a file of another version that has it: English as long as half of it would be English anyway.
-        assert_eq!([resolve("auto", "ru"), resolve("ru", "fr")], ["en", "fr"]);
+        // Windows in Turkish, or a file of another version that has it: English as long as half of it would be English anyway.
+        assert_eq!([resolve("auto", "tr"), resolve("tr", "fr")], ["en", "fr"]);
+        assert_eq!(["de-DE", "ru-RU", "zh-Hans-CN"].map(|name| resolve("auto", detect(name))), ["de", "ru", "zh-cn"]);
         // Nothing but the display language counts. Somebody with English Windows and a French region chose English.
         assert_eq!(["fr-FR", "fr-CA", "en-US", "en-FR"].map(detect), ["fr", "fr", "en", "en"]);
     }
@@ -542,6 +574,28 @@ mod tests {
         for (code, day, month, windows) in all {
             set_language(code);
             assert_eq!([long_date(d), month_year(d), plural(5, "window", "windows")], [day, month, windows].map(String::from), "{code}");
+        }
+        let also = [("de", "Donnerstag, 24.", "24. Dezember 2026", ": "), ("ru", "четверг, 24", "24 декабря 2026", ": "), ("zh-cn", "24日 星期四", "2026年12月24日", "：")];
+        for (code, day, full, after) in also {
+            set_language(code);
+            assert_eq!([weekday_day(d), full_date(d), colon()], [day, full, after].map(String::from), "{code}");
+        }
+        for (code, all) in [
+            ("de", "Donnerstag, 24. Dezember 2026"),
+            ("es", "jueves, 24 de diciembre de 2026"),
+            ("fr", "jeudi 24 décembre 2026"),
+            ("it", "giovedì 24 dicembre 2026"),
+            ("pl", "czwartek, 24 grudnia 2026"),
+            ("pt", "quinta-feira, 24 de dezembro de 2026"),
+            ("ru", "четверг, 24 декабря 2026"),
+            ("zh-cn", "2026年12月24日 星期四"),
+        ] {
+            set_language(code);
+            assert_eq!(whole_date(d), all);
+        }
+        for (code, full, short) in [("es", "24 de diciembre de 2026", "jueves 24"), ("pt", "24 de dezembro de 2026", "quinta 24"), ("it", "24 dicembre 2026", "giovedì 24")] {
+            set_language(code);
+            assert_eq!([full_date(d), weekday_day(d)], [full, short].map(String::from), "{code}");
         }
         set_language("tr");
         assert_eq!((percent(50), exact(90)), ("%50".into(), "1dk 30sn".into()));
@@ -586,7 +640,7 @@ mod tests {
                     assert_eq!(c.forms[key].len(), l.head().rule.forms(), "{}: forms of {key}", l.code);
                     assert!(c.forms[key].iter().all(|f| !f.is_empty()), "{}: empty form of {key}", l.code);
                 } else {
-                    assert_eq!(key.matches("{}").count(), value.matches("{}").count(), "{}: placeholders: {key}", l.code);
+                    assert_eq!(places(key), places(value), "{}: placeholders: {key}", l.code);
                 }
             }
             let (a, b): (HashSet<_>, HashSet<_>) = (c.one.keys().chain(c.forms.keys()).collect(), first.one.keys().chain(first.forms.keys()).collect());
@@ -600,6 +654,12 @@ mod tests {
             }
         }
     }
+    /// What is put into a text, `{}` and `{name}`, in no particular order.
+    fn places(s: &str) -> Vec<&str> {
+        let mut all: Vec<_> = s.split('{').skip(1).filter_map(|p| p.split_once('}')).map(|p| p.0).collect();
+        all.sort_unstable();
+        all
+    }
     /// A colon or a question mark alone at the start of a line looks like a mistake.
     #[test]
     fn french_punctuation_does_not_break_off() {
@@ -611,12 +671,11 @@ mod tests {
     #[test]
     fn everybody_reads_the_same_name() {
         assert_eq!(crate::NAME, "ButterSmooth");
-        assert_eq!(crate::APP, "Smooth", "copies out there look for it in the answer to --version, and for their data under it");
         for (en, other) in LOCALES.iter().flat_map(|l| &l.texts().one) {
             for s in [en, other] {
-                // The one place where the old name is right: entries that Windows shows as they were stored.
-                let rest = s.replace("ButterSmooth", "").replace("Smooth/Spotify", "").replace("Smooth/Discord", "").replace("Smooth as butter.", "");
-                assert!(!rest.contains("Smooth"), "{s}");
+                let rest = s.replace("ButterSmooth", "").replace("Smooth as butter.", "");
+                // The program it was made from, always with who made it.
+                assert!(!rest.contains("Smooth") || rest.contains("fursonek"), "{s}");
                 // Nor the name before this one, however it is written.
                 assert!(!s.to_lowercase().replace([' ', '-'], "").contains(concat!("better", "smooth")), "{s}");
             }

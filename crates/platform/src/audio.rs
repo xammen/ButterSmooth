@@ -255,13 +255,15 @@ pub(crate) fn devices(e: &IMMDeviceEnumerator, flow: EDataFlow) -> Result<Vec<De
     unsafe {
         let c = e.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         let mut out = vec![];
-        for i in 0..c.GetCount()? {
+        let device = |i| {
             let d = c.Item(i)?;
             let p = d.OpenPropertyStore(STGM_READ)?;
             let key = PROPERTYKEY { fmtid: DEVPKEY_Device_FriendlyName.fmtid, pid: DEVPKEY_Device_FriendlyName.pid };
             let form = p.GetValue(&PKEY_AudioEndpoint_FormFactor).ok().and_then(|v| u32::try_from(&v).ok()).unwrap_or(1);
-            out.push(Device { id: take(d.GetId()?), name: p.GetValue(&key)?.to_string(), headphones: matches!(form as i32, 3 | 5) });
-        }
+            Ok::<_, Error>(Device { id: take(d.GetId()?), name: p.GetValue(&key)?.to_string(), headphones: matches!(form as i32, 3 | 5) })
+        };
+        // One that is just being pulled out takes none of the others with it.
+        out.extend((0..c.GetCount()?).filter_map(|i| device(i).ok()));
         Ok(out)
     }
 }
@@ -276,7 +278,8 @@ fn controls_of(m: &IAudioSessionManager2) -> Result<Vec<Control>> {
         let l = m.GetSessionEnumerator()?;
         let mut out = vec![];
         for i in 0..l.GetCount()? {
-            out.extend(control(&l.GetSession(i)?)?);
+            // One that is just ending does not silence the others.
+            out.extend(l.GetSession(i).and_then(|s| control(&s)).ok().flatten());
         }
         Ok(out)
     }
@@ -682,7 +685,7 @@ pub fn start(post: Post<Sound>, heard: Post<Heard>, peaks: Post<Peaks>) -> Sende
                 exes.dedup();
                 heard(Heard { app: who.app.clone(), loud, exes });
                 turned = Some((who.clone(), since, all));
-            } else if let (Cmd::Turned | Cmd::Volume(_) | Cmd::Step(_) | Cmd::ToggleMute, Some((_, v, _))) = (&next, &open) {
+            } else if let (Cmd::Turned | Cmd::Volume(_) | Cmd::Step(_) | Cmd::ToggleMute, Some((_, v, _))) = (&next, open.as_ref().filter(|o| answers(&o.1))) {
                 // Many times a second under a finger. To ask for the devices takes a hundred times as long, and those are the same.
                 turn(v, &next);
                 let now = Sound { volume: v.GetMasterVolumeLevelScalar().unwrap_or(0.0), muted: v.GetMute().is_ok_and(|m| m.as_bool()), ..last.clone() };
@@ -693,7 +696,7 @@ pub fn start(post: Post<Sound>, heard: Post<Heard>, peaks: Post<Peaks>) -> Sende
             } else {
                 let current = e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok();
                 let id = current.as_ref().and_then(|d| d.GetId().ok()).map(take).unwrap_or_default();
-                if open.as_ref().map_or("", |o| o.2.as_str()) != id {
+                if anew(open.as_ref().map(|o| (o.2.as_str(), answers(&o.1))), &id) {
                     if let Some(o) = open.take() {
                         let _ = o.1.UnregisterControlChangeNotify(&on_volume);
                     }
@@ -789,6 +792,15 @@ pub fn start(post: Post<Sound>, heard: Post<Heard>, peaks: Post<Peaks>) -> Sende
         let _ = e.UnregisterEndpointNotificationCallback(&on_device);
     });
     tx
+}
+/// Whether the output in use has to be opened: it is another one, or the same that has been away. Headphones that were pulled out and
+/// put in again have the name they had, and so has everything after the sound service of Windows has started again. What was open
+/// before is dead then: the volume would be 0 and no slider would do anything until somebody chooses another output.
+fn anew(open: Option<(&str, bool)>, id: &str) -> bool {
+    open.map_or(!id.is_empty(), |(was, answers)| was != id || !answers)
+}
+fn answers(v: &IAudioEndpointVolume) -> bool {
+    unsafe { v.GetMasterVolumeLevelScalar() }.is_ok()
 }
 /// Do what is asked of the volume of an output, if that is what it is about.
 unsafe fn turn(v: &IAudioEndpointVolume, c: &Cmd) {
@@ -1006,6 +1018,12 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_output_that_has_been_away_is_opened_again() {
+        assert!(anew(Some(("headphones", false)), "headphones"), "the same name, but nobody is there any more");
+        assert!(anew(Some(("headphones", true)), "speakers") && anew(None, "speakers") && anew(Some(("speakers", true)), ""));
+        assert!(!anew(Some(("speakers", true)), "speakers") && !anew(None, ""));
+    }
     #[test]
     fn a_tone_lights_up_its_band() {
         for (hz, band) in [(90.0, 0), (250.0, 1), (700.0, 2), (2000.0, 3), (6000.0, 4)] {

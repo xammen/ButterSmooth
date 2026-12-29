@@ -1,6 +1,6 @@
 # The AI limits
 
-Every picture has made-up accounts and comes from `smooth --render`, in French at 150 %, over a wall that is nearly black (or pale). The films are
+Every picture has made-up accounts and comes from `ButterSmooth --render`, in French at 150 %, over a wall that is nearly black (or pale). The films are
 frames of `steps::limits` and `steps::limits_fold`.
 
 Four accounts of three services, one of them read in three places (`limits-real`), before and after:

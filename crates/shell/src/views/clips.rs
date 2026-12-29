@@ -12,10 +12,11 @@ use smooth_compose::{Align, TextStyle};
 use smooth_core::color::{ink_on, Color};
 use smooth_core::config::Edge;
 use smooth_core::i18n::{plural, tr};
-use smooth_core::stash::{Look, Sort, StashItem, StashKind};
+use smooth_core::secret::Kind as Secrecy;
+use smooth_core::stash::{Look, Sort, StashItem, StashKind, Veil};
 use smooth_core::{inner, outer, rect, Rect};
 
-const PAD: f32 = 18.0;
+pub const PAD: f32 = 18.0;
 const HEAD: f32 = 40.0;
 const FOOT: f32 = 26.0;
 /// Between the search, the cards and the line below them.
@@ -97,7 +98,7 @@ pub fn sorts(st: &State) -> impl Iterator<Item = Sort> + '_ {
 pub fn steady(st: &State) -> u64 {
     let near = closer(st).map(|i| {
         let reading = st.reading.as_ref().filter(|r| r.id == i.id).map(|r| r.why.as_ref().map(|w| w.says()));
-        (i.id, i.pinned, ago(st, i.at), reading)
+        (i.id, i.pinned, ago(st, i.at), reading, i.veil.as_ref().map(|v| (v.lifted, v.whole)))
     });
     let t = st.drafts.get(&Field::Clips);
     let written = t.map(|t| (t.display_text(), t.display_caret(), t.selection(), t.preedit_range()));
@@ -113,7 +114,11 @@ fn all_kept(st: &State) -> bool {
 pub fn draw(ui: &mut Ui) {
     let st = ui.st;
     let a = ui.p.area();
-    let p = plan(st, a, ui.ctx);
+    let mut p = plan(st, a, ui.ctx);
+    super::emoji::places(ui, &mut p.head);
+    if st.emoji.on {
+        return super::emoji::draw(ui, p.head, p.row, p.foot);
+    }
     ui.out.place.0 = Sort::ALL.iter().position(|s| *s == st.sort).unwrap_or(0) as i32;
     (ui.out.brisk, ui.out.settled) = (typing(st), st.settled);
     ui.out.steady = Some(steady(st));
@@ -321,7 +326,7 @@ pub fn face_mark(st: &State, i: &StashItem) -> u64 {
         },
         _ => 0,
     };
-    mark((seen, i.id, colours(st)))
+    mark((seen, i.id, i.veil.as_ref().map(|v| (v.lifted, v.whole)), colours(st)))
 }
 fn colours(st: &State) -> u64 {
     let c = &st.pal;
@@ -330,6 +335,7 @@ fn colours(st: &State) -> u64 {
 pub fn caption_mark(st: &State, i: &StashItem) -> u64 {
     let icon = i.source.as_ref().filter(|s| !s.program.is_empty()).and_then(|s| st.icon(&s.program)).map_or(0, |b| std::rc::Rc::as_ptr(&b) as usize);
     let ground = Ground::of(st, i).inks(&st.pal).0;
+    let icon = (icon, i.veil.as_ref().map(secret_name));
     mark((icon, ago(st, i.at), i.pinned, st.picked.is_empty(), st.picked.contains(&i.id), [ground.r, ground.g, ground.b].map(f32::to_bits), colours(st)))
 }
 
@@ -347,6 +353,28 @@ fn supple(link: &str) -> String {
         }
     }
     out
+}
+/// What a password is called.
+fn secret_name(v: &Veil) -> &'static str {
+    match v.kind {
+        Secrecy::Password => tr("Password"),
+        Secrecy::Key => tr("Secret key"),
+    }
+}
+/// A password in letters that cannot be taken for one another, as large as it fits into one line, or in several small ones.
+fn spell(ui: &mut Ui, t: &str, a: Rect, sizes: &[f32], middle: bool) {
+    for (n, &size) in sizes.iter().enumerate() {
+        let line = (size * 1.4).round();
+        let voice = Voice { size, weight: 500, line, align: if middle { Align::Center } else { Align::Left }, mono: true };
+        let Ok(r) = ui.p.shared().rich(t, voice, &[], a.w) else { return };
+        if r.h > line * 1.5 && n + 1 < sizes.len() {
+            continue;
+        }
+        let h = r.h.min((a.h / line).floor().max(1.0) * line);
+        ui.p.clip(rect(a.x, a.y, a.w, a.h));
+        ui.p.rich(&r, (a.x, if middle { a.cy() - h / 2.0 } else { a.y }), &[ui.c.text], None);
+        return ui.p.unclip();
+    }
 }
 /// As many whole lines of a text as there is room for.
 fn para(ui: &Ui, t: &str, a: Rect, size: f32, weight: u16, color: Color) -> f32 {
@@ -407,7 +435,7 @@ pub fn face(ui: &mut Ui, i: &StashItem) {
             ui.p.fill(all, CARD, k);
             // One that is like the panel would have no end.
             ui.p.stroke(all, CARD, 1.0, c.line);
-            let StashKind::Text(t) = &i.kind else { return };
+            let Some(t) = i.text() else { return };
             ui.text(&t.trim().to_uppercase().replace("RGB", "rgb").replace("rgbA", "rgba"), a.cut_top(30.0), if t.trim().len() > 9 { 17.0 } else { 22.0 }, 600, ink_on(k));
             let of = |v: f32| (v * 255.0).round() as u8;
             let other = if t.trim().starts_with('#') { format!("rgb({}, {}, {})", of(k.r), of(k.g), of(k.b)) } else { format!("#{:02X}{:02X}{:02X}", of(k.r), of(k.g), of(k.b)) };
@@ -439,8 +467,9 @@ pub fn face(ui: &mut Ui, i: &StashItem) {
                 ui.text(&from, rect(a.x, m.bottom() + 2.0, a.w, 18.0), 12.0, 400, c.dim);
             }
         }
+        Look::Secret(t) => spell(ui, &t.lines().collect::<String>(), a, &[22.0, 18.0, 15.0, 13.0], false),
         Look::Code => {
-            let StashKind::Text(t) = &i.kind else { return };
+            let Some(t) = i.text() else { return };
             let t = flush(t, 12);
             let long = !t.contains('\n');
             // Up to the edge of the card, which cuts them.
@@ -453,8 +482,14 @@ pub fn face(ui: &mut Ui, i: &StashItem) {
             ui.p.unclip();
         }
         Look::Text => {
-            let StashKind::Text(t) = &i.kind else { return };
-            let t = tight(t, 420);
+            let Some(t) = i.text() else { return };
+            let mut t = tight(t, 420);
+            // An address with a password in it has no spaces to be broken at.
+            if i.veil.is_some() && !t.contains(char::is_whitespace) {
+                t = supple(&t);
+                para(ui, &t, a, 15.0, 400, c.text);
+                return;
+            }
             // A few words may be large, many have to be read.
             let (size, weight) = match t.chars().count() {
                 0..=22 => (22.0, 600),
@@ -517,6 +552,11 @@ pub fn caption(ui: &mut Ui, i: &StashItem) {
         r.cut_right(6.0);
     }
     let name = match &i.source {
+        _ if i.veil.is_some() => {
+            ui.p.icon(g::KEY, r.cut_left(15.0), 12.0, ink);
+            r.cut_left(6.0);
+            i.veil.as_ref().map(secret_name).unwrap_or_default().to_string()
+        }
         Some(s) if !s.name.is_empty() => {
             if let Some(b) = (!s.program.is_empty()).then(|| st.icon(&s.program)).flatten() {
                 ui.p.image_fit(&b, r.cut_left(15.0).center(15.0, 15.0), 1.0);
@@ -543,36 +583,52 @@ fn check(ui: &mut Ui, m: Rect, on: bool, ink: Color) {
 /// How large a button at the foot of a card is.
 const TOOL: f32 = 30.0;
 /// In place of that line while the pointer is on the card: what can be done with it.
-fn tool_list(st: &State, i: &StashItem) -> [(char, &'static str, Act); 5] {
-    [
-        (g::CHECK, tr("Select"), Act::StashCheck(i.id)),
+fn tool_list(st: &State, i: &StashItem) -> Vec<(char, &'static str, Act)> {
+    let mut all = vec![(g::CHECK, tr("Select"), Act::StashCheck(i.id))];
+    all.extend(eye(i));
+    all.extend([
         (g::COPY, tr("Only copy"), Act::StashCopy(i.id)),
         if i.pinned { (g::UNPIN, tr("Unpin"), Act::StashPin(i.id)) } else { (g::PIN, tr("Keep"), Act::StashPin(i.id)) },
         if st.closer { (g::SMALLER, tr("Go back"), Act::StashCloser(i.id)) } else { (g::LARGER, tr("Look closer"), Act::StashCloser(i.id)) },
         (g::DELETE, tr("Delete"), Act::StashDelete(i.id)),
-    ]
+    ]);
+    all
 }
-/// Where they are on a card. The first one stands apart: it is where the mark of a selected card is.
-fn tool_place(n: usize) -> Rect {
+/// Looks behind the dots, if there are any.
+fn eye(i: &StashItem) -> Option<(char, &'static str, Act)> {
+    let v = i.veil.as_ref()?;
+    Some(if v.lifted { (g::HIDE, tr("Hide"), Act::StashSee(i.id)) } else { (g::EYE, tr("Show"), Act::StashSee(i.id)) })
+}
+/// What a button says when the pointer rests on it.
+fn tip(label: &str, act: &Act) -> String {
+    if matches!(act, Act::StashSee(_)) {
+        format!("{label} ({})", tr("Ctrl+E"))
+    } else {
+        label.into()
+    }
+}
+/// Where they are on a card, of `all`. The first one stands apart: it is where the mark of a selected card is.
+fn tool_place(n: usize, all: usize) -> Rect {
     let y = CARD_H - LINE_H - 1.0;
     match n {
         0 => rect(11.0, y, TOOL, TOOL),
-        n => rect(CARD_W - 9.0 - (5 - n) as f32 * (TOOL + 1.0), y, TOOL, TOOL),
+        n => rect(CARD_W - 9.0 - (all - n) as f32 * (TOOL + 1.0), y, TOOL, TOOL),
     }
 }
 pub fn tools_mark(st: &State, i: &StashItem) -> u64 {
     let (ink, _) = Ground::of(st, i).inks(&st.pal);
-    mark((i.pinned, st.closer, st.picked.contains(&i.id), [ink.r, ink.g, ink.b].map(f32::to_bits), colours(st)))
+    mark((i.pinned, i.veil.as_ref().map(|v| v.lifted), st.closer, st.picked.contains(&i.id), [ink.r, ink.g, ink.b].map(f32::to_bits), colours(st)))
 }
 pub fn tools(ui: &mut Ui, i: &StashItem) {
     let st = ui.st;
     let (ink, _) = Ground::of(st, i).inks(&ui.c);
-    for (n, (glyph, ..)) in tool_list(st, i).into_iter().enumerate() {
-        let r = tool_place(n).offset(0.0, LINE_H - CARD_H);
+    let all = tool_list(st, i);
+    for (n, (glyph, ..)) in all.iter().enumerate() {
+        let r = tool_place(n, all.len()).offset(0.0, LINE_H - CARD_H);
         if n == 0 {
             check(ui, r.center(18.0, 18.0), st.picked.contains(&i.id), ink);
         } else {
-            ui.p.icon(glyph, r, 13.5, ink);
+            ui.p.icon(*glyph, r, 13.5, ink);
         }
     }
 }
@@ -596,9 +652,12 @@ pub fn spots(st: &State) -> Vec<Spot> {
         .collect();
     if let Some(i) = tooled(st) {
         let at = place(st.selected);
-        out.extend(tool_list(st, i).into_iter().enumerate().map(|(n, (_, label, act))| {
-            let mut s = Spot::new(tool_place(n).offset(at.x, at.y), label, Some(soft(TOOL)), act);
-            s.tip = Some(label.into());
+        let tools = tool_list(st, i);
+        let all = tools.len();
+        out.extend(tools.into_iter().enumerate().map(|(n, (_, label, act))| {
+            let says = tip(label, &act);
+            let mut s = Spot::new(tool_place(n, all).offset(at.x, at.y), label, Some(soft(TOOL)), act);
+            s.tip = Some(says);
             s.alt = Act::Open(What::Menu(Menu::Stash(i.id)));
             s
         }));
@@ -650,16 +709,18 @@ pub fn sheet(ui: &mut Ui, i: &StashItem) {
             }
         };
     }
-    if let Some(k) = i.color() {
+    if let Look::Color(k) = i.look() {
         ui.p.fill(a, CARD, k);
         ui.p.stroke(a, CARD, 1.0, c.line);
-        let StashKind::Text(t) = &i.kind else { return };
+        let Some(t) = i.text() else { return };
         return ui.center(t.trim(), a, 34.0, 600, ink_on(k));
     }
     ui.p.fill(a, CARD, c.card);
     let mut a = a.inset(24.0, 20.0);
     match (&i.kind, i.look()) {
-        (StashKind::Text(t), Look::Code) => {
+        (_, Look::Secret(t)) => spell(ui, &t.lines().collect::<String>(), a, &[44.0, 34.0, 26.0, 20.0, 16.0], true),
+        (StashKind::Text(_), Look::Code) => {
+            let t = i.text().unwrap_or_default();
             let line = 20.0;
             let voice = Voice { size: 14.0, weight: 400, line, align: Align::Left, mono: true };
             let Ok(r) = ui.p.shared().rich(&flush(t, 60), voice, &[], a.w) else { return };
@@ -672,7 +733,8 @@ pub fn sheet(ui: &mut Ui, i: &StashItem) {
             let size = (92.0 * a.w / ui.p.measure(&t, 92.0, 600).max(1.0)).min(92.0);
             ui.center(&t, a, size, 600, c.text);
         }
-        (StashKind::Text(t), look) => {
+        (StashKind::Text(_), look) => {
+            let t = i.text().unwrap_or_default();
             let t = if matches!(look, Look::Link(..)) { supple(t.trim()) } else { t.trim_matches(['\r', '\n']).replace('\t', "    ").chars().take(5000).collect() };
             let size = match t.chars().count() {
                 0..=90 => 24.0,
@@ -721,8 +783,10 @@ fn beside(ui: &mut Ui, i: &StashItem, a: Rect) {
     let mut a = a;
     let mut row = a.cut_bottom(36.0);
     let pin = if i.pinned { (g::UNPIN, tr("Unpin")) } else { (g::PIN, tr("Keep")) };
-    for (glyph, label, act) in [(g::DELETE, tr("Delete"), Act::StashDelete(i.id)), (pin.0, pin.1, Act::StashPin(i.id)), (g::COPY, tr("Only copy"), Act::StashCopy(i.id))] {
-        ui.icon_button(row.cut_right(36.0).center(34.0, 34.0), glyph, label, act).tip = Some(label.into());
+    let tools = [(g::DELETE, tr("Delete"), Act::StashDelete(i.id)), (pin.0, pin.1, Act::StashPin(i.id)), (g::COPY, tr("Only copy"), Act::StashCopy(i.id))];
+    for (glyph, label, act) in tools.into_iter().chain(eye(i)) {
+        let says = tip(label, &act);
+        ui.icon_button(row.cut_right(36.0).center(34.0, 34.0), glyph, label, act).tip = Some(says);
     }
     row.cut_right(6.0);
     ui.button(row, None, tr("Paste"), Kind::Primary, Act::Paste(i.id));
@@ -746,6 +810,7 @@ fn beside(ui: &mut Ui, i: &StashItem, a: Rect) {
 
     a.cut_top(4.0);
     let name = match i.look() {
+        _ if i.veil.is_some() => i.veil.as_ref().map(secret_name).unwrap_or_default().to_string(),
         Look::Text => tr("Text").to_string(),
         Look::Code => tr("Program code").to_string(),
         Look::Color(_) => tr("Colour").to_string(),
@@ -796,7 +861,7 @@ fn base(path: &str) -> &str {
 /// What a copied thing is called.
 pub fn title(i: &StashItem) -> String {
     match &i.kind {
-        StashKind::Text(_) => match i.link() {
+        StashKind::Text(_) => match i.text().filter(|_| i.link().is_some() && !matches!(i.look(), Look::Secret(_))).map(str::trim) {
             Some(l) => l.split_once("://").map_or(l, |x| x.1).trim_start_matches("www.").trim_end_matches('/').to_string(),
             None => i.line(),
         },
@@ -818,6 +883,8 @@ pub fn about(i: &StashItem) -> String {
     match &i.kind {
         StashKind::Image(_) => i.picture.map_or(String::new(), |p| format!("{} × {}", p.w, p.h)),
         StashKind::Code { from, .. } => tr("Code from {}").replace("{}", from),
+        // Not even how long it is.
+        StashKind::Text(_) if i.veil.is_some() => String::new(),
         StashKind::Text(t) => match t.chars().filter(|c| !c.is_whitespace()).count() {
             n if n > 60 && i.link().is_none() => plural(n as u64, "character", "characters"),
             _ => String::new(),
@@ -839,6 +906,7 @@ pub fn tile(ui: &Ui, i: &StashItem, r: Rect, radius: f32) {
             }
             None => g::PICTURE,
         },
+        StashKind::Text(_) if i.veil.is_some() => g::KEY,
         StashKind::Text(_) if i.link().is_some() => g::LINK,
         StashKind::Text(_) => match i.color() {
             Some(col) => {

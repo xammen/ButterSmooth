@@ -1,6 +1,8 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Widgets of the bar that are joined into one, and what happens to them when they are moved, joined and separated.
 use crate::config::{Island, Row};
 use crate::layout::Placed;
+use crate::zones::Zone;
 
 /// Between what two joined widgets show. Each has air of its own around it, so on the way there they come closer.
 pub const RHYTHM: f32 = 16.0;
@@ -37,11 +39,12 @@ impl Row {
         out
     }
     /// The neighbour it could be joined with on that side: the next one that is not joined with it yet.
+    /// Not one in another group, which may be at the other end of the screen.
     pub fn neighbour(&self, i: Island, right: bool) -> Option<Island> {
         let blocks = self.blocks();
         let at = blocks.iter().position(|b| b.contains(&i))?;
         let next = if right { blocks.get(at + 1)?.first() } else { blocks.get(at.checked_sub(1)?)?.last() };
-        next.copied()
+        next.copied().filter(|n| self.zone(*n) == self.zone(i))
     }
     /// Joins `who`, with all it is joined with, to `to`: right beside it, on that side. What `to` is joined with stays so.
     /// Start leaves the apps for this, and stands in front of them.
@@ -52,6 +55,9 @@ impl Row {
         let (who, to, right) = if who == Island::Start { (to, who, true) } else { (who, to, right) };
         let (mut moving, theirs) = (self.mates(who), self.mates(to));
         moving.retain(|i| *i != to);
+        // They go to the group of that one.
+        let zone = self.zone(to);
+        moving.iter().chain(&theirs).for_each(|i| self.set_zone(*i, zone));
         self.order.retain(|o| !moving.contains(o));
         if to == Island::Start && !self.order.contains(&to) {
             let at = self.order.iter().position(|o| *o == Island::Apps).unwrap_or(0);
@@ -104,7 +110,7 @@ impl Row {
     pub fn tidy(&mut self) {
         let mut seen = std::collections::HashSet::new();
         for g in &mut self.joined {
-            g.retain(|i| *i != Island::Tools && (*i == Island::Start || self.order.contains(i)) && seen.insert(*i));
+            g.retain(|i| !matches!(i, Island::Tools | Island::Parcel) && (*i == Island::Start || self.order.contains(i)) && seen.insert(*i));
         }
         // Start in front of the apps is where it is anyway.
         self.joined.retain(|g| g.len() > 1 && !(g.len() == 2 && g.contains(&Island::Start) && g.contains(&Island::Apps)));
@@ -123,13 +129,15 @@ impl Row {
             self.order.splice(at..at, all.iter().copied());
             *g = all;
         }
+        self.tidy_zones();
         let order = &self.order;
         self.joined.sort_by_key(|g| order.iter().position(|o| *o == g[0]));
     }
     /// The order once `who`, with all it is joined with, is let go with its middle at `x`. `row` is what the bar shows.
     /// It lands between the pieces of the bar, never inside one; widgets that found no room there keep their place next to
     /// the neighbour before them.
-    pub fn dropped(&self, row: &[Placed<Island>], who: Island, x: f32) -> Vec<Island> {
+    /// `zone`: the group it is let go in, see `zone_at`.
+    pub fn dropped(&self, row: &[Placed<Island>], who: Island, x: f32, zone: Zone) -> Vec<Island> {
         if !self.order.contains(&who) {
             return self.order.clone();
         }
@@ -138,11 +146,18 @@ impl Row {
         let next = self.blocks().into_iter().find(|b| {
             let seen = || row.iter().filter(|p| b.contains(&p.kind));
             let (from, to) = seen().fold((f32::MAX, f32::MIN), |(a, z), p| (a.min(p.x), z.max(p.x + p.w)));
-            !b.contains(&who) && seen().next().is_some() && x < (from + to) / 2.0
+            !b.contains(&who) && self.zone(b[0]) == zone && seen().next().is_some() && x < (from + to) / 2.0
         });
-        let at = next.and_then(|b| out.iter().position(|o| *o == b[0])).unwrap_or(out.len());
+        // The last of its group stands before the next group.
+        let end = out.iter().position(|o| self.zone(*o) as u8 > zone as u8).unwrap_or(out.len());
+        let at = next.and_then(|b| out.iter().position(|o| *o == b[0])).unwrap_or(end);
         out.splice(at..at, moving);
         out
+    }
+    /// The same, done.
+    pub fn land(&mut self, row: &[Placed<Island>], who: Island, x: f32, zone: Zone) {
+        self.order = self.dropped(row, who, x, zone);
+        self.stand(who, zone);
     }
 }
 
@@ -151,7 +166,7 @@ impl Row {
 pub fn over(row: &[Placed<Island>], moving: &[Island], x: f32) -> Option<Island> {
     let zone = |p: &Placed<Island>| if p.kind == Island::Start { p.w / 2.0 } else { (p.w * 0.25).min(56.0).max(p.w.min(20.0) / 2.0) };
     let off = |p: &Placed<Island>| (x - p.x - p.w / 2.0).abs();
-    let on = row.iter().filter(|p| p.w > 0.0 && p.kind != Island::Tools && !moving.contains(&p.kind) && off(p) <= zone(p));
+    let on = row.iter().filter(|p| p.w > 0.0 && !matches!(p.kind, Island::Tools | Island::Parcel) && !moving.contains(&p.kind) && off(p) <= zone(p));
     on.min_by(|a, b| off(a).total_cmp(&off(b))).map(|p| p.kind)
 }
 
@@ -234,7 +249,7 @@ mod tests {
                 2 => b.shift(who, right),
                 _ => {
                     let row: Vec<_> = b.order.iter().enumerate().map(|(n, k)| Placed { kind: *k, x: n as f32 * 50.0, w: 50.0 }).collect();
-                    b.order = b.dropped(&row, who, next(400) as f32);
+                    b.order = b.dropped(&row, who, next(400) as f32, Zone::Centre);
                     b.tidy();
                 }
             }
@@ -255,9 +270,9 @@ mod tests {
         let mut b = bar(&[Memory, Cpu, Apps, Music]);
         b.join(Cpu, Memory, true);
         let row: Vec<_> = [(Memory, 0.0), (Cpu, 100.0), (Apps, 200.0), (Music, 300.0)].map(|(kind, x)| Placed { kind, x, w: 100.0 }).to_vec();
-        assert_eq!(b.dropped(&row, Music, 60.0), [Music, Memory, Cpu, Apps]);
-        assert_eq!(b.dropped(&row, Music, 120.0), [Memory, Cpu, Music, Apps]);
-        assert_eq!(b.dropped(&row, Cpu, 360.0), [Apps, Music, Memory, Cpu], "together");
+        assert_eq!(b.dropped(&row, Music, 60.0, Zone::Centre), [Music, Memory, Cpu, Apps]);
+        assert_eq!(b.dropped(&row, Music, 120.0, Zone::Centre), [Memory, Cpu, Music, Apps]);
+        assert_eq!(b.dropped(&row, Cpu, 360.0, Zone::Centre), [Apps, Music, Memory, Cpu], "together");
     }
     #[test]
     fn on_a_widget_is_not_beside_it() {

@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The panel with the mailboxes: the way to connect one, the inbox of all of them together, and one mail to read.
 //! The guide is a list of pieces, from which both the height of the panel and the picture of it come.
 use super::mail::{complaint, further, path, stamp, stand, why, words, At, Stand};
@@ -1370,7 +1371,10 @@ fn lines(ui: &mut Ui, l: &Letter, a: Rect, dry: bool) -> f32 {
     }
     if !l.files.is_empty() {
         let n = plural(l.files.len() as u64, "attachment", "attachments");
-        aside(format!("{n}{}{}. {}", colon(), l.files.join(", "), tr("You find them in the browser.")), g::FILE, "files", ui, &mut a);
+        // Not each of them has a name.
+        let names: Vec<&str> = l.files.iter().map(String::as_str).filter(|f| !f.is_empty()).collect();
+        let names = if names.is_empty() { String::new() } else { format!("{}{}", colon(), names.join(", ")) };
+        aside(format!("{n}{names}. {}", tr("You find them in the browser.")), g::FILE, "files", ui, &mut a);
     }
     a.y - begin + EDGE - 8.0
 }

@@ -121,7 +121,6 @@ Power = 전원
 Brightness = 밝기
 Volume = 볼륨
 Volume mixer = 볼륨 믹서
-Quiet = 방해 금지
 Dark = 어둡게
 Light = 밝게
 Screenshot = 스크린샷

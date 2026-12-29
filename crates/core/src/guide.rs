@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Connecting a mailbox step by step: which steps there are, which page of the provider each one opens,
 //! what may be sent to a server at all, and where each thing that goes wrong leads back to.
 use crate::{boxes, config::Mailbox, mail, mime};
@@ -156,7 +157,7 @@ impl Trouble {
             (_, Provider::Other) => Step::Address,
         }
     }
-    /// Smooth keeps trying by itself.
+    /// ButterSmooth keeps trying by itself.
     pub fn passes(self) -> bool {
         matches!(self, Self::Offline | Self::BridgeDown)
     }

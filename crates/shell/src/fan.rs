@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The three tiles above the guide for a mailbox: a letter, whose mailbox it is, and an @. The outer two come out from
 //! behind the one in the middle and lean away from it, and that one turns into the sign of whoever the address belongs to.
 //! All of it moves in the compositor; a tile is painted once.

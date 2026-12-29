@@ -51,7 +51,7 @@ fn of_a_test() -> Option<PathBuf> {
     static OWN: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     let find = || {
         let exe = std::env::current_exe().ok()?;
-        is_a_test(&exe).then(|| std::env::temp_dir().join(format!("smooth-test-{}", std::process::id())))
+        is_a_test(&exe).then(|| std::env::temp_dir().join(format!("buttersmooth-test-{}", std::process::id())))
     };
     OWN.get_or_init(find).clone()
 }
@@ -60,7 +60,11 @@ fn is_a_test(exe: &std::path::Path) -> bool {
     let name = exe.file_stem().unwrap_or_default().to_string_lossy();
     name.rsplit_once('-').is_some_and(|(_, n)| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()))
 }
-/// `%LOCALAPPDATA%\Smooth`, or `SMOOTH_HOME` for tests and portable use.
+/// Whether somebody has said where the data are, or this is a test: then the folder has no name of ours.
+pub fn chosen() -> bool {
+    std::env::var_os("SMOOTH_HOME").is_some() || of_a_test().is_some()
+}
+/// `%LOCALAPPDATA%\ButterSmooth`, or `SMOOTH_HOME` for tests and portable use.
 pub fn data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("SMOOTH_HOME") {
         return p.into();
@@ -69,7 +73,7 @@ pub fn data_dir() -> PathBuf {
         return p;
     }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join(smooth_core::APP)
+    base.join(smooth_core::NAME)
 }
 
 pub fn now() -> i64 {
@@ -79,7 +83,9 @@ const EPOCH: i64 = 11_644_473_600;
 /// Seconds of local time for a moment in UTC, daylight saving included.
 pub fn to_local(utc: i64) -> i64 {
     unsafe {
-        let t = ((utc + EPOCH) * 10_000_000) as u64;
+        // A server may say any number for when something ends.
+        let Some(t) = utc.checked_add(EPOCH).and_then(|t| t.checked_mul(10_000_000)) else { return utc };
+        let t = t as u64;
         let ft = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
         let (mut s, mut l, mut out) = (SYSTEMTIME::default(), SYSTEMTIME::default(), FILETIME::default());
         if FileTimeToSystemTime(&ft, &mut s).is_err() || SystemTimeToTzSpecificLocalTime(None, &s, &mut l).is_err() || SystemTimeToFileTime(&l, &mut out).is_err() {
@@ -142,6 +148,10 @@ pub fn reg_text(root: HKEY, path: &str, name: &str) -> Option<String> {
     let b = reg_bytes(root, path, name)?;
     Some(text(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()))
 }
+/// Which Windows this is: `Core` is Home, `Professional` is Pro.
+pub fn edition() -> String {
+    reg_text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "EditionID").unwrap_or_default()
+}
 /// Live host backdrop blur requires Windows 11 (build 22000+).
 pub fn win11() -> bool {
     reg_text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|s| s.parse::<u32>().ok()).is_some_and(|b| b >= 22000)
@@ -194,6 +204,16 @@ pub fn decimal_comma() -> bool {
     reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sDecimal").is_some_and(|d| d == ",")
 }
 
+/// Whether the day comes before the month where dates begin with neither the year.
+pub fn day_first() -> bool {
+    reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "iDate").is_none_or(|d| d != "0")
+}
+
+/// And whether thousands are parted by a point.
+pub fn thousands_dot() -> bool {
+    reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sThousand").is_some_and(|d| d == ".")
+}
+
 /// Choices the user made in Windows that the shell follows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SystemLook {
@@ -205,6 +225,23 @@ pub struct SystemLook {
     pub language: &'static str,
     /// The accent colour of Windows as `0xrrggbb`. Programs with moving wallpapers can keep it in step with the picture.
     pub accent: Option<u32>,
+    /// How large Windows is to write, from 1 to 2.25: "Text size" in its settings.
+    pub text: f32,
+}
+/// Say when "Text size" is another one. Windows tells nobody by a message, so this sends `h` the one that all other settings come with.
+pub fn watch_text_size(h: isize) {
+    use windows::UI::ViewManagement::UISettings;
+    let Ok(all) = UISettings::new() else { return };
+    let told = all.TextScaleFactorChanged(&windows::Foundation::TypedEventHandler::new(move |_, _| {
+        unsafe {
+            let _ = PostMessageW(Some(hwnd(h)), WM_SETTINGCHANGE, WPARAM(0), LPARAM(0));
+        }
+        Ok(())
+    }));
+    // Keep it: the event dies with the object.
+    if told.is_ok() {
+        std::mem::forget(all);
+    }
 }
 /// The language Windows shows itself in, such as `pl-PL`. The region is set on its own there and says nothing about it.
 fn ui_language() -> String {
@@ -229,12 +266,14 @@ pub fn system_look() -> SystemLook {
         let h24 = reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sShortTime").is_none_or(|f| f.contains('H'));
         SystemLook {
             dark: reg_u32(HKEY_CURRENT_USER, P, "SystemUsesLightTheme") != Some(1),
-            transparency: reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0),
+            // Over a remote connection every picture that changes behind the glass would have to be sent.
+            transparency: reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0) && GetSystemMetrics(SM_REMOTESESSION) == 0,
             animations: anim.as_bool(),
             h24,
             language: smooth_core::i18n::detect(&ui_language()),
             // Kept as 0xaabbggrr.
             accent: reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM", "AccentColor").map(|c| c.swap_bytes() >> 8),
+            text: reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Accessibility", "TextScaleFactor").map_or(1.0, |p| (p as f32 / 100.0).clamp(1.0, 2.25)),
         }
     }
 }
@@ -330,7 +369,11 @@ pub fn run(target: &str, args: &str, admin: bool) -> bool {
     let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     unsafe {
         let file = of_windows(target).map_or_else(|| HSTRING::from(target), |p| HSTRING::from(p.as_path()));
-        let r = ShellExecuteW(None, if admin { w!("runas") } else { w!("open") }, &file, &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
+        // Asked for by a window that has the keyboard, the question whether a program may have all rights comes to the front.
+        // Asked for by nobody it may wait, minimised, on the taskbar that cannot be seen.
+        let front = GetForegroundWindow();
+        let owner = Some(front).filter(|w| admin && crate::wins::pid(*w) == std::process::id());
+        let r = ShellExecuteW(owner, if admin { w!("runas") } else { w!("open") }, &file, &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
         r.0 as isize > 32
     }
 }
@@ -352,7 +395,7 @@ pub fn foreground(w: HWND) {
         let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
         if SendInput(&nothing, size_of::<INPUT>() as i32) == 1 {
             let _ = SetForegroundWindow(w);
-        } else {
+        } else if !SetForegroundWindow(w).as_bool() {
             SwitchToThisWindow(w, true);
         }
     }
@@ -450,11 +493,24 @@ pub fn margins(monitor: isize) -> Option<(i32, i32)> {
 pub fn process_path(pid: u32) -> Option<String> {
     unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let (mut b, mut n) = ([0u16; 1024], 1024u32);
-        let r = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n);
+        let name = |how| {
+            let (mut b, mut n) = ([0u16; 1024], 1024u32);
+            QueryFullProcessImageNameW(p, how, PWSTR(b.as_mut_ptr()), &mut n).ok()?;
+            Some(String::from_utf16_lossy(&b[..n as usize]))
+        };
+        let now = name(PROCESS_NAME_WIN32);
+        // Another file has its name by now, see `swap.rs`. This is the one it was started by.
+        let gone = now.as_ref().is_some_and(|n| n.contains(r"\$Extend\$Deleted\"));
+        let path = if gone { now.zip(name(PROCESS_NAME_NATIVE)).map(|(now, first)| on_disk(&now, &first)) } else { now };
         let _ = CloseHandle(p);
-        r.ok()?;
-        Some(String::from_utf16_lossy(&b[..n as usize]))
+        path
+    }
+}
+/// `\Device\HarddiskVolume3\Folder\Program.exe` as everybody else calls it. `now` is on the same disk.
+fn on_disk(now: &str, first: &str) -> String {
+    match (now.get(..2), first.splitn(4, '\\').nth(3)) {
+        (Some(disk), Some(rest)) => format!("{disk}\\{rest}"),
+        _ => now.into(),
     }
 }
 /// How many bytes this user may still write there.
@@ -537,54 +593,7 @@ pub fn user_name() -> String {
     std::env::var("USERNAME").unwrap_or_default()
 }
 
-pub mod session {
-    //! Lock, sleep, sign out, restart, shut down.
-    use windows::core::*;
-    use windows::Win32::Foundation::*;
-    use windows::Win32::Security::*;
-    use windows::Win32::System::Power::*;
-    use windows::Win32::System::Shutdown::*;
-    use windows::Win32::System::Threading::*;
-
-    pub fn lock() {
-        unsafe {
-            let _ = LockWorkStation();
-        }
-    }
-    pub fn sign_out() {
-        unsafe {
-            let _ = ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED);
-        }
-    }
-    fn allow() -> Result<()> {
-        unsafe {
-            let mut t = HANDLE::default();
-            OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut t)?;
-            let mut p = TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() };
-            LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut p.Privileges[0].Luid)?;
-            p.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-            let r = AdjustTokenPrivileges(t, false, Some(&p), 0, None, None);
-            let _ = CloseHandle(t);
-            r
-        }
-    }
-    pub fn sleep() {
-        let _ = allow();
-        std::thread::spawn(|| unsafe { SetSuspendState(false, false, false) });
-    }
-    pub fn restart() {
-        let _ = allow();
-        unsafe {
-            let _ = ExitWindowsEx(EWX_REBOOT | EWX_RESTARTAPPS, SHTDN_REASON_FLAG_PLANNED);
-        }
-    }
-    pub fn shut_down() {
-        let _ = allow();
-        unsafe {
-            let _ = ExitWindowsEx(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN, SHTDN_REASON_FLAG_PLANNED);
-        }
-    }
-}
+pub use crate::session;
 
 /// Hand memory that was freed, but kept at hand by the heaps, back to the system.
 pub fn give_back() {
@@ -596,8 +605,63 @@ pub fn give_back() {
     }
 }
 
+/// For some ways of writing, one Chinese and one Japanese, Windows has a library each. It would load that while it holds the lock of all
+/// languages, and a driver of a graphics card asks for the languages while it is loaded itself: then both wait for each other for ever,
+/// and everybody else for them. So the library is there before.
+fn library_for(page: u32) {
+    use windows::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    static THERE: [std::sync::Once; 2] = [const { std::sync::Once::new() }; 2];
+    let (i, name) = match page {
+        54936 => (0, w!("c_g18030.dll")),
+        50220..=50229 => (1, w!("c_is2022.dll")),
+        _ => return,
+    };
+    THERE[i].call_once(|| _ = unsafe { LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32) });
+}
+/// Bytes as text, by the number Windows has for that way of writing. `None`: it does not know it.
+pub fn code_page(page: u32, bytes: &[u8]) -> Option<String> {
+    use windows::Win32::Globalization::{MultiByteToWideChar, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    library_for(page);
+    let turn = |out: Option<&mut [u16]>| unsafe { MultiByteToWideChar(page, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, out) };
+    let mut wide = vec![0u16; usize::try_from(turn(None)).ok().filter(|n| *n > 0)?];
+    let n = turn(Some(&mut wide));
+    (n > 0).then(|| String::from_utf16_lossy(&wide[..n as usize]))
+}
+
 #[cfg(test)]
 mod tests {
+    /// Somebody else is loading a library, and does not get on with it. All ways of writing that a mail may have are read meanwhile.
+    #[test]
+    fn letters_are_read_while_a_library_is_loaded() {
+        const PAGES: [u32; 26] = [54936, 50220, 950, 932, 20932, 949, 874, 20866, 21866, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258, 28593, 28594, 28595, 28596, 28597, 28598, 28599, 28603, 1250];
+        use std::sync::mpsc::channel;
+        windows_core::link!("ntdll.dll" "system" fn LdrLockLoaderLock(flags: u32, how: *mut u32, cookie: *mut usize) -> i32);
+        windows_core::link!("ntdll.dll" "system" fn LdrUnlockLoaderLock(flags: u32, cookie: usize) -> i32);
+        let ((begins, begun), (held, go), (tell, says)) = (channel(), channel(), channel());
+        // It has to be there before: no thread begins or ends meanwhile.
+        let reads = std::thread::spawn(move || {
+            PAGES.into_iter().for_each(super::library_for);
+            begins.send(()).unwrap();
+            go.recv().unwrap();
+            for page in PAGES {
+                tell.send((page, super::code_page(page, b"letters"))).unwrap();
+            }
+            tell.send((0, super::code_page(54936, &[0xC4, 0xE3, 0xBA, 0xC3]))).unwrap();
+        });
+        begun.recv().unwrap();
+        let mut cookie = 0;
+        assert_eq!(unsafe { LdrLockLoaderLock(0, std::ptr::null_mut(), &mut cookie) }, 0);
+        held.send(()).unwrap();
+        let read: Vec<_> = (0..=PAGES.len()).map_while(|_| says.recv_timeout(std::time::Duration::from_secs(5)).ok()).collect();
+        unsafe { LdrUnlockLoaderLock(0, cookie) };
+        reads.join().unwrap();
+        assert_eq!(read.iter().map(|r| r.0).collect::<Vec<_>>(), [&PAGES[..], &[0]].concat(), "the one after the last of them waits for the library");
+        assert!(read[..PAGES.len()].iter().all(|r| r.1.as_deref() == Some("letters")), "{read:?}");
+        assert_eq!(read[PAGES.len()].1.as_deref(), Some("你好"));
+    }
     #[test]
     fn programs_of_windows_are_started_by_their_whole_path() {
         for name in ["explorer.exe", "cmd.exe", "taskmgr.exe", "DisplaySwitch.exe", "powershell.exe"] {
@@ -609,7 +673,7 @@ mod tests {
     }
     #[test]
     fn nothing_is_started_from_our_own_folder_by_its_name() {
-        let base = std::env::temp_dir().join(format!("smooth-path-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("buttersmooth-path-{}", std::process::id()));
         let (own, theirs) = (base.join("own"), base.join("theirs"));
         for d in [&own, &theirs] {
             std::fs::create_dir_all(d).unwrap();
@@ -626,9 +690,9 @@ mod tests {
         use std::path::Path;
         let exe = std::env::current_exe().unwrap();
         assert!(super::is_a_test(&exe), "{exe:?} would work with the folder of the bar somebody uses");
-        assert!(super::is_a_test(Path::new(r"C:\x\target\debug\deps\smooth-99c3becd5ef55843.exe")));
-        for real in ["smooth.exe", "smooth.old.exe", "smooth-0.6.0.exe", "smooth-x86_64-pc-windows.exe", "probe.exe"] {
-            assert!(!super::is_a_test(&Path::new(r"C:\Programs\Smooth").join(real)), "{real}");
+        assert!(super::is_a_test(Path::new(r"C:\x\target\debug\deps\ButterSmooth-99c3becd5ef55843.exe")));
+        for real in ["ButterSmooth.exe", "ButterSmooth.old.exe", "ButterSmooth-0.1.0.exe", "ButterSmooth-x86_64-pc-windows.exe", "probe.exe"] {
+            assert!(!super::is_a_test(&Path::new(r"C:\Programs\ButterSmooth").join(real)), "{real}");
         }
     }
     #[test]
@@ -639,5 +703,18 @@ mod tests {
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+}
+
+#[cfg(test)]
+mod time_tests {
+    /// A server may say any number for when something ends.
+    #[test]
+    fn a_time_beyond_all_measure() {
+        for t in [i64::MAX, i64::MAX / 10_000_000, i64::MIN, -super::EPOCH - 1, 1 << 40] {
+            let back = super::to_local(t);
+            assert!(back == t || (back - t).abs() <= 86_400, "{t}: {back}");
+        }
+        assert!((super::to_local(1_790_000_000) - 1_790_000_000).abs() <= 86_400);
     }
 }

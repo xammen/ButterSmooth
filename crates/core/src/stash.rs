@@ -2,6 +2,7 @@
 use crate::color::Color;
 use crate::i18n::tr;
 use crate::search::fold;
+use crate::secret::{self, Kind, Secret};
 use serde::{Deserialize, Serialize, Serializer};
 use std::time::{Duration, Instant};
 
@@ -50,13 +51,32 @@ pub struct Picture {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StashItem {
     pub id: u64,
+    #[serde(default)]
     pub at: i64,
+    #[serde(default)]
     pub pinned: bool,
     pub kind: StashKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
+    /// What somebody said about it: a password, or none. Without a word it is guessed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<bool>,
+    /// What is seen in place of a password. It is found anew whenever the list is read.
+    #[serde(skip)]
+    pub veil: Option<Veil>,
+}
+
+/// A text with a password in it, as it is shown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Veil {
+    pub kind: Kind,
+    masked: String,
+    /// Nothing but the password, and not something around it.
+    pub whole: bool,
+    /// Somebody wants to see it for a moment.
+    pub lifted: bool,
 }
 
 /// The program something was copied in: what it is called, and where it is, for its icon.
@@ -92,6 +112,8 @@ pub enum Look {
     Link(String, String),
     /// A number or a code, a few signs long.
     Short(String),
+    /// A password, behind dots or not: a letter must not be taken for another.
+    Secret(String),
     /// Written for a machine: every letter is as wide as the others.
     Code,
     Text,
@@ -103,12 +125,39 @@ impl StashItem {
     pub fn face(&self) -> Option<&str> {
         match &self.kind {
             StashKind::Image(p) => Some(p),
-            StashKind::Files(f) => f.iter().find(|f| is_picture(f)).map(String::as_str),
+            StashKind::Files(f) => f.iter().find(|f| is_picture(f) && !is_far(f)).map(String::as_str),
             _ => None,
         }
     }
     pub fn shot(&self) -> bool {
         self.picture.is_some_and(|p| p.shot)
+    }
+    /// The text as it may be seen.
+    pub fn text(&self) -> Option<&str> {
+        match (&self.kind, &self.veil) {
+            (StashKind::Text(_), Some(v)) if !v.lifted => Some(&v.masked),
+            (StashKind::Text(t), _) => Some(t),
+            _ => None,
+        }
+    }
+    /// The same without what somebody is looking at just now.
+    fn covered_text(&self) -> Option<&str> {
+        self.veil.as_ref().map(|v| v.masked.as_str()).or_else(|| self.text())
+    }
+    /// As it looks with its password covered.
+    pub fn covered(mut self) -> StashItem {
+        self.veil.iter_mut().for_each(|v| v.lifted = false);
+        self
+    }
+    /// Look whether this is a password.
+    fn judge(&mut self, masks: bool) {
+        let lifted = self.veil.take().is_some_and(|v| v.lifted);
+        let StashKind::Text(t) = &self.kind else { return };
+        self.veil = found(t, self.secret).filter(|_| masks).map(|s| Veil { kind: s.kind, masked: secret::masked(t, &s), whole: s.parts == secret::whole(t).parts, lifted });
+    }
+    /// Whether other programs had better not keep it. That does not depend on what is shown here.
+    pub fn private(&self) -> bool {
+        self.veil.is_some() || matches!(&self.kind, StashKind::Text(t) if found(t, self.secret).is_some())
     }
     /// The address, when the text is nothing else.
     pub fn link(&self) -> Option<&str> {
@@ -128,9 +177,11 @@ impl StashItem {
         }
         match &self.kind {
             StashKind::Code { code, .. } => Look::Short(code.clone()),
-            StashKind::Text(t) => {
-                let t = t.trim();
-                if let Some(l) = self.link() {
+            StashKind::Text(_) => {
+                let t = self.text().unwrap_or_default().trim();
+                if self.veil.as_ref().is_some_and(|v| v.whole) {
+                    Look::Secret(t.into())
+                } else if let Some(l) = self.link() {
                     let (site, path) = site(l);
                     Look::Link(site, path)
                 } else if let Some(c) = color(t) {
@@ -149,7 +200,7 @@ impl StashItem {
     /// The beginning of a text in one line.
     pub fn line(&self) -> String {
         let t = match &self.kind {
-            StashKind::Text(t) => t,
+            StashKind::Text(_) => self.text().unwrap_or_default(),
             StashKind::Code { code, .. } => code,
             _ => return String::new(),
         };
@@ -167,11 +218,11 @@ impl StashItem {
             Sort::Kept => self.pinned,
         }
     }
-    /// What a search looks through.
+    /// What a search looks through. Of a password only what can be seen, or it could be guessed letter by letter.
     fn words(&self) -> String {
         const FAR: usize = 20_000;
         let mut t = match &self.kind {
-            StashKind::Text(t) => t.chars().take(FAR).collect(),
+            StashKind::Text(_) => self.covered_text().unwrap_or_default().chars().take(FAR).collect(),
             StashKind::Files(f) => f.iter().flat_map(|f| [f.as_str(), "\n"]).collect(),
             StashKind::Code { code, from } => format!("{code}\n{from}\ncode\n{}", tr("Code")),
             StashKind::Image(_) => String::new(),
@@ -184,6 +235,11 @@ impl StashItem {
         }
         if self.link().is_some() {
             t += &format!("\nlink\n{}", tr("Link"));
+        }
+        match self.veil.as_ref().map(|v| v.kind) {
+            Some(Kind::Password) => t += &format!("\npassword\n{}", tr("Password")),
+            Some(Kind::Key) => t += &format!("\nkey\n{}\npassword\n{}", tr("Secret key"), tr("Password")),
+            None => {}
         }
         if let Some(s) = &self.source {
             t += &format!("\n{}", s.name);
@@ -203,6 +259,15 @@ impl StashItem {
     }
     fn is_image(&self) -> bool {
         matches!(self.kind, StashKind::Image(_))
+    }
+}
+
+/// `said`: what somebody has said about it.
+fn found(t: &str, said: Option<bool>) -> Option<Secret> {
+    match said {
+        Some(false) => None,
+        Some(true) => secret::find(t).or_else(|| Some(secret::whole(t))),
+        None => secret::find(t),
     }
 }
 
@@ -322,6 +387,17 @@ fn is_code(t: &str) -> bool {
     signs >= 3 || ends > 0 && signs >= 1 && ends * 3 >= lines.len() || lines.len() >= 3 && ends * 2 >= lines.len()
 }
 
+/// Is this file on another computer, by its name? To look into it would mean to knock there and say who we are, and to wait for an answer.
+/// A drive with a letter of its own is one somebody has connected.
+pub fn is_far(path: &str) -> bool {
+    let p = path.replace('/', "\\");
+    let Some(rest) = p.strip_prefix(r"\\") else { return false };
+    match rest.strip_prefix(r"?\").or_else(|| rest.strip_prefix(r".\")) {
+        // `\\?\C:\…` is on this computer.
+        Some(own) => own.as_bytes().get(1) != Some(&b':'),
+        None => true,
+    }
+}
 /// Is this file a picture, by its name?
 pub fn is_picture(path: &str) -> bool {
     let end = path.rsplit(['\\', '/']).next().and_then(|n| n.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase());
@@ -332,8 +408,9 @@ pub fn is_picture(path: &str) -> bool {
 /// through helpers; for those `keys` counts, the seconds since the keys for a screenshot were pressed.
 pub fn is_shot(program: &str, keys: Option<u64>) -> bool {
     let p = program.rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase();
-    let p = p.strip_suffix(".exe").unwrap_or(&p);
-    const TAKERS: [&str; 16] = [
+    // `snow_shot` in one version, `snowshot` in another.
+    let p = p.strip_suffix(".exe").unwrap_or(&p).replace(['-', '_', ' '], "");
+    const TAKERS: [&str; 18] = [
         "snippingtool",
         "screenclippinghost",
         "screensketch",
@@ -345,6 +422,8 @@ pub fn is_shot(program: &str, keys: Option<u64>) -> bool {
         "snagit",
         "snipaste",
         "pixpin",
+        "snowshot",
+        "sniplite",
         "ksnip",
         "gyazo",
         "monosnap",
@@ -352,18 +431,22 @@ pub fn is_shot(program: &str, keys: Option<u64>) -> bool {
         "winsnap",
     ];
     const HELPERS: [&str; 7] = ["", "explorer", "csrss", "svchost", "dllhost", "shellexperiencehost", "applicationframehost"];
-    TAKERS.iter().any(|t| p.starts_with(t)) || HELPERS.contains(&p) && keys.is_some_and(|s| s <= 60)
+    TAKERS.iter().any(|t| p.starts_with(t)) || HELPERS.contains(&p.as_str()) && keys.is_some_and(|s| s <= 60)
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Stash {
     #[serde(serialize_with = "lasting")]
     pub items: Vec<StashItem>,
+    #[serde(default)]
     next: u64,
     /// Picture files of what has been deleted and can still be brought back. Written down with the list, so that they
     /// go even if the program ends before their time has come.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     trash: Vec<String>,
+    /// Passwords are covered.
+    #[serde(skip)]
+    masks: bool,
 }
 
 /// What was deleted in one go, each with how many stood behind it.
@@ -403,8 +486,11 @@ impl Stash {
         let mut new = match self.items.iter().position(|x| x.kind == kind) {
             Some(i) => self.items.remove(i),
             None => {
-                self.next += 1;
-                StashItem { id: self.next, at, pinned: false, kind, picture: None, source: None }
+                // The number may be missing in the file, and two things must not have the same.
+                self.number();
+                let mut new = StashItem { id: self.next, at, pinned: false, kind, picture: None, source: None, secret: None, veil: None };
+                new.judge(self.masks);
+                new
             }
         };
         new.at = at;
@@ -428,6 +514,59 @@ impl Stash {
                 _ => return images(&gone),
             }
         }
+    }
+
+    // Passwords.
+
+    /// Look through all of them, and cover what is a password from now on, or nothing.
+    pub fn judge(&mut self, masks: bool) {
+        self.masks = masks;
+        self.items.iter_mut().for_each(|i| i.judge(masks));
+    }
+    /// Somebody knows better, and that is remembered.
+    pub fn say(&mut self, id: u64, secret: bool) {
+        let masks = self.masks;
+        if let Some(i) = self.items.iter_mut().find(|i| i.id == id && matches!(i.kind, StashKind::Text(_))) {
+            // Where the guess is the same there is nothing to remember.
+            i.secret = Some(secret).filter(|s| *s != matches!(&i.kind, StashKind::Text(t) if secret::find(t).is_some()));
+            i.veil = None;
+            i.judge(masks);
+        }
+    }
+    /// Show it, or no longer. True if there is something to show.
+    pub fn lift(&mut self, id: u64) -> bool {
+        let veil = self.items.iter_mut().find(|i| i.id == id).and_then(|i| i.veil.as_mut());
+        veil.map(|v| v.lifted ^= true).is_some()
+    }
+    /// All are covered again. True if one was not.
+    pub fn cover(&mut self) -> bool {
+        let up = self.items.iter_mut().filter_map(|i| i.veil.as_mut()).filter(|v| v.lifted);
+        up.map(|v| v.lifted = false).count() > 0
+    }
+    /// The passwords that are older than `age` seconds go, but for those that are kept. True if there were any.
+    pub fn forget_secrets(&mut self, age: i64, now: i64) -> bool {
+        let n = self.items.len();
+        self.items.retain(|i| i.pinned || i.veil.is_none() || i.at.saturating_add(age) > now);
+        self.items.len() < n
+    }
+    /// When the oldest of them was copied.
+    pub fn oldest_secret(&self) -> Option<i64> {
+        self.items.iter().filter(|i| !i.pinned && i.veil.is_some()).map(|i| i.at).min()
+    }
+
+    /// A number that nothing in the list has, whatever the file said.
+    fn number(&mut self) {
+        self.next = self.items.iter().map(|i| i.id).fold(self.next, u64::max) + 1;
+    }
+    /// What another list has besides, as if it had been copied after this one.
+    pub fn add(&mut self, other: Stash) {
+        for i in other.items.into_iter().rev().filter(|i| !i.passing()) {
+            if !self.items.iter().any(|x| x.kind == i.kind) {
+                self.number();
+                self.items.insert(0, StashItem { id: self.next, ..i });
+            }
+        }
+        self.trash.extend(other.trash);
     }
     pub fn get(&self, id: u64) -> Option<&StashItem> {
         self.items.iter().find(|i| i.id == id)
@@ -477,6 +616,10 @@ impl Stash {
         });
         texts.collect::<Option<Vec<_>>>().filter(|t| !t.is_empty()).map(|t| t.join("\r\n"))
     }
+    /// Whether one of these is nobody's business.
+    pub fn private(&self, ids: &[u64]) -> bool {
+        ids.iter().filter_map(|id| self.get(*id)).any(|i| i.private() || matches!(i.kind, StashKind::Code { .. }))
+    }
     /// Put them back where they were. What has been copied again since stays where it is now.
     pub fn restore(&mut self, removed: Removed) {
         for (behind, item) in removed.0.into_iter().rev() {
@@ -521,6 +664,27 @@ fn images(v: &[StashItem]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nobody_knocks_at_another_computer() {
+        for far in [r"\\srv\share\a.png", "//srv/share/a.png", r"\/srv\a.png", r"\\?\UNC\srv\share\a.png", r"\\.\UNC\srv\a.png", r"\\1.2.3.4@80\a.png"] {
+            assert!(is_far(far), "{far}");
+        }
+        for near in [r"C:\a.png", r"\\?\C:\a.png", r"Z:\photos\a.png", "Microsoft.App_x!App", "", r"\a.png"] {
+            assert!(!is_far(near), "{near}");
+        }
+        let item = |f: &[&str]| StashItem { id: 1, at: 0, pinned: false, kind: StashKind::Files(f.iter().map(|f| f.to_string()).collect()), picture: None, source: None, secret: None, veil: None };
+        assert_eq!((item(&[r"\\srv\a.png"]).face(), item(&[r"\\srv\a.png"]).look()), (None, Look::Files));
+        assert_eq!(item(&[r"\\srv\a.png", r"C:\b.png"]).face(), Some(r"C:\b.png"));
+    }
+    #[test]
+    fn a_number_is_never_given_twice() {
+        let mut s: Stash = serde_json::from_str(r#"{"items":[{"id":7,"kind":{"Text":"a"}}]}"#).unwrap();
+        s.push(StashKind::Text("b".into()), 1, None);
+        assert_eq!(s.items.iter().map(|i| i.id).collect::<Vec<_>>(), [8, 7]);
+        let mut s: Stash = serde_json::from_str(r#"{"items":[{"id":7,"kind":{"Text":"a"}}]}"#).unwrap();
+        s.add(serde_json::from_str(r#"{"items":[{"id":1,"kind":{"Text":"b"}}]}"#).unwrap());
+        assert_eq!(s.items.iter().map(|i| i.id).collect::<Vec<_>>(), [8, 7]);
+    }
     #[test]
     fn one_flight_per_capture_not_one_per_clipboard_message() {
         let mut offers = ShotOffers::default();
@@ -664,7 +828,7 @@ mod tests {
     }
     #[test]
     fn knows_what_it_is() {
-        let of = |k| StashItem { id: 1, at: 0, pinned: false, kind: k, picture: None, source: None };
+        let of = |k| StashItem { id: 1, at: 0, pinned: false, kind: k, picture: None, source: None, secret: None, veil: None };
         assert_eq!(of(text(" https://a.example/x \n")).link(), Some("https://a.example/x"));
         assert_eq!(of(text("see https://a.example/x")).link(), None);
         assert!(of(text("#7aa2f7")).color().is_some() && of(text("#7aa2f")).color().is_none() && of(text("#general")).color().is_none());
@@ -674,7 +838,7 @@ mod tests {
     }
     #[test]
     fn every_kind_has_its_face() {
-        let look = |t: &str| StashItem { id: 1, at: 0, pinned: false, kind: text(t), picture: None, source: None }.look();
+        let look = |t: &str| StashItem { id: 1, at: 0, pinned: false, kind: text(t), picture: None, source: None, secret: None, veil: None }.look();
         let link = |a: &str, b: &str| Look::Link(a.into(), b.into());
         assert_eq!(look("https://www.rust-lang.org/learn"), link("rust-lang.org", "/learn"));
         assert_eq!(look("https://a.example/"), link("a.example", ""));
@@ -711,7 +875,8 @@ mod tests {
         ] {
             assert_eq!(look(t), Look::Text, "{t}");
         }
-        let files = |f: &[&str]| StashItem { id: 1, at: 0, pinned: false, kind: StashKind::Files(f.iter().map(|f| f.to_string()).collect()), picture: None, source: None }.look();
+        let files =
+            |f: &[&str]| StashItem { id: 1, at: 0, pinned: false, kind: StashKind::Files(f.iter().map(|f| f.to_string()).collect()), picture: None, source: None, secret: None, veil: None }.look();
         assert_eq!((files(&["a.pdf"]), files(&["a.png"]), files(&["a.png", "b.png"])), (Look::Files, Look::Picture, Look::Files));
     }
     #[test]
@@ -719,6 +884,12 @@ mod tests {
         for (program, keys, is) in [
             (r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch\SnippingTool\SnippingTool.exe", None, true),
             ("ShareX.exe", None, true),
+            // It has changed its name from one version to the next.
+            (r"C:\Program Files\Snow Shot\snowshot.exe", None, true),
+            (r"C:\Program Files\Snow Shot\bin\snow_shot.exe", None, true),
+            ("snow_shot_mini.exe", None, true),
+            ("SnipLite.exe", None, true),
+            ("sniplite_2.0_full.exe", None, true),
             (r"C:\Windows\explorer.exe", Some(3), true),
             ("", Some(60), true),
             ("", Some(61), false),
@@ -747,5 +918,94 @@ mod tests {
         let s: Stash = serde_json::from_str(r#"{"items":[{"id":7,"at":5,"pinned":true,"kind":{"Image":"x.png"}}],"next":7}"#).unwrap();
         assert_eq!((s.items[0].picture, s.items[0].pinned), (None, true));
         assert!(!serde_json::to_string(&s).unwrap().contains("picture"));
+    }
+
+    fn full(t: &[&str]) -> Stash {
+        let mut s = Stash::default();
+        s.judge(true);
+        t.iter().enumerate().for_each(|(n, t)| drop(s.push(text(t), n as i64 * 100, None)));
+        s
+    }
+    #[test]
+    fn a_password_is_seen_nowhere() {
+        let mut s = full(&["xK9#mP2$vLq8", "Bonjour", "https://anna:tulipe99@db.example.org/x"]);
+        let i = s.items[2].clone();
+        assert!(matches!(i.look(), Look::Secret(t) if t == "xK9••••••••"));
+        assert!(!i.line().contains("#m") && !i.text().unwrap().contains("#m"));
+        assert_eq!(i.kind, text("xK9#mP2$vLq8"), "it is pasted as it is");
+        assert!(!s.items[0].line().contains("lipe") && matches!(s.items[0].look(), Look::Link(site, _) if site == "db.example.org"));
+        // Looked at for a moment.
+        assert!(s.lift(i.id) && s.get(i.id).unwrap().line() == "xK9#mP2$vLq8");
+        assert!(!s.get(i.id).unwrap().clone().covered().line().contains("#m"));
+        assert!(s.cover() && !s.cover() && !s.get(i.id).unwrap().line().contains("#m"));
+        assert!(!s.lift(s.items[1].id) && !s.lift(999));
+        // Without the masks everything is as it was, but others are still asked not to keep it.
+        s.judge(false);
+        assert!(s.items[1].veil.is_none() && s.get(i.id).unwrap().line() == "xK9#mP2$vLq8" && s.private(&[i.id]) && !s.private(&[s.items[1].id]));
+    }
+    #[test]
+    fn a_search_does_not_tell_what_it_is() {
+        let mut s = full(&["xK9#mP2$vLq8", "le mot juste"]);
+        let id = s.items[1].id;
+        for lifted in [false, true] {
+            for q in ["xk9#", "#mp", "vlq8", "8", "$"] {
+                assert!(s.find(q, Sort::All).is_empty(), "{q}");
+            }
+            assert_eq!((s.find("xk9", Sort::All), s.find("password", Sort::All)), (vec![id], vec![id]), "{lifted}");
+            s.lift(id);
+        }
+        assert_eq!(s.find("", Sort::Texts).len(), 2);
+    }
+    #[test]
+    fn who_copied_it_knows_better() {
+        let mut s = full(&["xK9#mP2$vLq8", "Ada Lovelace"]);
+        let (word, name) = (s.items[1].id, s.items[0].id);
+        s.say(word, false);
+        s.say(name, true);
+        let there = |s: &Stash| (s.get(word).unwrap().veil.is_none(), s.get(name).unwrap().line());
+        assert_eq!(there(&s), (true, "Ada••••••••".to_string()));
+        // It is remembered with the entry, also when the same is copied again.
+        let mut s: Stash = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        s.judge(true);
+        s.push(text("xK9#mP2$vLq8"), 900, None);
+        assert_eq!(there(&s), (true, "Ada••••••••".to_string()));
+        assert!(!s.private(&[word]) && s.private(&[word, name]));
+        // Back to what it would be anyway: nothing is written down.
+        s.say(word, true);
+        s.say(name, false);
+        assert!(!serde_json::to_string(&s).unwrap().contains("secret") && s.items.iter().all(|i| i.secret.is_none()));
+        assert!(s.get(word).unwrap().veil.is_some());
+    }
+    #[test]
+    fn passwords_are_forgotten_and_nothing_else() {
+        let mut s = full(&["xK9#mP2$vLq8", "Bonjour", "Rk9$2vTqLm4!", "Word2024!"]);
+        s.items[1].pinned = true;
+        assert_eq!(s.oldest_secret(), Some(0));
+        assert!(!s.forget_secrets(3600, 3599) && s.forget_secrets(3600, 3600));
+        assert_eq!((s.items.len(), s.oldest_secret()), (3, Some(300)));
+        assert!(s.forget_secrets(3600, 90_000) && s.items.len() == 2 && s.oldest_secret().is_none());
+        assert!(!s.forget_secrets(i64::MAX, i64::MAX));
+    }
+    /// The list opens at a key: 500 of them must not be felt.
+    #[test]
+    fn five_hundred_are_judged_in_no_time() {
+        let mut s = Stash::default();
+        let long = "Le port ferme à 19 h, passez avant avec les deux jeux de clés. ".repeat(60);
+        for n in 0..500 {
+            let t = match n % 5 {
+                0 => format!("xK9#mP2$vL{n}"),
+                1 => format!("{long}{n}"),
+                2 => format!("https://example.org/a/{n}?b=c"),
+                3 => format!("let x{n} = foo.bar(baz)[{n}];"),
+                _ => format!("Bonjour {n}"),
+            };
+            s.items.push(StashItem { id: n, at: 0, pinned: false, kind: text(&t), picture: None, source: None, secret: None, veil: None });
+        }
+        let t = Instant::now();
+        s.judge(true);
+        let took = t.elapsed();
+        println!("500 entries, 100 of them long: {took:?}");
+        assert_eq!(s.items.iter().filter(|i| i.veil.is_some()).count(), 100);
+        assert!(took < Duration::from_millis(400));
     }
 }

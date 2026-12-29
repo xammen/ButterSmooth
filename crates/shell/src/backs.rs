@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What somebody has put over Start: bringing it along, cutting it by hand, and what is shown of it.
 //!
 //! Reading a file and making our copy of it happen in a process of their own (`platform/projector.rs`), and so does a film
@@ -15,6 +16,7 @@ use smooth_compose::Bitmap;
 use smooth_core::backdrop::{self as plan, Cut, End, Own, Part, Seen, Veil};
 use smooth_core::color::Color;
 use smooth_core::config::{Band, Start};
+use smooth_core::writer::DISK;
 use smooth_core::{store, Rect};
 use smooth_platform::clipboard::{self, Clip};
 use smooth_platform::footage::{fit, Info, Why};
@@ -258,9 +260,8 @@ impl App {
     fn save_backs(&self) {
         // One without its copy is not there yet.
         let b = &self.st.backs;
-        let all: Vec<&Own> = b.all.iter().filter(|o| !b.fresh.contains_key(&o.id)).collect();
-        let _ = std::fs::create_dir_all(folder());
-        let _ = store::save(&list(), &all);
+        let all: Vec<Own> = b.all.iter().filter(|o| !b.fresh.contains_key(&o.id)).cloned().collect();
+        DISK.keep(list(), all);
     }
 
     // In Start.
@@ -333,22 +334,20 @@ impl App {
             }
         }
     }
-    /// What is copied is a file or a picture: it is brought along. Returns whether it was.
-    pub fn paste_back(&mut self) -> bool {
+    /// What is copied is a file or a picture: it is brought along.
+    pub fn paste_back(&mut self) {
         let png = |p: &dyn Fn(&Path) -> bool| {
             let _ = std::fs::create_dir_all(folder());
             let path = folder().join(format!("pasted{:x}.png", util::now() as u64 * 1000 + number()));
             p(&path).then(|| path.to_string_lossy().into_owned())
         };
-        let files = match clipboard::read(self.link_host()) {
+        let read = move |host| match clipboard::read(host) {
             Some(Clip::Files(v)) => v,
             Some(Clip::Image(p)) => png(&|at| image::save_png(at, &p).is_ok()).into_iter().collect(),
             Some(Clip::Png(b)) => png(&|at| std::fs::write(at, &b).is_ok()).into_iter().collect(),
             _ => vec![],
         };
-        let some = !files.is_empty();
-        self.bring_backs(files);
-        some
+        self.ask_clipboard(read, |a, files| a.bring_backs(files));
     }
     /// Files were chosen, dropped or pasted: the first is cut now, the others after it.
     pub fn bring_backs(&mut self, files: Vec<String>) {
@@ -581,6 +580,7 @@ impl App {
                 b.making.remove(id);
                 b.fresh.remove(id);
                 // What there was of it before is still in the list on the disk.
+                DISK.settle(&list(), Duration::from_secs(1));
                 let was = plan::sound(store::load(&list())).into_iter().find(|w| w.id == *id);
                 b.said = Some((why, name));
                 match was {
@@ -704,7 +704,8 @@ impl App {
     /// The keys while a picture is cut, unless a button has the keyboard. Returns whether that was one of them.
     pub fn crop_key(&mut self, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
         if ctrl && k == VK_V && self.st.field.is_none() && matches!(self.settings_page(), Some(Page::Search | Page::Crop)) {
-            return self.paste_back();
+            self.paste_back();
+            return true;
         }
         if self.settings_page() != Some(Page::Crop) {
             return false;
@@ -777,7 +778,7 @@ pub fn says(why: Why) -> &'static str {
 }
 
 /// All of it in the whole program, on a pretended screen far off the desktop, with files somebody has to bring:
-/// `SMOOTH_HOME=<new folder> SMOOTH_SHOTS=<folder> SMOOTH_MEDIA=<folder> SMOOTH_PROGRAM=<smooth.exe>
+/// `SMOOTH_HOME=<new folder> SMOOTH_SHOTS=<folder> SMOOTH_MEDIA=<folder> SMOOTH_PROGRAM=<ButterSmooth.exe>
 /// cargo test -p smooth-shell a_picture_of_ones_own -- --ignored`.
 #[cfg(test)]
 mod tests {
@@ -793,7 +794,7 @@ mod tests {
 
     #[test]
     fn start_wears_what_was_chosen_or_the_wallpaper() {
-        let look = util::SystemLook { dark: true, transparency: true, animations: false, h24: true, language: "en", accent: None };
+        let look = util::SystemLook { dark: true, transparency: true, animations: false, h24: true, language: "en", accent: None, text: 1.0 };
         let mut st = State::new(Config::default(), look);
         assert!(st.wearing().is_none() && st.band_wallpaper());
         st.backs.all = ["a", "b", "c"].map(|id| Own { id: id.into(), ..Default::default() }).to_vec();
@@ -901,7 +902,7 @@ mod tests {
         t.a.run_for(500);
         Some((t, queue))
     }
-    /// `target/fast/smooth.exe` as SMOOTH_PROGRAM, and a folder for each of the others.
+    /// `target/fast/ButterSmooth.exe` as SMOOTH_PROGRAM, and a folder for each of the others.
     #[test]
     #[ignore = "needs a desktop, and pictures to try it with"]
     fn a_picture_of_ones_own() {

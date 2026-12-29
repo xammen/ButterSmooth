@@ -10,7 +10,7 @@ use std::fmt;
 /// `web::get` goes along. An answer that speaks of any other name than this one is no release for us.
 pub const REPO: &str = "xammen/ButterSmooth";
 /// The file of a release that is the program.
-const FILE: &str = "smooth.exe";
+const FILE: &str = "ButterSmooth.exe";
 /// Nothing this program has a reason to be bigger than.
 pub const LARGEST: u64 = 64 << 20;
 /// More text than this is not about a new version any more.
@@ -186,6 +186,9 @@ pub struct Memory {
     pub spoken: u8,
     pub pointed: bool,
     pub hushed: bool,
+    /// The numbers in here are those of ButterSmooth, which begin with 0.1.0. Before that they were counted on from the program it was
+    /// made from, and went up to 0.7: next to those every version of ours would look old.
+    pub anew: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
@@ -193,6 +196,14 @@ pub enum News {
     Failed(String),
 }
 impl Memory {
+    /// To be asked wherever it is read. What was noted about numbers of before is forgotten, but not that somebody was here: they
+    /// hear what is new.
+    pub fn renumbered(self) -> Memory {
+        if self.anew {
+            return self;
+        }
+        Memory { ran: if self.ran.is_empty() { self.ran } else { Version::default().to_string() }, anew: true, ..Default::default() }
+    }
     /// Nothing of this program has ever run here.
     pub fn first(&self) -> bool {
         self.ran.is_empty()
@@ -266,9 +277,9 @@ mod tests {
             "tag_name": "v0.3.0", "published_at": "2027-01-10T09:12:44Z", "draft": false, "prerelease": false, "html_url": "https://github.com/xammen/ButterSmooth/releases/tag/v0.3.0",
             "body": "## New\r\n\r\n- **Updates** from the [program](https://x.y/z) itself,\r\n  with `notes`\r\n* Second\r\n\r\nThanks!\r\n",
             "assets": [{
-                "name": "smooth.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+                "name": "ButterSmooth.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
                 "url": "https://api.github.com/repos/xammen/ButterSmooth/releases/assets/1",
-                "browser_download_url": "https://github.com/xammen/ButterSmooth/releases/download/v0.3.0/smooth.exe",
+                "browser_download_url": "https://github.com/xammen/ButterSmooth/releases/download/v0.3.0/ButterSmooth.exe",
             }],
         });
         change(&mut v);
@@ -304,14 +315,14 @@ mod tests {
     #[test]
     fn not_a_release() {
         assert_eq!(answer(|v| v["prerelease"] = true.into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["name"] = "smooth-arm64.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["name"] = "ButterSmooth-arm64.exe".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["digest"] = Value::Null), None);
         assert_eq!(answer(|v| v["assets"][0]["digest"] = "sha256:12".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["size"] = (1u64 << 40).into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/xammen/ButterSmooth-shell/releases/download/v0.3.0/smooth.exe".into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/xammen/ButterSmooth/releases/download/v0.3.0/smooth.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/xammen/ButterSmooth-shell/releases/download/v0.3.0/ButterSmooth.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/xammen/ButterSmooth/releases/download/v0.3.0/ButterSmooth.exe".into()), None);
         // The program this one was forked from must not replace it.
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/fursonek/smooth/releases/download/v0.3.0/smooth.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/fursonek/smooth/releases/download/v0.3.0/ButterSmooth.exe".into()), None);
         // What a copy hears that still knows the repository by the name it had before, or the other way round: nothing new, and no harm.
         for k in ["url", "browser_download_url"] {
             assert_eq!(answer(|v| v["assets"][0][k] = v["assets"][0][k].as_str().unwrap().replace(REPO, "xammen/before").into()), None, "{k}");
@@ -357,6 +368,23 @@ mod tests {
         let mut old: Memory = serde_json::from_str(r#"{"ran": "0.5.0", "told": "0.6.0", "failed": ""}"#).unwrap();
         assert_eq!(old.begin(Version(0, 6, 0), false, 1), Some(News::Updated));
         assert!(old.unread && old.came_from() == Some(Version(0, 5, 0)));
+    }
+    /// Everything 0.7.0 can have noted: that it ran, that a newer one was offered, spoken of, taken back.
+    #[test]
+    fn the_numbers_began_anew() {
+        let old = r#"{"ran":"0.7.0","told":"0.8.0","failed":"0.8.0","bad":"0.7.1","from":"0.6.0","unread":true,"when":5,"spoken":3,"pointed":true,"hushed":true}"#;
+        let mut m = serde_json::from_str::<Memory>(old).unwrap().renumbered();
+        assert!(!m.first());
+        assert_eq!(m.begin(Version(0, 1, 0), true, 9), Some(News::Updated), "and not that 0.8.0 has failed");
+        assert_eq!(m.papers(Version(0, 1, 0)).iter().map(|p| p.version).collect::<Vec<_>>(), [Version(0, 1, 0)]);
+        assert!(m.seen() && m.begin(Version(0, 1, 0), true, 9).is_none() && !m.unread, "once");
+        for next in [Version(0, 1, 1), Version(0, 7, 1), Version(0, 8, 0)] {
+            assert!(m.tell(next) && m.fine(next) && !m.hushed && m.spoken == 0, "{next}");
+        }
+        // From then on they count.
+        let kept: Memory = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert!(kept.clone().renumbered() == kept && !kept.clone().tell(Version(0, 8, 0)));
+        assert!(Memory::default().renumbered().first(), "nobody was here");
     }
     /// The new one has written down that it was here, and then it was taken back.
     #[test]

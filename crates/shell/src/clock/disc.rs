@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Le grand disque: the edge of a large disc that turns under a needle that stands still, as on an old radio. The outer scale
 //! has the seconds, the inner one the minutes, and what comes under the needle grows and lights up.
 use super::round::{at, fan};

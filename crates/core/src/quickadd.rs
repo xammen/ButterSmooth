@@ -76,7 +76,7 @@ impl Time {
         }
         t.sure = true;
         if let Some(m) = rest.strip_prefix([':', '.']) {
-            t.m = Some(m.parse().ok().filter(|_| m.len() == 2)?);
+            t.m = Some(m.parse().ok().filter(|_| m.len() == 2 && m.bytes().all(|c| c.is_ascii_digit()))?);
             t.dotted = rest.starts_with('.') && pm.is_none();
             return Some(t);
         }
@@ -121,7 +121,8 @@ fn time_at(say: Say, low: &[String], at: usize) -> Option<(i64, usize, bool)> {
     i += before.map_or(0, |h| h.1);
     let mut t = Time::read(say, low.get(i)?)?;
     i += 1;
-    if low.get(i).is_some_and(|w| say.iter().flat_map(|s| &s.clock).any(|c| means(say, w, c))) {
+    // "5 часов дня" is one phrase for the part of the day.
+    if half(i).is_none() && low.get(i).is_some_and(|w| say.iter().flat_map(|s| &s.clock).any(|c| means(say, w, c))) {
         // "15 Uhr", or "15.30 Uhr"
         (t.sure, t.open, t.dotted) = (true, t.m.is_none(), false);
         i += 1;
@@ -132,6 +133,8 @@ fn time_at(say: Say, low: &[String], at: usize) -> Option<(i64, usize, bool)> {
             i += 1;
         }
     }
+    // In front of a mere number "am" is an ordinary word: "Arzt am 3 Mai", "I am 5 minutes late".
+    let before = before.filter(|_| t.sure || low[at] != "am");
     let after = half(i).filter(|_| before.is_none() && t.pm.is_none());
     i += after.map_or(0, |h| h.1);
     t.pm = t.pm.or(before.or(after).map(|h| h.0));
@@ -190,23 +193,29 @@ fn repeat_at(say: Say, low: &[String], at: usize) -> Option<(Repeat, Option<usiz
     let day = is(day).or_else(|| is(day.strip_suffix('s')?))?;
     Some((Repeat::new(Often::Weekly, 1), Some(day), n + 1))
 }
-/// `5`, `5th`, `1er`
+/// `5`, `5th`, `1er`, `1º`
 fn day_number(tok: &str) -> Option<u8> {
     let n = tok.bytes().take_while(u8::is_ascii_digit).count();
     let d = tok[..n].parse().ok().filter(|d| (1..=31).contains(d))?;
-    ["", "st", "nd", "rd", "th", "er", "."].contains(&&tok[n..]).then_some(d)
+    ["", "st", "nd", "rd", "th", "er", "º", "°", "."].contains(&&tok[n..]).then_some(d)
 }
-/// "5 janvier", "January 5th", and the year if it is said. Without one the next that comes.
+/// "5 janvier", "5 de enero", "January 5th", and the year if it is said. Without one the next that comes.
 fn date_at(say: Say, low: &[String], at: usize, today: Date) -> Option<(Date, usize)> {
     let month = |i: usize| low.get(i).and_then(|t| say.iter().find_map(|w| w.months.iter().position(|m| m.to_lowercase() == *t))).map(|m| m as u8 + 1);
     let day = |i: usize| low.get(i).and_then(|t| day_number(t));
-    let (d, m) = day(at).zip(month(at + 1)).or_else(|| day(at + 1).zip(month(at)))?;
+    // The word between them, if there is one.
+    let of = |i: usize| phrase(say, |w| &w.from, low, i).unwrap_or(0);
+    let (d, m, n) = match day(at).zip(month(at + 1 + of(at + 1))) {
+        Some((d, m)) => (d, m, 2 + of(at + 1)),
+        None => (day(at + 1)?, month(at)?, 2),
+    };
     let real = |y: i32| Some(Date::new(y, m, d)).filter(|x| x.d <= x.month_len());
-    if let Some(y) = low.get(at + 2).filter(|t| t.len() == 4).and_then(|t| t.parse().ok()).filter(|y| (2000..2200).contains(y)) {
-        return Some((real(y)?, 3));
+    let year = at + n + of(at + n);
+    if let Some(y) = low.get(year).filter(|t| t.len() == 4).and_then(|t| t.parse().ok()).filter(|y| (2000..2200).contains(y)) {
+        return Some((real(y)?, year + 1 - at));
     }
     // The 29th of February may be years away.
-    Some(((today.y..today.y + 9).filter_map(real).find(|x| *x >= today)?, 2))
+    Some(((today.y..today.y + 9).filter_map(real).find(|x| *x >= today)?, n))
 }
 
 /// A short form is a day after a joiner ("on sat", "w pt"), or when it is not the first word and nothing but a time follows
@@ -239,13 +248,58 @@ fn day_at(say: Say, low: &[String], at: usize, today: Date) -> Option<(Date, usi
     near.chain(named).max_by_key(|d| d.1)
 }
 
+/// `12月24日` at the beginning as two words, and how much of the text that is.
+fn month_day(w: &Words, text: &str) -> Option<(String, usize)> {
+    let month = w.months.iter().find(|m| text.starts_with(**m))?;
+    let tail = &text[month.len()..];
+    let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+    let day = &tail[..digits];
+    day_number(day)?;
+    let sign = ["日", "号", "號"].iter().find(|s| tail[digits..].starts_with(**s)).map_or(0, |s| s.len());
+    Some((format!("{month} {day} "), month.len() + digits + sign))
+}
+/// `每天`, `每2周` and `每周一` at the beginning as words of their own, and how much of the text that is.
+fn repeats(w: &Words, text: &str) -> Option<(String, usize)> {
+    let longest = |of: &mut dyn Iterator<Item = &&'static str>, t: &str| of.filter(|p| t.starts_with(**p)).map(|p| p.len()).max();
+    let every = longest(&mut w.every.iter(), text)?;
+    let digits = text[every..].bytes().take_while(u8::is_ascii_digit).count();
+    let of = every + digits;
+    let what = longest(&mut w.units.iter().chain(&w.days).flatten(), &text[of..])?;
+    let number = if digits > 0 { format!("{} ", &text[every..of]) } else { String::new() };
+    Some((format!("{} {number}{} ", &text[..every], &text[of..of + what]), of + what))
+}
+
 /// Puts spaces behind a day and a time that some languages write together with the rest: `明日の15時に歯医者`, `明天下午3点看牙医`.
 /// Only at the beginning, or it would find some inside of words.
 fn apart(w: &'static Words, part: &str) -> String {
     let mut out = String::new();
     let mut rest = part;
     let half = |t: &str| w.am.iter().chain(&w.pm).filter(|h| t.starts_with(**h)).map(|h| h.len()).max();
+    // The day of a month and what repeats come first, as in `12月24日下午3点` and `每周一18:30`.
+    if let Some((words, end)) = month_day(w, rest).or_else(|| repeats(w, rest)) {
+        out += &words;
+        rest = &rest[end..];
+    }
+    // The time that was read last, and how it was written.
+    let mut before: Option<(i64, &str)> = None;
     loop {
+        // `3点到5点`: the part of the day is only said once.
+        if let Some((from, half)) = before.take() {
+            let to = w.to.iter().chain(&["-", "–", "—", "~"]).filter(|t| rest.starts_with(**t)).max_by_key(|t| t.len());
+            if let Some((sign, tail)) = to.map(|t| (*t, &rest[t.len()..])) {
+                let ends = tail.char_indices().map(|(i, c)| &tail[..i + c.len_utf8()]).take(9);
+                if let Some(end) = ends.filter(|e| Time::read(&[w], e).is_some_and(|t| t.sure && t.h < 24)).last() {
+                    let same = format!("{half}{end}");
+                    let later = |t: &str| Time::read(&[w], t).and_then(|t| t.minutes()).is_some_and(|m| m > from);
+                    out += if w.to.contains(&sign) { sign } else { "-" };
+                    out.push(' ');
+                    out += if !later(end) && later(&same) { &same } else { end };
+                    out.push(' ');
+                    rest = &tail[end.len()..];
+                    continue;
+                }
+            }
+        }
         let days = [&w.today, &w.tomorrow, &w.after_tomorrow].into_iter().chain(&w.days).flatten();
         let day = days.filter(|d| rest.starts_with(**d)).map(|d| d.len()).max();
         let time = || {
@@ -255,6 +309,10 @@ fn apart(w: &'static Words, part: &str) -> String {
             ends.filter(|end| Time::read(&[w], &rest[..*end]).is_some_and(|t| t.sure && t.h < 24)).last()
         };
         let Some(end) = day.or_else(time) else { break };
+        if day.is_none() {
+            let said = half(rest).unwrap_or(0);
+            before = Time::read(&[w], &rest[..end]).and_then(|t| t.minutes()).map(|m| (m, &rest[..said]));
+        }
         let goes_on = |t: &str| t.starts_with(|c: char| c.is_ascii_digit()) || half(t).is_some();
         let mut tail = &rest[end..];
         // `明日の15時` is one time, but `明日の会議の資料` is about the meeting.
@@ -418,6 +476,10 @@ pub fn duration(text: &str) -> Option<i64> {
 }
 fn length(say: Say, text: &str) -> Option<i64> {
     let t = text.trim().to_lowercase();
+    // Reject negative lengths instead of losing a minus or reading "1:-30" as 30 seconds.
+    if t.contains(['-', '−']) {
+        return None;
+    }
     if let Ok(m) = t.parse::<i64>() {
         return (1..=1440).contains(&m).then(|| m * 60);
     }
@@ -447,9 +509,12 @@ fn length(say: Say, text: &str) -> Option<i64> {
         Some(())
     };
     let mut last = ' ';
-    for c in t.chars() {
+    let mut chars = t.chars().peekable();
+    while let Some(c) = chars.next() {
         let before = std::mem::replace(&mut last, c);
-        if c.is_ascii_digit() {
+        // A fraction can start a number (".5h", "1h .5m"), but the comma in "1h,30m" separates units.
+        let fraction = matches!(c, '.' | ',') && before.is_whitespace() && chars.peek().is_some_and(char::is_ascii_digit);
+        if c.is_ascii_digit() || fraction {
             if !unit.is_empty() {
                 flush(&mut num, &mut unit)?;
             } else if !num.is_empty() && before.is_whitespace() {
@@ -490,6 +555,9 @@ mod tests {
         let p = |s: &str| read(&some(), s, t, t).map(|e| (e.title, e.day, e.minutes));
         assert_eq!(p("Dentist 3pm"), Some(("Dentist".into(), t, Some(900))));
         assert_eq!(p("Dentist at 3 pm tomorrow"), Some(("Dentist".into(), t.add(1), Some(900))));
+        assert_eq!(p("Call tomorrow 00:-5"), Some(("Call 00:-5".into(), t.add(1), None)));
+        assert_eq!(p("Call tomorrow 10:+5"), Some(("Call 10:+5".into(), t.add(1), None)));
+        assert_eq!(p("Call tomorrow 00:05"), Some(("Call".into(), t.add(1), Some(5))));
         assert_eq!(p("Dentist at 3 pm, room 5"), Some(("Dentist room 5".into(), t, Some(900))), "as with \"3pm,\"");
         assert_eq!(p("Dentysta jutro o 15:30"), Some(("Dentysta".into(), t.add(1), Some(930))));
         assert_eq!(p("Call Sam on Friday"), Some(("Call Sam".into(), t.add(1), None)));
@@ -549,6 +617,14 @@ mod tests {
             ("de", "Zahnarzt morgen um 15 Uhr", "Zahnarzt", 1, Some(900)),
             ("de", "Zahnarzt übermorgen 15 Uhr 30", "Zahnarzt", 2, Some(930)),
             ("de", "Essen am Samstag 12.30 Uhr", "Essen", 2, Some(750)),
+            ("de", "Arzt am 3 Mai", "Arzt", 130, None),
+            ("de", "Am 3. Mai zum Arzt", "zum Arzt", 130, None),
+            ("de", "Am 3 Aufgaben arbeiten morgen", "Am 3 Aufgaben arbeiten", 1, None),
+            ("de", "Say I am 5 minutes late", "Say I am 5 minutes late", 0, None),
+            ("de", "Zahnarzt morgen 10 am", "Zahnarzt", 1, Some(600)),
+            ("ko", "치과 PM 3시", "치과", 0, Some(900)),
+            ("ko", "치과 AM 12:00", "치과", 0, Some(0)),
+            ("ja", "PM 3:00 歯医者", "歯医者", 0, Some(900)),
             ("de", "Kino Sa 20 Uhr", "Kino", 2, Some(1200)),
             ("de", "Was tun", "Was tun", 0, None),
             ("fr", "Dentiste demain à 15h30", "Dentiste", 1, Some(930)),
@@ -568,6 +644,16 @@ mod tests {
             ("pt", "Depois de amanhã, 9h dentista", "dentista", 2, Some(540)),
             ("pt", "Ligar depois de comer", "Ligar depois de comer", 0, None),
             ("pt", "Dentista 9h amanhã", "Dentista", 1, Some(540)),
+            ("es", "Dentista el 5 de enero de 2027 a las 16:00", "Dentista", 12, Some(960)),
+            ("es", "Dentista el lunes que viene por la mañana a las 9", "Dentista", 4, Some(540)),
+            ("es", "Llamar a Ana mañana al mediodía", "Llamar a Ana", 1, Some(720)),
+            ("es", "Ir al mar", "Ir al mar", 0, None),
+            ("it", "Dentista 1º gennaio alle 9:30", "Dentista", 8, Some(570)),
+            ("it", "Pranzo lunedì prossimo a mezzogiorno", "Pranzo", 4, Some(720)),
+            ("it", "Mare e sole", "Mare e sole", 0, None),
+            ("pt", "Dentista dia 5 de janeiro às 16h", "Dentista", 12, Some(960)),
+            ("pt", "Reunião na próxima segunda 9h", "Reunião", 4, Some(540)),
+            ("pt", "Almoço amanhã ao meio-dia", "Almoço", 1, Some(720)),
             ("cs", "Zubař zítra v 15:30", "Zubař", 1, Some(930)),
             ("cs", "Oběd v sobotu 12:00", "Oběd", 2, Some(720)),
             ("hu", "Fogorvos holnap 15 óra", "Fogorvos", 1, Some(900)),
@@ -602,6 +688,37 @@ mod tests {
             (got != (*title, *ahead, *time)).then(|| format!("{code}: {text} -> {got:?}"))
         });
         assert_eq!(wrong.collect::<Vec<_>>(), Vec::<String>::new());
+    }
+    #[test]
+    fn german_russian_and_chinese() {
+        let t = Date::new(2026, 12, 24); // Thursday
+        let all = [
+            ("de", "Sport jeden Montag 18:30", "Sport", 4, Some(1110), None, Often::Weekly),
+            ("de", "Miete jeden Monat", "Miete", 0, None, None, Often::Monthly),
+            ("de", "Kurs von 14 Uhr bis 15:30 Uhr", "Kurs", 0, Some(840), Some(930), Often::Once),
+            ("de", "Essen am nächsten Samstag 8 Uhr abends", "Essen", 2, Some(1200), None, Often::Once),
+            ("de", "Zahnarzt 5. Januar 9 Uhr", "Zahnarzt", 12, Some(540), None, Often::Once),
+            ("de", "Kino morgen 20 Uhr für 2 Stunden", "Kino", 1, Some(1200), Some(1320), Often::Once),
+            ("ru", "Спорт каждый понедельник 18:30", "Спорт", 4, Some(1110), None, Often::Weekly),
+            ("ru", "Йога по вторникам в 19:00", "Йога", 5, Some(1140), None, Often::Weekly),
+            ("ru", "Врач завтра в 5 часов вечера", "Врач", 1, Some(1020), None, Often::Once),
+            ("ru", "Врач завтра в 3 часа дня", "Врач", 1, Some(900), None, Often::Once),
+            ("ru", "Кино с 18:00 до 20:30", "Кино", 0, Some(1080), Some(1230), Often::Once),
+            ("ru", "Встреча 5 января 10:00 на 2 часа", "Встреча", 12, Some(600), Some(720), Often::Once),
+            ("ru", "Отпуск 3 дня", "Отпуск 3 дня", 0, None, None, Often::Once),
+            ("zh-cn", "每周一18:30健身", "健身", 4, Some(1110), None, Often::Weekly),
+            ("zh-cn", "每2周 打扫", "打扫", 0, None, None, Often::Weekly),
+            ("zh-cn", "每天早上8点跑步", "跑步", 0, Some(480), None, Often::Daily),
+            ("zh-cn", "1月5日下午3点看牙医", "看牙医", 12, Some(900), None, Often::Once),
+            ("zh-cn", "12月26号 聚会", "聚会", 2, None, None, Often::Once),
+            ("zh-cn", "明天下午3点到5点开会", "开会", 1, Some(900), Some(1020), Often::Once),
+            ("zh-cn", "13:00 午餐，买面包", "午餐,买面包", 0, Some(780), None, Often::Once),
+            ("zh-cn", "每日新闻", "每日新闻", 0, None, None, Often::Once),
+        ];
+        for (code, text, title, ahead, minutes, end, often) in all {
+            let e = read(&say(&["en", code]), text, t, t).unwrap();
+            assert_eq!((e.title.as_str(), e.day, e.minutes, e.end, e.repeat.often), (title, t.add(ahead), minutes, end, often), "{text}");
+        }
     }
     #[test]
     fn today_is_a_day_too() {
@@ -667,6 +784,12 @@ mod tests {
             ("en", "Visit on January 5th at 4pm", "Visit", 13, Some(960), None),
             ("en", "Taxes 15 may 2027", "Taxes", 143, None, None),
             ("en", "Buy 5 apples", "Buy 5 apples", 0, None, None),
+            ("es", "Reunión mañana de 9:30 a 11:00", "Reunión", 1, Some(570), Some(660)),
+            ("es", "Piscina el sábado a las 10:00 durante 2 horas", "Piscina", 3, Some(600), Some(720)),
+            ("it", "Riunione domani dalle 9:30 alle 11:00", "Riunione", 1, Some(570), Some(660)),
+            ("it", "Piscina sabato alle 10:00 per 2 ore", "Piscina", 3, Some(600), Some(720)),
+            ("pt", "Reunião amanhã das 9h30 às 11h", "Reunião", 1, Some(570), Some(660)),
+            ("pt", "Piscina sábado às 10h por 2 horas", "Piscina", 3, Some(600), Some(720)),
             ("pl", "Spotkanie jutro od 14:00 do 15:30", "Spotkanie", 1, Some(840), Some(930)),
         ];
         for (code, text, title, ahead, from, to) in all {
@@ -694,6 +817,16 @@ mod tests {
             ("en", "Call every month at 9 am", "Call", 0, Some(540), Monthly, 1),
             ("en", "Thank every guest", "Thank every guest", 0, None, Once, 0),
             ("en", "Every day counts 10:00", "counts", 0, Some(600), Daily, 1),
+            ("es", "Gimnasio cada lunes 18:30", "Gimnasio", 5, Some(1110), Weekly, 1),
+            ("es", "Alquiler el 5 de cada mes", "Alquiler", 13, None, Monthly, 1),
+            ("es", "Basura cada 2 semanas", "Basura", 0, None, Weekly, 2),
+            ("es", "Correr todos los sábados a las 9:00", "Correr", 3, Some(540), Weekly, 1),
+            ("it", "Palestra ogni lunedì 18:30", "Palestra", 5, Some(1110), Weekly, 1),
+            ("it", "Affitto il 5 di ogni mese", "Affitto", 13, None, Monthly, 1),
+            ("it", "Pranzo dai nonni tutte le domeniche alle 13:00", "Pranzo dai nonni", 4, Some(780), Weekly, 1),
+            ("pt", "Academia toda segunda 18h30", "Academia", 5, Some(1110), Weekly, 1),
+            ("pt", "Aluguel dia 5 de cada mês", "Aluguel", 13, None, Monthly, 1),
+            ("pt", "Reunião todas as segundas-feiras às 9h", "Reunião", 5, Some(540), Weekly, 1),
             ("pl", "Basen co tydzień 18:00", "Basen", 0, Some(1080), Weekly, 1),
             ("pl", "Co kupić", "Co kupić", 0, None, Once, 0),
         ];
@@ -728,6 +861,17 @@ mod tests {
         assert_eq!(p("Today read the Monday report"), Some(("read the Monday report".into(), t)));
     }
     #[test]
+    fn negative_durations_are_not_timers() {
+        for text in ["-5m", "1h -30m", "1h-30m", "1:-30", "-1:90", "−5m", "－5m"] {
+            assert_eq!(duration(text), None, "{text}");
+            assert_eq!(timer(&format!("timer {text}")), None, "{text}");
+        }
+        assert_eq!(duration("1h, 30m"), Some(5400));
+        assert_eq!(timer("timer 1.5h"), Some(5400));
+        assert_eq!(timer("timer 1:30"), Some(90));
+    }
+
+    #[test]
     fn durations() {
         for (s, v) in [
             ("25", 1500),
@@ -759,12 +903,17 @@ mod tests {
             ("5/10m", 0),
             ("1 30m", 0),
             ("1h, 30m", 5400),
+            ("5m.", 300),
+            ("1h,30m", 5400),
+            ("1h .5m", 3630),
+            (",5 min", 30),
             ("5 m", 300),
             ("5m!", 300),
         ] {
             assert_eq!(length(&some(), s).unwrap_or(0), v, "{s}");
         }
         for (s, v) in [
+            ("timer .5h", 1800),
             ("Timer 10 Minuten", 600),
             ("minuteur 1h 30min", 5400),
             ("计时10分钟", 600),

@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Spotify: its panel, and connecting it. What to ask and when is decided in `core/music.rs`; while the
 //! panel is closed only the covers of the next songs in the bar ask for something.
 use crate::acts::At;
@@ -579,30 +580,33 @@ impl App {
                 crate::uia::announce(self, tr("Removed from this list"));
             }
             Walk::Paste => {
-                let text = clipboard::read_text(self.link_host()).unwrap_or_default();
-                match pasted(&text) {
-                    Some(Pasted::Playlist(_)) => {
-                        self.st.drafts.insert(Field::Lists, TextBox::new(text.trim()));
-                        self.lists_typed();
-                        self.show_focus(None);
-                        self.set_field(Some(Field::Lists));
-                        self.dirty |= topic::EDIT;
-                        if let Some(u) = spotify::link(&self.st) {
-                            self.walk(Walk::Keep(u));
-                        }
-                    }
-                    _ => {
-                        self.st.music.word = Some(Word::NoLink);
-                        crate::uia::announce(self, &spotify::speech(&self.st));
-                        self.later(Tick::Said, 9000);
-                    }
-                }
+                self.ask_clipboard(clipboard::read_text, |a, text| a.link_pasted(&text.unwrap_or_default()));
             }
             Walk::Forget => self.st.songs_mut().browse.recent.clear(),
             Walk::Mix(uri) => {
                 let luck = util::random::<8>().map_or(0, u64::from_le_bytes);
                 let asks = self.st.songs_mut().mix(&uri, luck);
                 self.wish(asks);
+            }
+        }
+    }
+    /// A link to a playlist was copied, or was it?
+    fn link_pasted(&mut self, text: &str) {
+        match pasted(text) {
+            Some(Pasted::Playlist(_)) => {
+                self.st.drafts.insert(Field::Lists, TextBox::new(text.trim()));
+                self.lists_typed();
+                self.show_focus(None);
+                self.set_field(Some(Field::Lists));
+                self.dirty |= topic::EDIT;
+                if let Some(u) = spotify::link(&self.st) {
+                    self.walk(Walk::Keep(u));
+                }
+            }
+            _ => {
+                self.st.music.word = Some(Word::NoLink);
+                crate::uia::announce(self, &spotify::speech(&self.st));
+                self.later(Tick::Said, 9000);
             }
         }
     }
@@ -761,7 +765,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Event::Forgotten(true) => {}
-            Event::Forgotten(false) => self.say(tr("That did not work"), tr("Windows Credential Manager still has the key. Remove the entry “Smooth/Spotify” there.")),
+            Event::Forgotten(false) => self.say(tr("That did not work"), tr("Windows Credential Manager still has the key. Remove the entry “ButterSmooth/Spotify” there.")),
         }
     }
     fn signed(&mut self, r: Result<String, Trouble>) {

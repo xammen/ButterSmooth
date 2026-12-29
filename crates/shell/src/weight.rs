@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Whether the program gets heavier the longer it is used, and what it does while nobody does anything.
 //!
 //! It is the whole program on three pretended screens far off the desktop, as in `bench.rs`, where the times of movements are
@@ -44,6 +45,7 @@ unsafe impl GlobalAlloc for Counted {
 #[global_allocator]
 static COUNTED: Counted = Counted;
 
+mod alone;
 mod fluid;
 mod made_of;
 mod others;

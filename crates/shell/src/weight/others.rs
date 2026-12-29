@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What a panel on one screen costs the bars on the others, counted and not timed, so that it says the same beside a game.
 //! No program, no hooks and no window that can be seen: three bars far away, told what they are told when a panel opens.
 use super::{config, screens};

@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The room for the bar: Explorer keeps windows off it, and this sees to it that it really does.
 //!
 //! What Explorer says to a request is not enough. For a while after its own taskbar has begun to hide itself it may still count
@@ -57,6 +58,8 @@ const ONCE: usize = 12;
 /// not have all windows jump up and down.
 const LOST: [u64; 5] = [150, 1000, 5000, 20_000, 60_000];
 const HELD: Duration = Duration::from_secs(60);
+/// Without Explorer, in case nobody says that it is there again.
+const NOBODY: Duration = Duration::from_secs(10);
 
 fn pause(all: &[u64], n: usize) -> Duration {
     Duration::from_millis(all[n.min(all.len() - 1)])
@@ -73,6 +76,7 @@ pub fn reserve(all: Vec<Place>) {
         w.push(Wish { place, said: Said::Nowhere, tries: 0, due: Some(Instant::now()), since: Instant::now(), losses: 0 });
     }
     drop(w);
+    crate::explorer::watch();
     wake();
 }
 /// That strip is no more, or somebody else's.
@@ -195,13 +199,14 @@ pub(crate) fn due() -> Option<Instant> {
 /// Look after all strips that are due. Only on the thread that asks, when nothing else waits there.
 pub(crate) fn tend() {
     let now = Instant::now();
-    let off = RETURNED.load(SeqCst) || explorer_bars().is_empty();
+    let nobody = explorer_bars().is_empty();
+    let off = RETURNED.load(SeqCst) || nobody;
     let mut all: Vec<(Place, How)> = vec![];
     let mut alone = vec![];
     for w in WISHES.lock().unwrap().iter_mut().filter(|w| w.due.is_some_and(|d| d <= now)) {
         match room(&w.place).filter(|_| !off) {
-            // Nobody to ask, or another screen: whoever hears of that asks for another strip.
-            None => w.due = Some(now + Duration::from_secs(1)),
+            // Nobody to ask, and `explorer` says when there is. Or another screen: whoever hears of that asks for another strip.
+            None => w.due = Some(now + if nobody { NOBODY } else { Duration::from_secs(1) }),
             Some(r) => {
                 if w.said == Said::Nowhere && crate::keeper::already(&w.place) {
                     // The copy before this one has asked for it.
@@ -304,7 +309,7 @@ fn send_out(all: &[(Place, How)]) -> Vec<Said> {
     let sent = Instant::now();
     let known = |p: &Place| [crate::keeper::stands_for(p[0] as isize) as i64, p[1], p[2], p[3], p[4], p[5]];
     let args = all.iter().flat_map(|(p, how)| known(p).into_iter().chain([how.straight as i64 + 2 * how.makeshift as i64])).map(|n| n.to_string());
-    let child = std::env::current_exe().and_then(|exe| Command::new(exe).arg(PLACE).args(args).creation_flags(CREATE_NO_WINDOW.0).spawn());
+    let child = std::env::current_exe().and_then(|exe| Command::new(exe).arg(PLACE).args(args).arg(crate::contract::speaks()).creation_flags(CREATE_NO_WINDOW.0).spawn());
     let Ok(mut child) = child else { return vec![Said::Nowhere; all.len()] };
     // If Explorer hangs, so does whoever asks it, and the next request must not wait for that.
     let code = loop {

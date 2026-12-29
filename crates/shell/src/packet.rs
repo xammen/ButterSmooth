@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What stands at the end of the bar for a new version: a packet of butter, how its paper goes back while the version is on its
 //! way, and the bare block afterwards. The pictures are drawn in `smooth_core::butter::packet`.
 use crate::logo;

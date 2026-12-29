@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Arranging the widgets of the bar: which size fits, where a dragged one lands, how gently they move meanwhile.
 use crate::config::{Island, Width};
 

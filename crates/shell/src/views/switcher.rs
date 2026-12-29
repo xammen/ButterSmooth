@@ -211,7 +211,7 @@ mod tests {
         Ctx { docked: false, apps: 0, monitor: 1, w, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true }
     }
     fn state_with(n: usize) -> State {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 };
         let mut st = State::new(Default::default(), look);
         for i in 0..n as isize {
             let app = ["Edge", "Code", "Edge", "Files", "Music"][i as usize % 5];

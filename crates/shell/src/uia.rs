@@ -82,12 +82,16 @@ fn snap(win: isize) -> Rc<Snap> {
 // Numbers for places: the surface, whether it is the scrolled part, and which one in it.
 const GROUP: usize = 0x7ffff;
 const OFFERS: usize = GROUP - 1;
+/// Those of the finished downloads begin here.
+const ARRIVALS: usize = 64;
 fn surface_no(s: Slot) -> usize {
     match s {
         Slot::Menu => 1,
         Slot::Sheet => 2,
         Slot::Pop => 3,
         Slot::Centre => 6 + Island::ALL.len(),
+        Slot::Arrival(n) => ARRIVALS + n as usize,
+        Slot::Bar(Island::Parcel) => 7 + Island::ALL.len(),
         Slot::Bar(i) => 4 + Island::ALL.iter().chain(&[Island::Start]).position(|x| *x == i).unwrap_or(Island::ALL.len() + 1),
     }
 }
@@ -106,6 +110,8 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
         n if n == 4 + Island::ALL.len() => Slot::Bar(Island::Start),
         n if n == 5 + Island::ALL.len() => Slot::Bar(Island::Tools),
         n if n == 6 + Island::ALL.len() => Slot::Centre,
+        n if n == 7 + Island::ALL.len() => Slot::Bar(Island::Parcel),
+        n if (ARRIVALS..=ARRIVALS + smooth_core::arrivals::NUMBERS as usize).contains(&n) => Slot::Arrival((n - ARRIVALS) as u16),
         n => Slot::Bar(*Island::ALL.get(n.checked_sub(4)?)?),
     };
     let n = id & 0x3ffff;
@@ -118,7 +124,7 @@ pub fn publish(a: &App) {
         let mut out = Snap { window: a.screens.is_own(s.input).then(|| a.st.app_name(crate::state::SETTINGS)), origin: (s.m.x, s.m.y), ..Default::default() };
         // The windows of Alt+Tab are there twice, and one of them is enough to hear about.
         let windows = if s.surface(Slot::Centre).is_some() { Slot::Centre } else { Slot::Sheet };
-        let slots = [Slot::Menu, windows, Slot::Pop].into_iter().chain(s.bar.iter().map(|b| Slot::Bar(b.0)));
+        let slots = [Slot::Menu, windows, Slot::Pop].into_iter().chain(s.bar.iter().map(|b| Slot::Bar(b.0))).chain(s.arrival_slots());
         for slot in slots {
             let Some(f) = s.surface(slot).filter(|_| !matches!(slot, Slot::Bar(i) if !s.shows(i))) else { continue };
             let group = surface_no(slot) << 20 | GROUP;
@@ -185,6 +191,7 @@ pub fn publish(a: &App) {
     // The keyboard stays in the field while the arrows move through a list: say what is chosen.
     let chosen = match a.panel() {
         Some(What::Start) => a.st.results.get(a.st.selected).map(|h| format!("{}, {}", h.title, h.kind)),
+        Some(What::Clips) if a.st.emoji.on => a.st.emoji.cells.get(a.st.emoji.at).map(|c| c.name.clone()),
         Some(What::Clips) => a.st.clips.get(a.st.selected).and_then(|id| a.st.stash.get(*id)).map(crate::views::clips::title),
         Some(What::Switch) => a.st.switch.get(a.st.selected).map(|h| crate::views::switcher::spoken(&a.st, a.shown.panel.as_ref().map_or(0, |p| p.monitor), *h)),
         _ => None,
@@ -230,7 +237,7 @@ pub fn announce(a: &App, text: &str) {
     if let Some(s) = own.or_else(|| a.screens.iter().find(|s| s.m.id == a.st.monitor)) {
         let root: IRawElementProviderSimple = Root { win: s.input }.into();
         unsafe {
-            let _ = UiaRaiseNotificationEvent(&root, NotificationKind_Other, NotificationProcessing_ImportantMostRecent, &BSTR::from(text), &BSTR::from("smooth"));
+            let _ = UiaRaiseNotificationEvent(&root, NotificationKind_Other, NotificationProcessing_ImportantMostRecent, &BSTR::from(text), &BSTR::from("ButterSmooth"));
         }
     }
 }
@@ -561,7 +568,9 @@ mod tests {
     use super::*;
     #[test]
     fn numbers_lead_back_to_places() {
-        let slots = [Slot::Menu, Slot::Sheet, Slot::Pop, Slot::Centre].into_iter().chain(Island::ALL.iter().chain(&[Island::Start, Island::Tools]).map(|i| Slot::Bar(*i)));
+        let slots = [Slot::Menu, Slot::Sheet, Slot::Pop, Slot::Centre, Slot::Arrival(1), Slot::Arrival(999)]
+            .into_iter()
+            .chain(Island::ALL.iter().chain(&[Island::Start, Island::Tools, Island::Parcel]).map(|i| Slot::Bar(*i)));
         for s in slots {
             for p in [Place::Chrome(0), Place::Chrome(7), Place::Body(0), Place::Body(900)] {
                 assert_eq!(decode(encode(s, p)), Some((s, p)));

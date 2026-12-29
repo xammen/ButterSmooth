@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What BetterTrumpet says and understands: the volume mixer from the same hand. It listens on a pipe for one line and answers
 //! with one line of JSON (`docs/CLI.md` and `EarTrumpet/CLI/CliHandler.cs` there). It is never needed. What it adds is moving an
 //! app to another output, and presets.

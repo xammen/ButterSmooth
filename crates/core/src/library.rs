@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Somebody's library: their liked songs, playlists and albums. All of it is fetched in parts, found by typing, and
 //! what Spotify keeps back is counted. `music.rs` decides when, `spotify.rs` has what travels.
 use crate::browse::Go;

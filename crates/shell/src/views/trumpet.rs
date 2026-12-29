@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The panel of the widget of BetterTrumpet: one line for where the sound goes and how loud, one for every app, and one for the
 //! presets. It has the same size whatever is opened in it: the outputs come as a small list that lies over the lines. The volumes
 //! are those of Windows, so all but the presets and the outputs of single apps is there without BetterTrumpet, too.

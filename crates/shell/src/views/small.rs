@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The bar in small, for its page in the settings: the real one, in the order and the sizes that are set, painted by the
 //! very same code. Only what it shows is made up, so nothing private stands there and nothing twitches.
 use crate::state::*;
@@ -47,6 +48,7 @@ pub fn centre(st: &State, ctx: Ctx) -> State {
     s.call = None;
     s.tasks.truncate(4);
     s.cfg.bar.order = vec![Island::Apps, Island::Status];
+    s.cfg.bar.zones.clear();
     s.plugs.clear();
     s.screens = vec![os::power::Screen { monitor: ctx.monitor, level: 0.72 }];
     s.sound.devices = vec![os::audio::Device { id: "a".into(), name: tr("Headphones").into(), headphones: true }];
@@ -217,13 +219,20 @@ fn lie(ui: &mut Ui, mut ctx: Ctx, r: Rect, edge: f32, large: impl Fn(f32) -> f32
     let dock = layout::dock(&s, ctx, &all);
     // Everything there is of it, in units of the real one.
     let Some(ends) = all.first().zip(all.last()).map(|(a, b)| (a.1.x, b.1.right())) else { return };
-    let whole = dock.map_or(rect(ends.0, 0.0, ends.1 - ends.0, 0.0), |d| d.0);
+    let wings = layout::wings(&s, ctx, &all);
+    let docks = dock.iter().map(|d| d.0).chain(wings.iter().map(|w| w.1));
+    let whole = docks.reduce(|a, b| rect(a.x.min(b.x), a.y, a.right().max(b.right()) - a.x.min(b.x), a.h)).unwrap_or(rect(ends.0, 0.0, ends.1 - ends.0, 0.0));
     let (top, bottom) = all.iter().map(|i| i.1).chain(dock.map(|d| d.0)).fold((f32::MAX, 0f32), |(a, b), r| (a.min(r.y), b.max(r.bottom())));
     let k = large(whole.w);
     let y = if s.cfg.bar.edge == Edge::Bottom { r.bottom() - edge - (bottom - top) * k } else { r.y + edge };
     let to = |a: Rect| rect(r.cx() + (a.x - whole.cx()) * k, y + (a.y - top) * k, a.w * k, a.h * k);
+    // As much of what is behind it shines through as really does.
+    let ground = if s.bar_shines() { c.tint.0 } else { c.solid.alpha(1.0) };
     if let Some((d, round)) = dock {
-        ui.plate("dock", to(d), round * k, c.solid.alpha(1.0));
+        ui.plate("dock", to(d), round * k, ground);
+        for (z, r) in &wings {
+            ui.plate(("wing", *z as u8), to(*r), round * k, ground);
+        }
     }
     for (n, (g, _)) in render::grounds(&s, ctx, &all, &all).into_iter().enumerate() {
         ui.plate(("ground", n), to(g), (g.h / 2.0).min(24.0) * k, c.solid.alpha(0.86));

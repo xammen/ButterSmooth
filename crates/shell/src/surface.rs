@@ -14,6 +14,7 @@ use crate::fold::{come_after, leave, Fold, Gone};
 use crate::gallery::Gallery;
 use crate::layout::{self, Door};
 use crate::level::{self, Level};
+use crate::lifted::Lifted;
 use crate::lights::Lights;
 use crate::overlay::Panel;
 use crate::packet::Packet;
@@ -24,11 +25,12 @@ use crate::showcase::Showcase;
 use crate::speech::Speech;
 use crate::state::{Act, Field, Slide as Held, State, What};
 use crate::swing::Swings;
-use crate::ui::{draw_sprite, soft, Backdrop, Ctx, Drawn, Gauge, Line, Look, Out, Reveal, Role, Spot, Sprite, Ui, Word, CROSS, LINE};
+use crate::ui::{draw_sprite, soft, Backdrop, Ctx, Drawn, Gauge, Line, Look, Out, Reveal, Role, Spot, Sprite, Ui, Word, Yield, COUNT, CROSS, LINE};
 use crate::verses::Verses;
 use crate::views;
 use crate::views::bar::START;
 use crate::whirl::Whirls;
+use smooth_compose::butter;
 use smooth_compose::flick::{Room, Shown};
 use smooth_compose::glass::{fade, fade_along, go, put, scale, steer, sway, zoom, FOLDED, LATE, TURN};
 use smooth_compose::melt::Melt;
@@ -36,6 +38,7 @@ use smooth_compose::painter::mix;
 use smooth_compose::parts::{self, glide, Caret, End, Frame, Lens, Marquee, Slide, Timeline, Wave};
 use smooth_compose::pieces::{hold, Picture, Veil};
 use smooth_compose::play;
+use smooth_compose::progress::Progress;
 use smooth_compose::talk;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Painter, Shape};
 use smooth_core::centre::Thing;
@@ -731,7 +734,7 @@ impl Body {
                 }
             }
         }
-        caret(cx, &kids, &mut self.caret, &mut self.typing, self.out.caret, (0.0, by), on, None, late)
+        caret(cx, &kids, &mut self.caret, &mut self.typing, (self.out.caret, self.out.caret_late), (0.0, by), on, None, late)
     }
     /// Scroll no further than it takes to see all of `r`.
     fn show(&mut self, cx: &Cx, w: &What, r: Rect) -> Result<()> {
@@ -813,7 +816,7 @@ fn caret(
     kids: &VisualCollection,
     slot: &mut Option<Caret>,
     typing: &mut Option<Field>,
-    to: Option<Rect>,
+    (to, wait): (Option<Rect>, u16),
     by: (f32, f32),
     on: Option<Spring>,
     ride: Option<([Animated; 2], Spring)>,
@@ -830,7 +833,8 @@ fn caret(
         kids.InsertAtTop(&slot.as_ref().unwrap().visual)?;
     }
     let c = slot.as_ref().unwrap();
-    c.place(r, late.filter(|_| was.is_none()).map_or(Duration::ZERO, |m| m.leave))?;
+    let after = late.map_or(Duration::ZERO, |m| m.leave).max(crate::ui::wait(wait, true));
+    c.place(r, if was.is_none() && !cx.motion.reduced { after } else { Duration::ZERO })?;
     if let Some((way, on)) = ride {
         let now = Instant::now();
         for (a, (to, name)) in way.iter().zip([(r.x.round(), h!("Offset.X")), (r.y.round(), h!("Offset.Y"))]) {
@@ -898,6 +902,8 @@ struct Live {
     slide: Slide,
     pic: Option<Layer>,
     dot: Option<Frame>,
+    /// The line the dot has turned into.
+    line: Option<Progress>,
     /// An icon of the notification area, and the picture it has on every screen.
     small: Option<Shown>,
     /// The mark of Start. The picture is empty then, and only holds it.
@@ -906,6 +912,46 @@ struct Live {
     /// What grows under the pointer, or rises, and whether it has.
     answer: Option<ContainerVisual>,
     raised: bool,
+}
+impl Live {
+    /// The dot under an icon is the one of `s` from now on. While its app says how far it is, a line grows out of it, and draws together
+    /// into it again.
+    fn dot(&mut self, cx: &Cx, s: &Sprite, fresh: bool, gone: &mut Gone) -> Result<()> {
+        let (Drawn::Dot(col, load), Some(d)) = (&s.draw, &self.dot) else { return Ok(()) };
+        let r = px(s.r, cx.scale);
+        // Where it lies on its slide, whose middle is that of the dot.
+        let at = rect(r.x - (s.r.cx() * cx.scale).round() + (DOT * cx.scale).round(), 0.0, r.w, r.h);
+        let time = cx.motion.content_in();
+        if self.sprite.draw != s.draw || fresh {
+            let quiet = if load.is_some() { col.alpha(0.0) } else { *col };
+            d.color(quiet, if fresh { Duration::ZERO } else { time })?;
+        }
+        let was = d.at().map_or(0.0, |r| r.w);
+        d.go(at, r.h / 2.0, cx.motion.follow(), Duration::ZERO)?;
+        let Some(load) = load else {
+            if let Some(l) = self.line.take() {
+                l.leave(r.w / l.size().0, cx.motion.follow(), time)?;
+                gone.push((self.slide.visual.clone(), l.visual.cast()?, Instant::now() + time + LATE));
+            }
+            return Ok(());
+        };
+        if self.line.as_ref().is_some_and(|l| l.size() != (r.w, r.h)) {
+            // Icons of another size.
+            if let Some(l) = self.line.take() {
+                self.slide.visual.Children()?.Remove(&l.visual)?;
+            }
+        }
+        let new = self.line.is_none();
+        if new {
+            let l = Progress::new(cx.gfx, (r.w, r.h))?;
+            l.visual.SetOffset(Vector3 { X: at.x, Y: 0.0, Z: 0.0 })?;
+            self.slide.visual.Children()?.InsertAtTop(&l.visual)?;
+            self.line = Some(l);
+        }
+        // What fills glides slower than what moves: a report every quarter of a second is one long movement.
+        let on = if new { cx.motion.follow() } else { cx.motion.pour() };
+        self.line.as_ref().unwrap().show(&crate::progress::look(&cx.st.pal, *load), was / r.w, on, time)
+    }
 }
 /// On its way out of the row: where the middle of it goes, half its width, and until when it can be seen.
 struct Parting {
@@ -940,7 +986,18 @@ struct Hidden {
     seen: bool,
 }
 #[derive(Default)]
-struct Buttons(Vec<Hidden>);
+struct Buttons(Vec<Hidden>, Vec<Resting>, Vec<SpriteVisual>);
+/// A word that makes room for them.
+struct Resting {
+    is: Yield,
+    layer: Layer,
+    seen: bool,
+}
+impl Resting {
+    fn paint(&self, cx: &Cx) -> Result<()> {
+        self.layer.paint(self.is.r.w, self.is.r.h, cx.scale, |p| p.text(&self.is.text, p.area(), self.is.style))
+    }
+}
 impl Buttons {
     /// Those that are the same stay as they are. Returns what is over.
     fn update(&mut self, cx: &Cx, host: &ContainerVisual, out: &Out, edges: Option<&Veil>) -> Result<Vec<ContainerVisual>> {
@@ -961,6 +1018,33 @@ impl Buttons {
                 }
             });
         }
+        let mut words = std::mem::take(&mut self.1);
+        // A word that counted, or one that is going to, makes room for the one that comes: those are the same place.
+        let counted = words.iter().any(|w| w.is.of == COUNT) != out.yields.iter().any(|y| y.of == COUNT) && !words.is_empty();
+        for is in &out.yields {
+            let mut w = match words.iter().position(|w| w.is.of == is.of) {
+                Some(i) => words.swap_remove(i),
+                None => {
+                    let layer = cx.gfx.layer()?;
+                    host.Children()?.InsertAtTop(&layer.visual)?;
+                    if counted {
+                        layer.visual.SetOpacity(0.0)?;
+                        fade(&layer.visual, Some(0.0), 1.0, cx.motion.word_in(), cx.motion.word_gap())?;
+                    }
+                    Resting { is: Yield { r: Rect::default(), ..is.clone() }, layer, seen: true }
+                }
+            };
+            if w.is != *is {
+                let r = px(is.r, cx.scale);
+                w.layer.visual.SetOffset(Vector3 { X: r.x, Y: r.y, Z: 0.0 })?;
+                w.is = is.clone();
+                w.paint(cx)?;
+            }
+            self.1.push(w);
+        }
+        let (go, over): (Vec<_>, Vec<_>) = words.into_iter().partition(|w| counted || w.is.of == COUNT);
+        over.iter().try_for_each(|w| host.Children()?.Remove(&w.layer.visual))?;
+        self.2.extend(go.into_iter().map(|w| w.layer.visual.clone()));
         Ok(old.into_iter().filter_map(|h| Some(h.layer?.0)).collect())
     }
     /// `on`: where the pointer and the keyboard are. `edges`: how what scrolls fades at its ends.
@@ -968,6 +1052,12 @@ impl Buttons {
         let time = cx.motion.content_in().mul_f32(0.6);
         // On one of them, all that belong to the same are to be seen.
         let of = on.map(|i| i.map(|i| self.0.iter().find(|h| h.is.at == i).map_or(i, |h| h.is.of)));
+        for w in &mut self.1 {
+            let seen = !of.contains(&Some(w.is.of));
+            if std::mem::replace(&mut w.seen, seen) != seen {
+                fade(&w.layer.visual, None, seen as u8 as f32, time, Duration::ZERO)?;
+            }
+        }
         for h in &mut self.0 {
             let seen = h.is.look == Look::On || of.contains(&Some(h.is.of));
             if seen && h.layer.is_none() {
@@ -1042,6 +1132,8 @@ pub struct Page {
     mark: Option<Frame>,
     focus: Option<Frame>,
     hidden: Buttons,
+    /// Its number, and since when it has been sinking.
+    butter: Option<(u32, butter::Butter, Option<Instant>)>,
     /// Where the pointer is, and the keyboard.
     on: [Option<Place>; 2],
     caret: Option<Caret>,
@@ -1083,6 +1175,8 @@ pub struct Page {
     arrows: Arrows,
     whirl: Whirls,
     clock: Clocks,
+    /// What hangs on the pointer, see `pins.rs`.
+    lifted: Option<Lifted>,
     pub showcase: Showcase,
     /// A picture that comes from another widget, and where on this page it is.
     given: Option<(String, f32)>,
@@ -1099,6 +1193,11 @@ pub struct Page {
     pub held: Option<String>,
     due: Due,
     pub out: Out,
+}
+
+/// Live window pictures are drawn above our visuals, so a gliding ring would pass behind them.
+fn ring_spring(follow: Option<Spring>, has_thumbs: bool) -> Option<Spring> {
+    follow.filter(|_| !has_thumbs)
 }
 
 impl Page {
@@ -1129,6 +1228,7 @@ impl Page {
             mark: None,
             focus: None,
             hidden: Buttons::default(),
+            butter: None,
             on: [None; 2],
             caret: None,
             typing: None,
@@ -1158,6 +1258,7 @@ impl Page {
             arrows: Arrows::default(),
             whirl: Whirls::default(),
             clock: Clocks::default(),
+            lifted: None,
             showcase: Showcase::default(),
             given: None,
             left: false,
@@ -1338,12 +1439,13 @@ impl Page {
         for v in self.hidden.update(cx, &self.root, &self.out, None)? {
             self.drop_part(&v);
         }
+        self.butter(cx)?;
         self.unhide(cx)?;
         if let Some(f) = self.ring.as_ref().filter(|_| first && late) {
             fade(&f.visual, Some(0.0), 1.0, manner.enter, manner.gap)?;
         }
         let kids = self.root.Children()?;
-        caret(cx, &kids, &mut self.caret, &mut self.typing, self.out.caret, by, on, ride, late.then_some(manner))?;
+        caret(cx, &kids, &mut self.caret, &mut self.typing, (self.out.caret, self.out.caret_late), by, on, ride, late.then_some(manner))?;
         if swap {
             // Places have new numbers: no frame may stay on the place it had.
             self.hover(cx, None)?;
@@ -1772,7 +1874,8 @@ impl Page {
                     self.root.Children()?.InsertAtTop(&f.visual)?;
                     self.ring = Some(f);
                 }
-                self.ring.as_ref().unwrap().go(px(r, k), q * k, cx.motion.ring(), Duration::ZERO)
+                let spring = ring_spring(cx.motion.ring(), !self.out.thumbs.is_empty());
+                self.ring.as_ref().unwrap().go(px(r, k), q * k, spring, Duration::ZERO)
             }
             None => {
                 if let Some(f) = self.ring.take() {
@@ -1858,6 +1961,61 @@ impl Page {
         Ok(())
     }
 
+    /// Nothing that has gone is still held here.
+    #[cfg(test)]
+    pub fn rests(&self) -> bool {
+        self.butter.is_none() && self.gone.iter().all(|g| g.2 > Instant::now())
+    }
+    /// How far the download is that comes, and the word beside it.
+    fn butter(&mut self, cx: &Cx) -> Result<()> {
+        for v in std::mem::take(&mut self.hidden.2) {
+            let time = cx.motion.word_out();
+            fade(&v, None, 0.0, time, Duration::ZERO)?;
+            self.gone.push((self.root.clone(), v.cast()?, cx.now + time + LATE));
+        }
+        let is = self.out.butter;
+        if let Some((_, b, over)) = self.butter.take_if(|(nr, b, _)| is.is_none_or(|i| i.nr != *nr || (i.r.w, i.r.h) != b.size())) {
+            // At its end it goes by itself.
+            let until = if let Some(o) = over.filter(|_| is.is_none()) {
+                o + butter::OVER
+            } else {
+                b.leave(cx.motion.content_out())?;
+                cx.now + cx.motion.content_out()
+            };
+            self.gone.push((self.root.clone(), b.visual.cast()?, until + LATE));
+        }
+        let Some(i) = is else { return Ok(()) };
+        if self.butter.is_none() {
+            let b = butter::Butter::new(cx.gfx, (i.r.w, i.r.h), cx.scale)?;
+            self.root.Children()?.InsertAtTop(&b.visual)?;
+            self.butter = Some((i.nr, b, None));
+        }
+        let (_, b, over) = self.butter.as_mut().unwrap();
+        let at = px(i.r, cx.scale);
+        b.visual.SetOffset(Vector3 { X: at.x, Y: at.y, Z: 0.0 })?;
+        if over.is_some() {
+            return Ok(());
+        }
+        b.show(&i.way, i.surge, i.known, i.held, cx.st.pal.dark, !cx.motion.reduced, cx.now, cx.motion.content_in())?;
+        if i.over {
+            *over = Some(cx.now);
+            b.end()?;
+        }
+        Ok(())
+    }
+    #[cfg(test)]
+    pub fn said(&self) -> Option<&str> {
+        self.hidden.1.last().map(|w| &*w.is.text)
+    }
+    /// Another number, and nothing else.
+    pub fn count(&mut self, cx: &Cx) -> Result<()> {
+        let (Some(text), Some(w)) = (views::arrivals::count(cx.st), self.hidden.1.iter_mut().find(|w| w.is.of == COUNT)) else { return Ok(()) };
+        if w.is.text != text {
+            w.is.text = text;
+            w.paint(cx)?;
+        }
+        Ok(())
+    }
     /// Show the buttons that belong to what is pointed at.
     fn unhide(&mut self, cx: &Cx) -> Result<()> {
         let on = self.on;
@@ -1923,24 +2081,20 @@ impl Page {
             let fresh = was.is_none();
             let mut live = match was {
                 Some(l) => l,
-                None => Live { sprite: s.clone(), slide: Slide::new(cx.gfx)?, pic: None, dot: None, small: None, block: None, packet: None, answer: None, raised: false },
+                None => Live { sprite: s.clone(), slide: Slide::new(cx.gfx)?, pic: None, dot: None, line: None, small: None, block: None, packet: None, answer: None, raised: false },
             };
             // Where its slide goes, and how wide that is.
-            let (x, w) = if matches!(s.draw, Drawn::Dot(_)) { ((s.r.cx() * k).round() - (DOT * k).round(), (DOT * k).round() * 2.0) } else { (r.x, r.w) };
+            let (x, w) = if matches!(s.draw, Drawn::Dot(..)) { ((s.r.cx() * k).round() - (DOT * k).round(), (DOT * k).round() * 2.0) } else { (r.x, r.w) };
             let y = r.y;
             match &s.draw {
-                Drawn::Dot(col) => {
+                Drawn::Dot(..) => {
                     if live.dot.is_none() {
-                        let f = Frame::new(cx.gfx, 0.0, *col)?;
+                        let f = Frame::new(cx.gfx, 0.0, cx.st.pal.faint)?;
                         live.slide.visual.Children()?.InsertAtTop(&f.visual)?;
                         kids.InsertAtBottom(&live.slide.visual)?;
                         live.dot = Some(f);
                     }
-                    let d = live.dot.as_ref().unwrap();
-                    if live.sprite.draw != s.draw {
-                        d.color(*col, cx.motion.content_in())?;
-                    }
-                    d.go(r.offset(-x, -y), r.h / 2.0, cx.motion.follow(), Duration::ZERO)?;
+                    live.dot(cx, s, fresh, &mut self.gone)?;
                 }
                 Drawn::Small(b, _) => {
                     if live.small.is_none() {
@@ -2065,6 +2219,27 @@ impl Page {
         }
         self.out.sprites = list;
         self.raise(cx)
+    }
+    /// Programs are further than they were, and that is all that is new on this page: numbers for the compositor, and words for
+    /// those who cannot see them.
+    pub fn far_along(&mut self, cx: &Cx) -> Result<()> {
+        let tasks = cx.st.tasks_on(cx.ctx.monitor);
+        let of = |id: &str| tasks.iter().find(|t| t.id == id);
+        for s in &mut self.out.sprites {
+            let Some(t) = s.key.strip_prefix("dot:").and_then(of) else { continue };
+            let now = views::bar::dot(cx.st, &cx.st.pal, t, s.r.cx(), s.r.y);
+            let Some(live) = self.sprites.get_mut(&s.key).filter(|l| l.sprite.draw != now.draw) else { continue };
+            live.dot(cx, &now, false, &mut self.gone)?;
+            (live.sprite, *s) = (now.clone(), now);
+        }
+        for s in &mut self.out.spots {
+            if let Act::App(id) = &s.act {
+                if let Some(t) = of(id) {
+                    s.label = views::bar::app_said(cx.st, t);
+                }
+            }
+        }
+        Ok(())
     }
     /// What the icons of the notification area lie on, and what is said of the sound.
     fn small(&mut self, cx: &Cx) -> Result<&ContainerVisual> {
@@ -2401,6 +2576,27 @@ impl Page {
     #[cfg(test)]
     pub fn block(&self) -> &Block {
         self.sprites[START].block.as_ref().unwrap()
+    }
+    /// Where the list is on the page, and how far it is scrolled.
+    pub fn list(&self) -> Option<(Rect, f32)> {
+        self.body.as_ref().map(|b| (b.area, b.scroll))
+    }
+    /// Take something off the page, with its middle at a point of that.
+    pub fn lift(&mut self, cx: &Cx, key: &smooth_core::folders::Key, at: (f32, f32)) -> Result<()> {
+        self.leave_pin(cx, Duration::ZERO)?;
+        self.lifted = Some(Lifted::new(cx, &self.root, key, at)?);
+        Ok(())
+    }
+    pub fn carry_pin(&self, cx: &Cx, at: (f32, f32)) -> Result<()> {
+        self.lifted.as_ref().map_or(Ok(()), |l| l.to(cx, at))
+    }
+    pub fn land_pin(&self, cx: &Cx, at: (f32, f32), size: f32) -> Result<()> {
+        self.lifted.as_ref().map_or(Ok(()), |l| l.land(cx, at, size))
+    }
+    /// It goes after so long: until then what lies under it has come.
+    pub fn leave_pin(&mut self, cx: &Cx, wait: Duration) -> Result<()> {
+        let wait = if cx.motion.reduced { Duration::ZERO } else { wait };
+        self.lifted.take().map_or(Ok(()), |l| l.leave(wait, cx.motion.content_out(), &mut self.gone))
     }
     /// How far the list is scrolled.
     pub fn scrolled(&self) -> f32 {
@@ -3226,5 +3422,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ring_skips_glide_when_live_thumbnails_are_present() {
+        let s = Some(Spring::new(18.0, 0.9));
+        assert_eq!(ring_spring(s, false), s);
+        assert_eq!(ring_spring(s, true), None);
+        assert_eq!(ring_spring(None, false), None);
+        assert_eq!(ring_spring(None, true), None);
     }
 }

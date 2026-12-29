@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The block of butter that Start opens with, alive: in the bar, and on the tiles in the settings where one chooses what it
 //! does. The pictures are drawn in `smooth_core::butter`; here is which of them is seen when.
 use crate::logo;

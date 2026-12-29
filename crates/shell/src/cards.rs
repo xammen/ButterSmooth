@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The row of what was copied, as it moves. Every card is painted once, on a layer of its own, and then only moved: the row
 //! hangs on one number, so a finger, the wheel, a key and a spring all do the same thing. Only the cards near the window onto
 //! it exist. What a card looks like is in `views/clips.rs`.

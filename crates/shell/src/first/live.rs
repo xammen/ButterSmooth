@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The very first opening in a real program, on a desktop nobody sees and with two pretended screens. Nothing is heard.
 use super::*;
 use crate::app::{file, Run};
@@ -18,7 +19,7 @@ fn begin() -> Option<(windows::System::DispatcherQueueController, App)> {
     let one = |i: i32| Monitor { id: 1 + i as isize, name: String::new(), x: -30000 + 2000 * i, y: -20000, w: 1920, h: 1080, scale: 1.25, primary: i == 0 };
     crate::bench::SCREENS.set(vec![one(0), one(1)]);
     let queue = unsafe {
-        let desk = CreateDesktopW(w!("SmoothFirst"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+        let desk = CreateDesktopW(w!("ButterSmoothFirst"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
         assert!(!desk.is_invalid() && SetThreadDesktop(desk).as_bool());
         RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
         CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()

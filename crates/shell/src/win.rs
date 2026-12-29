@@ -2,6 +2,7 @@
 //! reads it later, so nothing is ever called back in the middle of something else.
 use smooth_core::window::{part, Part};
 use smooth_core::Rect;
+use smooth_platform::before;
 use smooth_platform::util::{hwnd, id};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -11,6 +12,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::*;
 use windows::Win32::System::RemoteDesktop::*;
+use windows::Win32::System::SystemServices::{GUID_ACTIVE_POWERSCHEME, GUID_CONSOLE_DISPLAY_STATE};
 use windows::Win32::System::Threading::{GetCurrentThreadId, GetCurrentThreadStackLimits};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::Ime::*;
@@ -70,6 +72,8 @@ pub enum Ev {
     /// Windows wants a password, or no longer. A screen can be on while it does.
     Locked(bool),
     Power,
+    /// Another power plan is in use.
+    Plan,
     Explorer,
     /// The session ends; keep what must be kept.
     Ending,
@@ -227,11 +231,11 @@ pub fn cursor(c: Cursor) {
 }
 
 fn call_message() -> u32 {
-    unsafe { RegisterWindowMessageW(w!("SmoothShellCall")) }
+    unsafe { RegisterWindowMessageW(w!("ButterSmoothShellCall")) }
 }
 
 fn follow_message() -> u32 {
-    unsafe { RegisterWindowMessageW(w!("SmoothShellFollow")) }
+    unsafe { RegisterWindowMessageW(w!("ButterSmoothShellFollow")) }
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -357,14 +361,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 PBT_APMRESUMEAUTOMATIC => push(Ev::Resumed),
                 PBT_POWERSETTINGCHANGE => {
                     let s = &*(l.0 as *const POWERBROADCAST_SETTING);
-                    if s.PowerSetting == windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE {
+                    if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
                         push(Ev::Visible(s.Data[0] != 0));
+                    } else if s.PowerSetting == GUID_ACTIVE_POWERSCHEME {
+                        push(Ev::Plan);
                     }
                 }
                 _ => push(Ev::Power),
             },
             WM_WTSSESSION_CHANGE => match w.0 as u32 {
                 WTS_SESSION_LOCK => [Ev::Locked(true), Ev::Visible(false)].into_iter().for_each(push),
+                // Here again, or from far away: what may shine through is another question then.
+                WTS_REMOTE_CONNECT | WTS_REMOTE_DISCONNECT | WTS_CONSOLE_CONNECT => push(Ev::Settings(0)),
                 WTS_SESSION_UNLOCK => [Ev::Locked(false), Ev::Visible(true)].into_iter().for_each(push),
                 _ => {}
             },
@@ -372,7 +380,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 push(Ev::Ending);
                 return LRESULT(1);
             }
-            WM_ENDSESSION if w.0 != 0 => smooth_platform::taskbar::give_back(std::time::Duration::from_secs(2)),
+            WM_ENDSESSION if w.0 != 0 => {
+                smooth_platform::taskbar::give_back(std::time::Duration::from_secs(2));
+                crate::disk::finish_for_shutdown();
+            }
             WM_GETOBJECT => {
                 if let Some(r) = crate::uia::answer(h, w, l) {
                     return r;
@@ -531,9 +542,9 @@ unsafe extern "system" fn own_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
     }
 }
 
-pub const CLASS: PCWSTR = w!("SmoothShell");
-const OWN: PCWSTR = w!("SmoothSettings");
-const HOST: PCWSTR = w!("SmoothShellHost");
+pub const CLASS: PCWSTR = w!("ButterSmoothShell");
+const OWN: PCWSTR = w!("ButterSmoothSettings");
+const HOST: PCWSTR = w!("ButterSmoothShellHost");
 
 pub fn register() -> Result<()> {
     unsafe {
@@ -560,7 +571,9 @@ pub fn host() -> Result<isize> {
         let hi = GetModuleHandleW(None)?;
         let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, HOST, &home(), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None)?;
         let _ = RegisterShellHookWindow(h);
-        let _ = RegisterPowerSettingNotification(h.into(), &windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+        for what in [GUID_CONSOLE_DISPLAY_STATE, GUID_ACTIVE_POWERSCHEME] {
+            let _ = RegisterPowerSettingNotification(h.into(), &what, DEVICE_NOTIFY_WINDOW_HANDLE);
+        }
         let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
         // Another instance may run without our rights, or with more.
         for m in [call_message(), follow_message()] {
@@ -854,15 +867,32 @@ pub fn cancel_ime(h: isize) {
 pub fn there() -> bool {
     unsafe { FindWindowW(HOST, &home()).is_ok() }
 }
-/// Another copy with the same data: its window that hears about the system, and its number.
+/// Another copy with the same data, or with those this one is to take over: its window that hears about the system, and its number.
+/// Until 0.1.0 that window had another name, which it shares with the program this one was made from.
 pub fn other() -> Option<(isize, u32)> {
-    let h = unsafe { FindWindowW(HOST, &home()) }.ok()?;
+    let before = || unsafe { FindWindowW(before::HOST, &HSTRING::from(before::dir().as_os_str())) };
+    let h = unsafe { FindWindowW(HOST, &home()) }.or_else(|_| before()).ok()?;
     Some((id(h), smooth_platform::wins::pid(h)))
+}
+fn is_old(host: isize) -> bool {
+    smooth_platform::wins::class(hwnd(host)) == "SmoothShellHost"
+}
+/// An earlier version of this program runs, and not the one it was made from.
+pub fn earlier() -> bool {
+    other().is_some_and(|(h, pid)| is_old(h) && of_ours(pid))
+}
+/// The one it was made from runs. It is somebody else's, and nothing here ends it unless the user has said that this one is to follow.
+pub fn original() -> bool {
+    other().is_some_and(|(h, pid)| is_old(h) && !of_ours(pid))
+}
+fn of_ours(pid: u32) -> bool {
+    smooth_platform::util::process_path(pid).is_some_and(|p| before::ours(p.as_ref()))
 }
 /// Ask the copy before this one, and wait for what it says. 0: it does not know what this is about, or does not answer.
 pub fn ask(host: isize, step: crate::heir::Step) -> isize {
     let mut said = 0;
-    unsafe { SendMessageTimeoutW(hwnd(host), follow_message(), WPARAM(step as usize), LPARAM(std::process::id() as isize), SMTO_ABORTIFHUNG, 5000, Some(&mut said)) };
+    let m = if is_old(host) { unsafe { RegisterWindowMessageW(before::FOLLOW) } } else { follow_message() };
+    unsafe { SendMessageTimeoutW(hwnd(host), m, WPARAM(step as usize), LPARAM(std::process::id() as isize), SMTO_ABORTIFHUNG, 5000, Some(&mut said)) };
     said as isize
 }
 /// What to say to the copy that takes over. 0 when there is none any more.
@@ -873,12 +903,11 @@ pub fn answer(n: isize) {
 }
 /// Send a request to the instance that is already running.
 pub fn call(c: Call) -> Option<u32> {
+    let (h, pid) = other()?;
     unsafe {
-        let h = FindWindowW(HOST, &home()).ok()?;
         let _ = AllowSetForegroundWindow(ASFW_ANY);
-        let mut pid = 0;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        PostMessageW(Some(h), call_message(), WPARAM(c as usize), LPARAM(0)).ok().map(|_| pid)
+        let m = if is_old(h) { RegisterWindowMessageW(before::CALL) } else { call_message() };
+        PostMessageW(Some(hwnd(h)), m, WPARAM(c as usize), LPARAM(0)).ok().map(|_| pid)
     }
 }
 

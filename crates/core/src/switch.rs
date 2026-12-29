@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Alt+Tab in the bar: the order of the windows, moving through them, what they are called there, and how they fit.
 use std::collections::HashMap;
 
@@ -43,6 +44,14 @@ pub fn away(mut list: Vec<isize>, inside: bool) -> Vec<isize> {
         list.rotate_left(1);
     }
     list
+}
+/// What Alt+Tab goes through, and what it chooses first. `list`: all windows by last use, `front` the one in use, if there is one.
+/// Only those that are `here` count. The order is made of all of them before, for `Recent` forgets what it is not told of.
+pub fn begin(mut list: Vec<isize>, front: Option<isize>, back: bool, here: impl Fn(isize) -> bool) -> (Vec<isize>, usize) {
+    list.retain(|h| here(*h));
+    let inside = front.is_some() && list.first().copied() == front;
+    let at = first(list.len(), inside, back);
+    (away(list, inside), at)
 }
 
 /// One further or back, around the ends.
@@ -209,6 +218,38 @@ mod tests {
         assert_eq!((first(3, false, false), first(3, false, true)), (0, 2), "the desktop was in front");
         assert_eq!((away(vec![1, 2, 3], true), away(vec![1, 2, 3], false), away(vec![], true)), (vec![2, 3, 1], vec![1, 2, 3], vec![]));
         assert_eq!((first(1, true, true), first(0, false, true)), (0, 0));
+    }
+    #[test]
+    fn only_the_windows_of_one_screen() {
+        // Odd ones are on the first screen, even ones on the second.
+        let one = |h: isize| h % 2 == 1;
+        let two = |h: isize| h % 2 == 0;
+        let mut r = Recent::default();
+        [6, 5, 4, 3, 2, 1].into_iter().for_each(|h| r.touch(h));
+        let all = [1, 2, 3, 4, 5, 6];
+        let mut on = |front, back, here: fn(isize) -> bool| begin(r.order(&all, front), front, back, here);
+        assert_eq!(on(Some(1), false, |_| true), (vec![2, 3, 4, 5, 6, 1], 0), "all of them, as ever");
+        assert_eq!(on(Some(1), false, one), (vec![3, 5, 1], 0), "2 was used later, but is over there");
+        assert_eq!(on(Some(1), true, one), (vec![3, 5, 1], 1), "back is the one used longest ago");
+        assert_eq!(on(None, false, two), (vec![2, 4, 6], 0), "nothing is in front");
+        // What is in front is minimised, and the pointer is on the other screen.
+        assert_eq!(on(Some(1), false, two), (vec![2, 4, 6], 0));
+        assert_eq!(on(Some(1), true, two), (vec![2, 4, 6], 2));
+        assert_eq!(on(Some(1), false, |h| h == 1), (vec![1], 0), "alone");
+        assert_eq!(on(Some(1), true, |_| false), (vec![], 0), "none");
+        assert_eq!(on(Some(1), false, |_| true).0, [2, 3, 4, 5, 6, 1], "looking at one screen has forgotten nothing of the other");
+    }
+    #[test]
+    fn a_quick_press_stays_on_its_screen() {
+        let mut r = Recent::default();
+        [4, 3, 2, 1].into_iter().for_each(|h| r.touch(h));
+        let (mut front, mut seen) = (1, vec![]);
+        for _ in 0..4 {
+            let (list, at) = begin(r.order(&[1, 2, 3, 4], Some(front)), Some(front), false, |h| h % 2 == 1);
+            front = list[at];
+            seen.push(front);
+        }
+        assert_eq!(seen, [3, 1, 3, 1]);
     }
     #[test]
     fn around_the_ends() {

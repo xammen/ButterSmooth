@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Is there anything that holds up what moves? Every panel is opened and closed, every page is turned, words are typed, and meanwhile a
 //! song plays and an icon in the notification area moves. What glides is moved by the compositor and goes on whatever this thread does. But what
 //! begins has to wait for it, so each time it was busy is held against the pictures of a screen: how many begin without an answer.

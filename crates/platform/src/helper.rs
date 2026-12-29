@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The helper of OpenAI: the part of Codex that is made for other programs, for ChatGPT plans that cannot be asked directly. It is
 //! fetched only after a click, as OpenAI publishes it, and nothing of it runs before its sums and its signature are right. It
 //! lives in a folder of ours with a home of its own, and is started for one question at a time. What is said to it is in

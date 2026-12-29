@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What one copy of the program leaves to the next: all icons and badges, so that no program has to be asked for them again.
 //!
 //! The two may be of different versions. A copy that cannot read what it is given says so, and asks all programs, as at the first
@@ -77,7 +78,7 @@ pub(super) fn read(b: &[u8]) -> Option<(Vec<Icon>, Badges)> {
         let [uid, callback, version, hidden, image] = [r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?];
         let (pin_key, tip) = (r.text()?, r.text()?);
         let image = if image != 0 { Some(r.picture()?) } else { None };
-        icons.push(Icon { hwnd, uid, guid, pin_key, tip, image, hidden: hidden != 0, callback, version });
+        icons.push(Icon { hwnd, uid, guid, pin_key, tip, image, hidden: hidden != 0, callback, version, words: true });
     }
     let mut badges = Badges::new();
     for _ in 0..r.u32()? {
@@ -92,8 +93,8 @@ mod tests {
     #[test]
     fn all_of_it_arrives_or_nothing() {
         let p = |n| Arc::new(Pixels { w: 2, h: 1, bgra: vec![n; 8] });
-        let one = Icon { hwnd: -5, uid: 3, guid: u128::MAX - 1, pin_key: "app:é:3".into(), tip: "Größe".into(), image: Some(p(7)), hidden: true, callback: 1025, version: 4 };
-        let icons = vec![one, Icon { hwnd: 9, ..Default::default() }];
+        let one = Icon { hwnd: -5, uid: 3, guid: u128::MAX - 1, pin_key: "app:é:3".into(), tip: "Größe".into(), image: Some(p(7)), hidden: true, callback: 1025, version: 4, words: true };
+        let icons = vec![one, Icon { hwnd: 9, words: true, ..Default::default() }];
         let badges = Badges::from([(11, p(1)), (12, p(2))]);
         let b = write(&icons, &badges);
         assert_eq!(read(&b), Some((icons, badges)));
@@ -101,7 +102,7 @@ mod tests {
         let mut other = b.clone();
         other[0] = 2;
         assert!(read(&other).is_none() && read(&[b, vec![0]].concat()).is_none());
-        let large = vec![Icon { image: Some(Arc::new(Pixels { w: 1500, h: 1100, bgra: vec![9; 1500 * 1100 * 4] })), ..Default::default() }];
+        let large = vec![Icon { image: Some(Arc::new(Pixels { w: 1500, h: 1100, bgra: vec![9; 1500 * 1100 * 4] })), words: true, ..Default::default() }];
         assert_eq!(read(&write(&large, &Badges::new())), Some((large, Badges::new())), "one huge picture must not cost all others");
         assert_eq!(read(&write(&[], &Badges::new())), Some((vec![], Badges::new())));
     }

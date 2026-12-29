@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The large clock in its panel. What time it is lies in three numbers that go around in the compositor, a minute, an hour
 //! and a day, each at an even rate and without an end. Everything on a face follows them: hands that glide, lines that come
 //! to light, digits that roll. So nothing of ours runs while it is looked at, and nothing at all once the panel is closed.

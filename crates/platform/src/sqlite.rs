@@ -97,7 +97,7 @@ mod tests {
     /// The same question again and again, while another program goes on writing, and even gives its table another column.
     #[test]
     fn a_question_that_is_kept_has_the_answer_of_now() {
-        let file = std::env::temp_dir().join(format!("smooth-kept-{}.db", std::process::id()));
+        let file = std::env::temp_dir().join(format!("buttersmooth-kept-{}.db", std::process::id()));
         let other = |sql: &CStr| unsafe {
             let (path, mut db) = (CString::new(file.to_string_lossy().as_bytes()).unwrap(), null_mut());
             // 2 to write, 4 to make it.

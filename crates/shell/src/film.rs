@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Films of a panel opening and closing, as the compositor really moves it. The windows are far off
 //! the desktop, so nobody sees them. Not part of the checks:
 //! `SMOOTH_FILM=<folder> cargo test -p smooth-shell film::film -- --ignored`.
@@ -111,7 +112,7 @@ impl Set {
             st.owner.insert(real, id.into());
         }
         let m = Monitor { id: 1, name: String::new(), x: -20000, y: -20000, w: W, h: H, scale, primary: false };
-        let mut o = Overlay::new(gfx, &st, crate::overlay::Windows::new(&m).unwrap()).unwrap();
+        let mut o = Overlay::new(gfx, &st, crate::overlay::Windows::new(&m).unwrap(), false, false).unwrap();
         // Some stripes, so that what is see-through can be told from what is not.
         let px: Vec<u8> = (0..240 * 140i32).flat_map(|i| if (i % 240 + i / 240) / 10 % 2 == 0 { [190, 130, 90, 255] } else { [150, 100, 170, 255] }).collect();
         let calm = std::env::var("SMOOTH_FILM_WALL").is_ok_and(|w| w == "calm");

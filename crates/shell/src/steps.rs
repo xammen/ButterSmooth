@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What a page really looks like while it changes, filmed off stage like the bar in `reel.rs`: the guides, the pages of
 //! the settings, the panel for Spotify. Nothing may jump, vanish for a moment, or come to rest later than the rest.
 //!

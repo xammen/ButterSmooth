@@ -1,7 +1,7 @@
 // Passes messages between the tab with YouTube Music and ButterSmooth on this computer, and does nothing else.
 // While no such tab is open, nothing here runs. Only right after it was added or replaced it says so once, tab or not:
 // ButterSmooth may be showing somebody the way just then.
-// The name the program had before. The registry has it, so it stays.
+// A name from before the program had its own. Copies of this extension that are already in a browser ask for it, so it stays.
 const HOST = 'app.bettersmooth.music';
 const SITE = 'https://music.youtube.com';
 // How long to leave it alone after it was not there, in milliseconds. After an update it is back within seconds; if not,

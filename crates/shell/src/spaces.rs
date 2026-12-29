@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Workspaces: saving what is open under a name, opening it again, and changing it. How windows are put where they belong is
 //! the same as after a restart (`resume.rs`).
 use crate::app::{file, App, Tick};
@@ -58,20 +59,13 @@ const WRITE: u32 = 15;
 const LOOK: u32 = 5;
 
 impl App {
-    /// `now`: before the program ends.
-    pub fn write_spaces(&mut self, now: bool) {
-        if !self.keeper.on {
-            return;
-        }
-        let all = self.st.spaces.clone();
-        if now {
-            places::save(&file("spaces.bin"), &all);
-        } else {
-            places::save_soon(file("spaces.bin"), all);
+    pub fn write_spaces(&mut self) {
+        if self.keeper.on {
+            places::save_soon(file("spaces.bin"), self.st.spaces.clone());
         }
     }
     fn spaces_changed(&mut self) {
-        self.write_spaces(false);
+        self.write_spaces();
         self.dirty |= topic::LISTS | topic::VIEW;
     }
     pub fn space(&mut self, s: Spacing) {
@@ -230,7 +224,7 @@ impl App {
         self.st.spaces.days.add(today, &open.iter().map(String::as_str).collect::<Vec<_>>(), 1);
         self.keeper.minutes += 1;
         if self.keeper.minutes.is_multiple_of(WRITE) {
-            self.write_spaces(false);
+            self.write_spaces();
         }
         if !self.keeper.minutes.is_multiple_of(LOOK) || self.st.guests.first().is_some() || self.shown.panel.is_some() || !self.covered.is_empty() {
             return;
@@ -241,7 +235,7 @@ impl App {
             return;
         }
         self.st.spaces.days.told(&apps);
-        self.write_spaces(false);
+        self.write_spaces();
         let mut a = self.arrangement_now();
         a.windows.retain(|w| apps.contains(&w.app) && w.place.is_some_and(|p| p.stands != Stands::Minimised));
         self.ask_whether(Ask::Space, a);

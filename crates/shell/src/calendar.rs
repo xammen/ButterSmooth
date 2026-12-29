@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The large calendar: what is open in it, what its keys and the pointer do there, and the bells of what one has written
 //! down. What it looks like is in `views/calendar.rs`, and what there is on a day in `core/diary.rs`.
 use crate::app::{App, Tick};
@@ -18,6 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK;
 /// What can be done in it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Diary {
+    /// The centre opens on that day.
+    Show(Date),
     /// Out of the small month, and back into it.
     Grow(Date),
     Shrink,
@@ -151,6 +154,10 @@ impl App {
     pub fn diary(&mut self, d: Diary) {
         self.dirty |= topic::VIEW;
         match d {
+            Diary::Show(day) => {
+                self.open(What::Home, None, None);
+                self.day_clicked(day);
+            }
             Diary::Grow(day) => {
                 self.st.cal = Cal { big: true, chosen: self.st.cal.chosen, ..Default::default() };
                 self.st.day = day;
@@ -650,7 +657,7 @@ impl App {
         let all = diary::ringing(&self.st.own, self.watch.rung, now);
         // A clock that was put back does not ring twice.
         self.watch.rung = self.watch.rung.max(now);
-        if !all.is_empty() && !self.st.cfg.alerts.do_not_disturb {
+        if !all.is_empty() && !self.st.hushed() {
             unsafe {
                 let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
             }
@@ -690,7 +697,7 @@ mod tests {
     windows_core::link!("user32.dll" "system" fn SetThreadDesktop(desk: HANDLE) -> windows_core::BOOL);
 
     fn blank() -> State {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 };
         let mut st = State::new(Config::default(), look);
         (st.now, st.day) = (Date::new(2026, 9, 23).at(600), Date::new(2026, 9, 23));
         st
@@ -825,7 +832,7 @@ mod tests {
     fn the_calendar_by_hand() {
         let Some(_) = std::env::var_os("SMOOTH_HOME") else { return };
         let _queue = unsafe {
-            let desk = CreateDesktopW(w!("SmoothCalendar"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+            let desk = CreateDesktopW(w!("ButterSmoothCalendar"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
             assert!(!desk.is_invalid() && SetThreadDesktop(desk).as_bool());
             RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
             CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
@@ -842,6 +849,15 @@ mod tests {
         let today = a.st.today();
         // Always inside the month that is on show.
         let day = Date::new(today.y, today.m, if today.d == 15 { 16 } else { 15 });
+        // A date that was typed into the search, in a month that is not on show.
+        let far = day.add(80);
+        a.open(What::Start, None, None);
+        a.run_for(300);
+        a.act(Act::Cal(Diary::Show(far)), a.keyboard());
+        a.run_for(300);
+        assert!(a.panel() == Some(&What::Home) && a.st.day == far && a.st.cal.chosen && a.st.cal_page().m == far.m);
+        a.close(true);
+        a.run_for(600);
         a.st.day = day;
         a.open(What::Home, None, None);
         a.run_for(500);
@@ -998,7 +1014,7 @@ mod tests {
         assert!(h.0.st.cfg.calendar.hours, "and it is remembered");
 
         // What comes from a calendar out there stays.
-        h.0.st.events = vec![smooth_core::ics::Event { title: "Meeting".into(), place: String::new(), start: day.at(600), end: day.at(660), all_day: false, feed: 0 }];
+        h.0.st.events = vec![smooth_core::ics::Event { title: "Meeting".into(), place: String::new(), link: None, start: day.at(600), end: day.at(660), all_day: false, feed: 0, unknown_zone: None }];
         h.click(h.find("list", |a| matches!(a, Act::Cal(Diary::Hours(false)))));
         h.0.dirty |= topic::AGENDA;
         h.0.run_for(500);

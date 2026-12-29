@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The few seconds of music at the very first opening. All of it is worked out here: a few sines struck softly, a bed of detuned
 //! triangles, some air, and a room made of noise. No recording, nothing of anybody else.
 //!

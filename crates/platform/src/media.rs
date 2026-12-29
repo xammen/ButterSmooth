@@ -7,7 +7,7 @@ use smooth_core::songs::{Between, Patience, Picture, Seen, Turn};
 use smooth_core::thumb::trim;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::*;
@@ -265,7 +265,12 @@ struct Song {
 impl Song {
     /// Keeps the picture there is when it is the same, so nothing is drawn again.
     fn read(s: &Session, app: &str, now: &Song) -> Result<Song> {
-        let p = s.TryGetMediaPropertiesAsync()?.join()?;
+        let ask = s.TryGetMediaPropertiesAsync()?;
+        let p = within(ANSWER, |to| {
+            ask.when(move |p| {
+                to.give(p);
+            })
+        })?;
         let text = |t: Result<HSTRING>| t.map(|t| t.to_string()).unwrap_or_default();
         // Its covers are to be shown as they are, and its titles are compared with what it says elsewhere.
         let ours = smooth_core::music::is_spotify(app);
@@ -309,14 +314,46 @@ fn plays(s: &Session) -> bool {
     s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|p| p == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
 }
 
+/// The player answers these itself, and one that hangs or was put to sleep never does. Without an end to the waiting it would hold
+/// up all others: no song of theirs would be shown any more, and no button would do anything.
+const ANSWER: std::time::Duration = std::time::Duration::from_secs(4);
+/// Where an answer goes.
+struct Answer<T>(Sender<Result<T>>);
+/// Windows answers on a thread of its own, and that one and whoever waits are in the same apartment, where all of it may be used from any.
+unsafe impl<T> Send for Answer<T> {}
+impl<T> Answer<T> {
+    /// `false`: nobody waits for it any more.
+    fn give(self, r: Result<T>) -> bool {
+        self.0.send(r).is_ok()
+    }
+}
+/// Wait for an answer, but only so long.
+fn within<T>(time: Duration, ask: impl FnOnce(Answer<T>) -> Result<()>) -> Result<T> {
+    let (tx, rx) = channel();
+    ask(Answer(tx))?;
+    rx.recv_timeout(time).map_err(|_| Error::from(windows::Win32::Foundation::E_ABORT))?
+}
+
 fn bytes(r: &IRandomAccessStreamReference) -> Option<Vec<u8>> {
-    let s = r.OpenReadAsync().ok()?.join().ok()?;
+    let ask = r.OpenReadAsync().ok()?;
+    let s = within(ANSWER, |to| {
+        ask.when(move |s| {
+            to.give(s);
+        })
+    })
+    .ok()?;
     let n = s.Size().ok()?;
     if n == 0 || n > 20_000_000 {
         return None;
     }
     let rd = DataReader::CreateDataReader(&s.GetInputStreamAt(0).ok()?).ok()?;
-    rd.LoadAsync(n as u32).ok()?.join().ok()?;
+    let ask = rd.LoadAsync(n as u32).ok()?;
+    within(ANSWER, |to| {
+        ask.when(move |n| {
+            to.give(n);
+        })
+    })
+    .ok()?;
     let mut b = vec![0u8; n as usize];
     rd.ReadBytes(&mut b).ok()?;
     Some(b)
@@ -431,17 +468,32 @@ fn alarm(look: Option<Instant>, due: Option<Instant>, away: bool) -> Option<(Ins
     look.into_iter().chain(due.map(|t| (t, Cmd::Look))).min_by_key(|a| a.0)
 }
 
+/// How long to wait before the service is asked again, after so many times in vain.
+fn pause(tries: u32) -> Duration {
+    Duration::from_secs(if tries < 30 { 1 } else { 30 })
+}
+
 pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
     crate::util::urgent_thread("media", move || {
-        // At log-on we may be there before the service that knows.
-        let ask = || Manager::RequestAsync().and_then(|a| a.join()).ok();
-        let again = || {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            ask()
+        // At log-on we may be there before the service that knows. It can also be down for longer, and whoever gives up shows no
+        // music until the next start.
+        let mut tries = 0;
+        let m = loop {
+            let asked = Manager::RequestAsync().and_then(|ask| {
+                within(ANSWER, |to| {
+                    ask.when(move |m| {
+                        to.give(m);
+                    })
+                })
+            });
+            match asked {
+                Ok(m) => break m,
+                Err(_) => std::thread::sleep(pause(tries)),
+            }
+            tries += 1;
         };
-        let Some(m) = ask().or_else(|| (0..30).find_map(|_| again())) else { return };
         let send = own.clone();
         let _ = m.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
             let _ = send.send(Cmd::Sessions);
@@ -648,7 +700,29 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    #[test]
+    fn the_service_is_asked_until_it_is_there() {
+        assert_eq!((0..30).map(pause).sum::<Duration>(), Duration::from_secs(30));
+        assert_eq!(pause(5000), Duration::from_secs(30), "seldom, but for ever");
+    }
+    #[test]
+    fn a_player_that_never_answers_does_not_hold_up_the_others() {
+        let (kept, short, begun) = (std::cell::RefCell::new(vec![]), Duration::from_millis(50), Instant::now());
+        let never = within::<u32>(short, |to| {
+            kept.borrow_mut().push(to);
+            Ok(())
+        });
+        assert!(never.is_err() && begun.elapsed() >= short && begun.elapsed() < Duration::from_secs(3));
+        // It says something after all, and nobody waits any more.
+        assert!(!kept.take().remove(0).give(Ok(1)));
+        let later = within(Duration::from_secs(20), |to| {
+            std::thread::spawn(move || to.give(Ok(7)));
+            Ok(())
+        });
+        assert_eq!(later, Ok(7));
+        // Gone without a word is no reason to wait either.
+        assert!(within::<u32>(Duration::from_secs(20), |_| Ok(())).is_err() && begun.elapsed() < Duration::from_secs(10));
+    }
     #[test]
     fn nobody_is_asked_for_a_song_who_has_just_gone() {
         let now = Instant::now();

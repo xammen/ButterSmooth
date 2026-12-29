@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What happens in the row of copied things, filmed off stage at its true speed, with a made-up history.
 //!
 //! `SMOOTH_FILM=<folder> SMOOTH_FILM_LANG=fr cargo test -p smooth-shell clips_film -- --ignored --nocapture` writes the films;

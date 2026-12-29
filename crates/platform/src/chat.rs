@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Carries questions to Claude, ChatGPT, Gemini and OpenRouter and their answers back: with a key, with the account somebody has
 //! signed in with (`accounts.rs`), or through the helper of OpenAI (`helper.rs`). What is said there is in `core/chat.rs`.
 //! Keys live in Windows Credential Manager and are only ever read for the moment a request is made; conversations lie in files
@@ -48,7 +49,7 @@ pub enum Event {
 }
 
 pub(crate) fn name(m: Maker) -> String {
-    format!("Smooth/Chat/{}", m.name())
+    format!("ButterSmooth/Chat/{}", m.name())
 }
 pub fn has_key(m: Maker) -> bool {
     secret::read(&name(m), |_| ()).is_some()
@@ -513,7 +514,7 @@ mod tests {
     #[test]
     fn keys_are_kept_by_windows() {
         // Not under the names of the real ones.
-        let name = format!("Smooth/Test/Chat/{}", std::process::id());
+        let name = format!("ButterSmooth/Test/Chat/{}", std::process::id());
         assert!(chat::sound("sk-test-0123456789") && secret::keep(&name, "sk-test-0123456789".into()));
         assert_eq!(secret::read(&name, str::len), Some(18));
         assert!(secret::forget(&name));
@@ -521,7 +522,7 @@ mod tests {
 
     #[test]
     fn conversations_are_locked_and_come_back() {
-        let dir = std::env::temp_dir().join(format!("smooth-vault-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("buttersmooth-vault-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let v = Vault::new(dir.clone());
         assert!(v.all().is_empty() && v.clear());

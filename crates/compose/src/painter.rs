@@ -102,6 +102,7 @@ impl Shared {
             self.turn.set(self.turn.get() + 1);
             self.formats.borrow_mut().clear();
             self.widths.borrow_mut().clear();
+            self.heights.borrow_mut().clear();
         }
     }
     pub fn has_family(&self, name: &str) -> bool {
@@ -179,6 +180,22 @@ impl Shared {
             h.insert(l, out);
         }
         out
+    }
+    /// The beginning of a line of text that is worth painting where there is so much room for it, and a little more, so that the
+    /// end that is cut looks as it would. The system paints symbols of several colours also where nobody can see them, a
+    /// millisecond each, and the name of a film can have hundreds.
+    fn reach<'t>(&self, text: &'t str, size: f32, weight: u16, w: f32) -> &'t str {
+        /// Nobody has to look at less than that.
+        const FEW: usize = 200;
+        // What is written from right to left does not show its beginning there.
+        let back = |c: char| matches!(c, '\u{590}'..='\u{8ff}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}' | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}');
+        if text.len() <= FEW || text.contains(back) || self.measure(text, size, weight, None).0 <= w * 2.0 + size * 8.0 {
+            return text;
+        }
+        let n = self.char_at(text, size, weight, w + size * 4.0);
+        // A symbol can be made of a dozen characters. Whatever is cut in two is beyond the edge.
+        let end = text.char_indices().nth(n + 24).map_or(text.len(), |c| c.0);
+        &text[..end]
     }
     /// Which character is at `x`.
     pub fn char_at(&self, text: &str, size: f32, weight: u16, x: f32) -> usize {
@@ -321,6 +338,35 @@ impl Drawing {
     }
 }
 
+/// What was painted of text with symbols in it. What nobody has asked for the longest goes first.
+#[derive(Default)]
+pub(crate) struct Kept {
+    all: HashMap<u64, Rc<Bitmap>>,
+    /// How much memory they take, and how often one was asked for.
+    bytes: usize,
+    asked: u64,
+}
+impl Kept {
+    /// Enough for all that two full lists show. As much again is on the device.
+    const MOST: usize = 8 << 20;
+    fn get(&mut self, key: u64) -> Option<Rc<Bitmap>> {
+        self.asked += 1;
+        self.all.get(&key).inspect(|b| b.asked.set(self.asked)).cloned()
+    }
+    fn put(&mut self, key: u64, b: Rc<Bitmap>) {
+        b.asked.set(self.asked);
+        self.bytes += b.bgra.len();
+        self.bytes -= self.all.insert(key, b).map_or(0, |b| b.bgra.len());
+        while self.bytes > Self::MOST {
+            let Some(oldest) = self.all.iter().min_by_key(|b| b.1.asked.get()).map(|b| *b.0) else { return };
+            self.bytes -= self.all.remove(&oldest).map_or(0, |b| b.bgra.len());
+        }
+    }
+}
+/// Whether there may be some with colours of their own among it.
+fn has_symbols(s: &str) -> bool {
+    s.chars().any(|c| matches!(c, '\u{231a}'..='\u{23ff}' | '\u{25aa}'..='\u{27bf}' | '\u{2934}'..='\u{2b55}' | '\u{fe0f}' | '\u{1f000}'..='\u{1fbff}'))
+}
 /// Whether this is one symbol, which mostly has colours of its own.
 fn is_symbol(s: &str) -> bool {
     let mut all = s.chars();
@@ -769,22 +815,28 @@ impl<'a> Painter<'a> {
                 cut.insert(s.to_string());
             }
         }
-        if s.is_empty() || a.w <= 0.0 || !self.sees(a) || is_symbol(s) && self.symbol(s, a, t).is_some() {
+        if s.is_empty() || a.w <= 0.0 || !self.sees(a) || has_symbols(s) && self.symbols(s, a, t, 0, |p, a| p.letters(s, a, t)).is_some() {
             return;
         }
         self.letters(s, a, t);
     }
     /// The system puts a symbol of several colours together from its shapes each time it is painted, which takes as long as
-    /// fifteen words. So that is done once for every size and every place between two pixels, and it looks the same.
-    fn symbol(&self, s: &str, a: Rect, t: TextStyle) -> Option<()> {
-        /// So many of them are kept, a few kilobytes each.
-        const MOST: usize = 64;
+    /// fifteen words. So text with some of them is painted once for every size and every place between two pixels, and it looks
+    /// the same. `more`: whatever else its look depends on.
+    fn symbols(&self, s: &str, a: Rect, t: TextStyle, more: u64, draw: impl Fn(&Painter, Rect)) -> Option<()> {
+        /// Nothing larger is kept.
+        const MOST: u32 = 512 * 1024;
         let m = self.base;
-        if t.wrap || m.M12 != 0.0 || m.M21 != 0.0 {
+        if m.M12 != 0.0 || m.M21 != 0.0 {
             return None;
         }
-        // The box may be a lot larger than what is in it.
-        let (w, h) = (a.w.min(t.size * 2.0), a.h.min(t.size * 2.0));
+        // The box may be a lot larger than what is in it. A line that does not begin at its left stands where its width says, though.
+        let long = if is_symbol(s) { 0.0 } else { self.measure(s, t.size, t.weight) };
+        let (w, h) = match t.wrap {
+            true => (a.w, a.h),
+            false if is_symbol(s) || t.align == Align::Left => (a.w.min(long + t.size * 2.0), a.h.min(t.size * 2.0)),
+            false => (a.w, a.h.min(t.size * 2.0)),
+        };
         let x = match t.align {
             Align::Left => a.x,
             Align::Center => a.cx() - w / 2.0,
@@ -792,26 +844,22 @@ impl<'a> Painter<'a> {
         };
         let at = (m.M31 + x * m.M11, m.M32 + (a.cy() - h / 2.0) * m.M22);
         let whole = (at.0.floor(), at.1.floor());
-        let part = |at: f32, whole: f32| ((at - whole) * 256.0).round() / 256.0;
-        let part = (part(at.0, whole.0), part(at.1, whole.1));
+        let part = (at.0 - whole.0, at.1 - whole.1);
         let size = ((part.0 + w * m.M11).ceil() as u32 + 1, (part.1 + h * m.M22).ceil() as u32 + 1);
-        if size.0.max(size.1) > 256 {
+        if size.0.saturating_mul(size.1).saturating_mul(4) > MOST {
             return None;
         }
-        let looks = [pair(w, h), pair(m.M11, m.M22), pair(part.0, part.1), pair(t.color.r, t.color.g), pair(t.color.b, t.color.a), pair(t.size, t.weight as f32)];
-        let key = mark((s, t.align, self.gfx.shared.turn.get(), looks));
-        let known = self.gfx.symbols.borrow().get(&key).cloned();
+        let looks =
+            [pair(w, h), pair(m.M11, m.M22), pair((part.0 * 256.0).round(), (part.1 * 256.0).round()), pair(t.color.r, t.color.g), pair(t.color.b, t.color.a), pair(t.size, t.weight as f32), more];
+        let key = mark((s, t.align, t.wrap, self.gfx.shared.turn.get(), looks));
+        let known = self.gfx.symbols.borrow_mut().get(key);
         let b = match known {
             Some(b) => b,
             None => {
                 let base = Matrix3x2 { M31: part.0, M32: part.1, ..m };
-                let made = self.gfx.offscreen(size.0, size.1, 1.0, |p| Painter::new(p.dc, p.gfx, base, self.scale, (w, h)).letters(s, rect(0.0, 0.0, w, h), t));
+                let made = self.gfx.offscreen(size.0, size.1, 1.0, |p| draw(&Painter::new(p.dc, p.gfx, base, self.scale, (w, h)), rect(0.0, 0.0, w, h)));
                 let b = Bitmap::new(size.0, size.1, made.ok()?);
-                let mut all = self.gfx.symbols.borrow_mut();
-                if all.len() >= MOST {
-                    all.clear();
-                }
-                all.insert(key, b.clone());
+                self.gfx.symbols.borrow_mut().put(key, b.clone());
                 b
             }
         };
@@ -829,6 +877,7 @@ impl<'a> Painter<'a> {
         unsafe {
             let sh = &self.gfx.shared;
             let Ok(f) = sh.format(t.size, t.weight, t.align, t.wrap, false) else { return };
+            let s = if t.wrap { s } else { sh.reach(s, t.size, t.weight, a.w) };
             let utf: Vec<u16> = s.encode_utf16().collect();
             let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
@@ -872,15 +921,24 @@ impl<'a> Painter<'a> {
         if s.is_empty() || a.w <= 0.0 || !self.sees(a) {
             return;
         }
+        if has_symbols(s) && self.symbols(s, a, t, 1 + fade.to_bits() as u64, |p, a| p.fading(s, a, t, fade)).is_some() {
+            return;
+        }
+        self.fading(s, a, t, fade);
+    }
+    fn fading(&self, s: &str, a: Rect, t: TextStyle, fade: f32) {
         let (from, none) = ((1.0 - fade / a.w).max(0.0), t.color.alpha(0.0));
         let Some(b) = self.gradient(&[(from, t.color), (1.0, none)], (a.x, a.y), (a.right(), a.y)) else { return };
         unsafe {
             let sh = &self.gfx.shared;
             let Ok(f) = sh.format(t.size, t.weight, Align::Left, false, false) else { return };
-            let utf: Vec<u16> = s.encode_utf16().collect();
+            let part = sh.reach(s, t.size, t.weight, a.w);
+            let utf: Vec<u16> = part.encode_utf16().collect();
             let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
-            let _ = l.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_NONE, ..Default::default() }, None);
+            // Where the beginning cannot be told from the end the system leaves out what is beyond the edge, whole letters at a time.
+            let granularity = if part.len() > 1000 { DWRITE_TRIMMING_GRANULARITY_CHARACTER } else { DWRITE_TRIMMING_GRANULARITY_NONE };
+            let _ = l.SetTrimming(&DWRITE_TRIMMING { granularity, ..Default::default() }, None);
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
@@ -998,6 +1056,20 @@ impl<'a> Painter<'a> {
         let less = b.less(k * self.finest());
         let Some(img) = self.upload(less.as_deref().unwrap_or(b)) else { return };
         unsafe { self.dc.DrawBitmap(&img, Some(&to), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) }
+    }
+    /// One square of `side` pixels out of a sheet of many: number `n`, line by line. On the device every bitmap takes 64 KB at
+    /// least, however small it is.
+    pub fn image_of(&self, sheet: &Bitmap, side: u32, n: u32, a: Rect) {
+        if self.notes(10, a, Color::WHITE, sheet.id ^ (n as u64 + 1) << 40) || !self.sees(a) {
+            return;
+        }
+        let Some(img) = self.upload(sheet) else { return };
+        let cols = (sheet.w / side).max(1);
+        let from = r(rect((n % cols * side) as f32, (n / cols * side) as f32, side as f32, side as f32));
+        // Pixel for pixel there is nothing to work out.
+        let same = (a.w * self.finest() - side as f32).abs() < 0.01;
+        let how = if same { D2D1_INTERPOLATION_MODE_LINEAR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+        unsafe { self.dc.DrawBitmap(&img, Some(&r(a)), 1.0, how, Some(&from), None) }
     }
     /// The whole drawing in the middle of `a`. Returns whether there is anything to see: a file that cannot be read leaves
     /// the place empty.
@@ -1153,7 +1225,7 @@ impl<'a> Painter<'a> {
         unsafe { self.dc.DrawBitmap(&img, Some(&r(to)), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) }
     }
     /// Black pixels of a rounded, blurred box: the shadow texture.
-    pub(crate) fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
+    pub fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
         let b = Bitmap { w, h, bgra: bgra.to_vec(), gpu: Rc::default(), asked: Cell::new(0), is: OnceCell::new(), id: next_id(), less: RefCell::default() };
         if let Some(img) = self.upload(&b) {
             unsafe { self.dc.DrawBitmap(&img, Some(&r(rect(0.0, 0.0, w as f32 / self.scale, h as f32 / self.scale))), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) }
@@ -1181,6 +1253,19 @@ mod tests {
         }
     }
 
+    /// Another language has another typeface stand in for the same signs, and its lines are not as high.
+    #[test]
+    fn a_text_is_as_high_as_it_is_in_this_language() {
+        let shared = || Shared::new(&unsafe { D2D1CreateFactory::<ID2D1Factory1>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.unwrap()).unwrap();
+        let high = |s: &Shared, tag: &str| {
+            s.set_locale(tag);
+            s.measure("漢字と骨 直", 40.0, 400, Some(90.0))
+        };
+        let one = shared();
+        for tag in ["ja-JP", "zh-CN", "ko-KR", "zh-TW"] {
+            assert_eq!(high(&one, tag), high(&shared(), tag), "{tag}");
+        }
+    }
     #[test]
     fn a_symbol_looks_the_same_the_second_time() {
         let _queue = queue();
@@ -1211,7 +1296,121 @@ mod tests {
                 }
             }
         }
-        assert!(!gfx.symbols.borrow().is_empty());
+        assert!(!gfx.symbols.borrow().all.is_empty());
+    }
+    #[test]
+    fn a_line_with_symbols_looks_the_same_the_second_time() {
+        let _queue = queue();
+        let gfx = Gfx::new().unwrap();
+        let long = "Your order 📦 from the shop on the corner is on its way 🚀";
+        for (n, s) in ["🎄 Merry Christmas", "Ça marche ✅ 👩‍👩‍👧‍👦 gy", "مرحبا 🔥 a", long].into_iter().enumerate() {
+            for (align, wrap, fade, k) in [
+                (Align::Left, false, 0.0, 1.0),
+                (Align::Center, false, 0.0, 1.5),
+                (Align::Right, false, 0.0, 1.25),
+                (Align::Left, true, 0.0, 1.5),
+                (Align::Center, true, 0.0, 1.0),
+                (Align::Left, false, 24.0, 1.5),
+            ] {
+                let a = rect(9.0 + 0.37 * n as f32, 7.3, 170.0, 60.0);
+                let t = TextStyle { size: 14.0, weight: 600, align, color: Color::WHITE.alpha(0.8), wrap };
+                let paint = |kept: bool| {
+                    let draw = |p: &mut Painter| {
+                        p.fill(p.area(), 0.0, Color { r: 0.2, g: 0.4, b: 0.7, a: 0.8 });
+                        let p = Painter::new(p.dc, p.gfx, Matrix3x2 { M11: k, M22: k, ..Default::default() }, k, (300.0 / k, 160.0 / k));
+                        match (kept, fade > 0.0 && p.measure(s, t.size, t.weight) > a.w) {
+                            (true, _) if fade > 0.0 => p.text_fading(s, a, t, fade),
+                            (true, _) => p.text(s, a, t),
+                            (false, true) => p.fading(s, a, t, fade),
+                            (false, false) => p.letters(s, a, t),
+                        }
+                    };
+                    gfx.offscreen(300, 160, 1.0, draw).unwrap()
+                };
+                let (direct, first, again) = (paint(false), paint(true), paint(true));
+                let most = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                assert!(direct.chunks(4).any(|p| p != &direct[..4]) && first == again);
+                assert!(most(&direct, &first) <= 2, "{s} {align:?} {wrap} {fade}: {} apart", most(&direct, &first));
+            }
+        }
+        // However many there are, they do not take more than they may.
+        for n in 0..400 {
+            let t = TextStyle { size: 14.0, weight: 400, align: Align::Left, color: Color::WHITE, wrap: false };
+            gfx.offscreen(400, 40, 1.0, |p| p.text(&format!("☁ {n} and some more words for a line"), rect(0.0, 0.0, 400.0, 30.0), t)).unwrap();
+        }
+        let kept = gfx.symbols.borrow();
+        assert_eq!(kept.bytes, kept.all.values().map(|b| b.bgra.len()).sum::<usize>());
+        assert!(kept.bytes <= Kept::MOST && kept.all.len() > 50 && kept.all.len() < 400, "{} of {} bytes", kept.all.len(), kept.bytes);
+    }
+    /// How long this thread has worked. A clock would also count while it waits for its turn on a busy computer.
+    fn worked() -> std::time::Duration {
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+        let mut t = [windows::Win32::Foundation::FILETIME::default(); 4];
+        let [a, b, kernel, user] = &mut t;
+        unsafe { GetThreadTimes(GetCurrentThread(), a, b, kernel, user) }.unwrap();
+        let ns = |t: &windows::Win32::Foundation::FILETIME| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) * 100;
+        std::time::Duration::from_nanos(ns(&t[2]) + ns(&t[3]))
+    }
+    /// The system paints symbols of several colours also where nobody can see them, a millisecond each. A film can be called whatever
+    /// its maker likes, and its name is in the bar.
+    #[test]
+    fn a_name_without_an_end_costs_no_more_than_what_is_seen_of_it() {
+        let _queue = queue();
+        let gfx = Gfx::new().unwrap();
+        let a = rect(10.0, 5.0, 300.0, 30.0);
+        let t = TextStyle { size: 14.0, weight: 400, align: Align::Left, color: Color::WHITE, wrap: false };
+        let paint = |s: &str, fades: bool| gfx.offscreen(320, 40, 1.0, |p| if fades { p.text_fading(s, a, t, 24.0) } else { p.text(s, a, t) }).unwrap();
+        for one in ["👩‍👩‍👧‍👦🏳️‍🌈", "🔥a", "e\u{301}\u{302}x", "Wort ", "مرحبا ", "a שלום 🔥"] {
+            for fades in [true, false] {
+                // So long is what a browser hands on of the title of a page.
+                let (seen, all) = (one.repeat(400 / one.chars().count()), one.repeat(4096 / one.chars().count()));
+                paint(&seen, fades);
+                let took = |s: &str| {
+                    let at = worked();
+                    (paint(s, fades), worked() - at)
+                };
+                let ((few, short), (many, long)) = (took(&seen), took(&all));
+                println!("{one:?} {fades}: {short:?}, {long:?}");
+                assert!(long < short * 4 + std::time::Duration::from_millis(1500), "{one}: {short:?}, {long:?}");
+                // What is written from right to left shows its end there.
+                if !one.contains(|c| ('\u{590}'..'\u{900}').contains(&c)) {
+                    assert!(few == many, "{one}: it looks different");
+                }
+            }
+        }
+    }
+    /// A list of letters whose subjects have symbols in them, painted as while somebody goes through it, and the same without.
+    /// `cargo test --workspace --profile fast what_symbols_in_a_list_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measures"]
+    fn what_symbols_in_a_list_cost() {
+        let _queue = queue();
+        let gfx = Gfx::new().unwrap();
+        let signs = ["🎄", "🔥", "🎁", "👩‍👩‍👧‍👦", "🏳️‍🌈", "✅", "🚀", "❤️", "😂", "👍🏽", "📦", "🧈"];
+        for (name, per_row, different) in [("none", 0, 1), ("one in each row", 1, 12), ("three in each row", 3, 12), ("three, all the same", 3, 1)] {
+            let rows: Vec<String> = (0..14)
+                .map(|n| {
+                    let own: String = (0..per_row).map(|i| signs[(n * per_row + i) % different]).collect();
+                    format!("{own} Your order number {n} is on its way to you")
+                })
+                .collect();
+            let mut took: Vec<f64> = (0..12)
+                .map(|round| {
+                    let at = std::time::Instant::now();
+                    let draw = |p: &mut Painter| {
+                        for (n, row) in rows.iter().enumerate() {
+                            let t = TextStyle { size: 14.0, weight: 600, align: Align::Left, color: Color::WHITE, wrap: false };
+                            p.text(row, rect(16.0, n as f32 * 52.0 + (round % 4) as f32 * 0.5, 380.0, 24.0), t);
+                        }
+                    };
+                    gfx.offscreen(660, 1200, 1.5, draw).unwrap();
+                    at.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            let first = took.remove(0);
+            took.sort_by(f64::total_cmp);
+            println!("{name}: first {first:.1} ms, then median {:.1}, worst {:.1}", took[5], took[10]);
+        }
     }
     #[test]
     fn every_pixel_counts_in_a_smaller_picture() {
@@ -1269,5 +1468,6 @@ mod tests {
     fn a_word_is_no_symbol() {
         assert!(["⛅", "☁️", "🌙"].iter().all(|s| is_symbol(s)));
         assert!(["", "a", "18°", "⛅ 18°", "🌙🌙", "é"].iter().all(|s| !is_symbol(s)));
+        assert!(["⛅ 18°", "a 🧈", "❤️", "1️⃣", "⌚"].iter().all(|s| has_symbols(s)) && ["", "18° – “é” … • → 漢字", "мир"].iter().all(|s| !has_symbols(s)));
     }
 }

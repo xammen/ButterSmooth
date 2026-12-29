@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The faces of the player, for who wants to see the song before its lists: the cover that ends in the ground, a page in
 //! the colour of it, and a small one with a wave. All of them lead on to the words, the queue, the playlists and the
 //! search, which are the panels there always were (`spotify.rs`, `player.rs`, `lyrics.rs`).

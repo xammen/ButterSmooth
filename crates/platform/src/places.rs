@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Where windows are and how they get somewhere else, to the pixel; what tells one screen, one sign-in and one folder from
 //! another; and how a program is opened again. The rules are in `core/resume.rs`, `core/places.rs` and `core/putback.rs`.
 //!
@@ -6,9 +7,9 @@ use crate::util::{self, hwnd, id, text};
 use smooth_core::places::{area, place, Area, Goal, Place, Screen, Stands};
 use smooth_core::putback::Why;
 use smooth_core::resume::{Noted, Opens};
+use smooth_core::writer::DISK;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -177,6 +178,8 @@ pub fn put(h: isize, g: &Goal, all: &[Screen]) -> bool {
                     // It comes to the front with that, over a video or what somebody is writing. So it goes back behind the
                     // one it was behind.
                     if let Ok(b) = before {
+                        // Not behind one that is on top: if that moves meanwhile, this one is on top as well.
+                        let b = if on_top(id(b)) { HWND_TOP } else { b };
                         let _ = SetWindowPos(w, Some(b), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
                     }
                 }
@@ -185,15 +188,36 @@ pub fn put(h: isize, g: &Goal, all: &[Screen]) -> bool {
         }
     }
 }
+/// Is it always in front of all others?
+pub fn on_top(h: isize) -> bool {
+    WINDOW_EX_STYLE(unsafe { GetWindowLongW(hwnd(h), GWL_EXSTYLE) } as u32).contains(WS_EX_TOPMOST)
+}
 /// Lay these windows one behind the other, the first in front. None of them gets the keyboard. Those that are always on top stay
 /// out of it: what is put right behind one of them would be on top from then on as well.
 pub fn order(windows: &[isize]) {
-    let on_top = |h: isize| WINDOW_EX_STYLE(unsafe { GetWindowLongW(hwnd(h), GWL_EXSTYLE) } as u32).contains(WS_EX_TOPMOST);
     let windows: Vec<isize> = windows.iter().copied().filter(|h| !on_top(*h)).collect();
     for p in windows.windows(2) {
         unsafe {
             let _ = SetWindowPos(hwnd(p[1]), Some(hwnd(p[0])), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
         }
+    }
+}
+/// These are not to be on top of everything any more. They stay in front of each other as they are, and `front`, the one in
+/// use, in front of them. Waits for their programs, so not for the interface: if several were told at once, one could still
+/// end up right behind another that has not come down yet, and be on top again.
+pub fn come_down(windows: &[isize], front: Option<isize>) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    let to = |h: HWND, to| unsafe {
+        if !IsHungAppWindow(h).as_bool() {
+            let _ = SetWindowPos(h, Some(to), 0, 0, 0, 0, flags);
+        }
+    };
+    // Each lands in front of all that are not on top, so the last one begins.
+    for h in crate::wins::all().into_iter().rev().filter(|h| windows.contains(&id(*h))) {
+        to(h, HWND_NOTOPMOST);
+    }
+    if let Some(f) = front.filter(|f| !on_top(*f)) {
+        to(hwnd(f), HWND_TOP);
     }
 }
 /// Out of sight without taking the keyboard from anybody.
@@ -317,6 +341,12 @@ fn run(program: &str, args: &str, dir: &str) -> std::result::Result<(), Why> {
         _ => Err(Why::Refused),
     }
 }
+/// A folder as an argument. `C:` alone would be wherever somebody was last on that disk, and one backslash before the sign at the end would
+/// take it for a part of the name.
+fn quoted(folder: &str) -> String {
+    let f = folder.trim_end_matches('\\');
+    format!("\"{f}{}\"", if f.ends_with(':') { r"\\" } else { "" })
+}
 /// Open this again. It may take a moment, so not for the thread of the interface.
 pub fn start(n: &Noted) -> std::result::Result<(), Why> {
     let parent = |p: &str| Path::new(p).parent().filter(|d| d.is_dir()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
@@ -329,7 +359,7 @@ pub fn start(n: &Noted) -> std::result::Result<(), Why> {
         // What it showed is gone, but the program is not.
         Opens::File(f) if Path::new(f).is_file() && plain => run(&n.exe, &format!("\"{f}\""), &parent(f)),
         Opens::File(f) if Path::new(f).is_file() => run(f, "", &parent(f)),
-        Opens::Terminal(f) if Path::new(f).is_dir() && n.exe.to_lowercase().ends_with("windowsterminal.exe") => run("wt.exe", &format!("-d \"{}\"", f.trim_end_matches('\\')), f),
+        Opens::Terminal(f) if Path::new(f).is_dir() && n.exe.to_lowercase().ends_with("windowsterminal.exe") => run("wt.exe", &format!("-d {}", quoted(f)), f),
         Opens::Terminal(f) if Path::new(f).is_dir() && plain => run(&n.exe, "", f),
         _ if n.app.contains(":\\") => {
             if Path::new(&n.app).exists() {
@@ -360,49 +390,28 @@ pub fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     }
     let value = bytes.ok().and_then(|b| serde_json::from_slice(&crate::secret::open(&b)?).ok());
     if value.is_none() {
-        let _ = std::fs::rename(path, path.with_extension("bad"));
+        smooth_core::store::put_aside(path, false);
     }
     value
 }
-/// Files that have been written, and which state of them that was.
-static WRITTEN: Mutex<(u64, Vec<(PathBuf, u64)>)> = Mutex::new((0, vec![]));
-fn turn() -> u64 {
-    let mut w = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-    w.0 += 1;
-    w.0
-}
-/// One after the other: two that write the same file at once would leave neither of the two states. And one that comes late
-/// with an older state leaves the newer one alone.
-fn write<T: serde::Serialize>(turn: u64, path: &Path, value: &T) -> bool {
-    let Some(sealed) = serde_json::to_vec(value).ok().and_then(|b| crate::secret::seal(&b)) else { return false };
-    static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let last = || WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).1.iter().find(|w| w.0 == path).map_or(0, |w| w.1);
-    if last() > turn {
-        return true;
-    }
-    let ok = smooth_core::store::write_atomic(path, &sealed).is_ok();
-    if ok {
-        let mut w = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-        w.1.retain(|w| w.0 != path);
-        w.1.push((path.into(), turn));
-    }
-    ok
-}
-/// Write it so. `false`: nothing was written, for it never is in the open.
-pub fn save<T: serde::Serialize>(path: &Path, value: &T) -> bool {
-    write(turn(), path, value)
-}
-/// The same, and nobody waits for the disk.
+/// Write it so, when the disk has time. It is never written in the open.
 pub fn save_soon<T: serde::Serialize + Send + 'static>(path: PathBuf, value: T) {
-    let turn = turn();
-    util::thread("what is kept", move || _ = write(turn, &path, &value));
+    let whole = move |path: &Path| {
+        let sealed = crate::secret::seal(&serde_json::to_vec(&value)?).ok_or(std::io::ErrorKind::PermissionDenied)?;
+        smooth_core::store::write_atomic(path, &sealed)
+    };
+    DISK.put(path.clone(), move || whole(&path));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    const LONG: std::time::Duration = std::time::Duration::from_secs(20);
 
+    #[test]
+    fn a_folder_as_an_argument() {
+        assert_eq!([r"C:\", r"C:\My things\", r"D:\a"].map(quoted), [r#""C:\\""#, r#""C:\My things""#, r#""D:\a""#]);
+    }
     #[test]
     fn a_sign_in_has_a_name_that_stays() {
         let s = session();
@@ -419,10 +428,11 @@ mod tests {
     }
     #[test]
     fn nothing_is_written_in_the_open() {
-        let dir = std::env::temp_dir().join(format!("smooth-places-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("buttersmooth-places-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("resume.bin");
-        assert!(save(&file, &vec!["Salaires 2026".to_string()]));
+        save_soon(file.clone(), vec!["Salaires 2026".to_string()]);
+        assert!(DISK.settle(&file, LONG));
         let raw = std::fs::read(&file).unwrap();
         assert!(!raw.windows(8).any(|w| w == b"Salaires"));
         assert_eq!(load::<Vec<String>>(&file).unwrap(), ["Salaires 2026"]);
@@ -434,14 +444,15 @@ mod tests {
     }
     #[test]
     fn many_at_once_leave_the_newest_and_a_whole_file() {
-        let dir = std::env::temp_dir().join(format!("smooth-places-many-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("buttersmooth-places-many-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         for round in 0..6 {
             let file = dir.join(format!("{round}.bin"));
             let state = |n: usize| vec![format!("state {n}"); 2000 - 90 * n];
             (0..20).for_each(|n| save_soon(file.clone(), state(n)));
             // As when the program ends while the others are still on their way.
-            assert!(save(&file, &state(20)));
+            save_soon(file.clone(), state(20));
+            assert!(DISK.settle(&file, LONG));
             for _ in 0..5 {
                 assert_eq!(load::<Vec<String>>(&file).map(|v| v[0].clone()).as_deref(), Some("state 20"));
                 std::thread::sleep(std::time::Duration::from_millis(20));
@@ -459,10 +470,12 @@ mod tests {
     /// Windows of our own on a desktop nobody sees, the first in front, while `f` runs. As in real life they are not of the
     /// thread that moves them.
     fn with_windows(desk: PCWSTR, styles: &[WINDOW_EX_STYLE], f: impl FnOnce(&[isize], &dyn Fn()) + Send) {
-        let desk = desk.0 as usize;
+        // One for each run: several at once would lie between each other's windows.
+        let desk = HSTRING::from(format!("{} {}", unsafe { desk.display() }, std::process::id()));
+        let desk = &desk;
         std::thread::scope(|s| {
             s.spawn(move || unsafe {
-                let d = CreateDesktopW(PCWSTR(desk as _), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+                let d = CreateDesktopW(PCWSTR(desk.as_ptr()), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
                 assert!(!d.is_invalid());
                 SetThreadDesktop(d).unwrap();
                 let make = |ex: &WINDOW_EX_STYLE| CreateWindowExW(*ex, w!("STATIC"), w!("places"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 600, 400, None, None, None, None).unwrap();
@@ -485,6 +498,14 @@ mod tests {
             });
         });
     }
+    /// A busy computer takes longer than one would think.
+    fn until(there: &dyn Fn() -> bool) {
+        let t = std::time::Instant::now();
+        while !there() {
+            assert!(t.elapsed().as_secs() < 5, "it never came to that");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
     /// Those of `all`, front to back.
     fn front_to_back(all: &[isize]) -> Vec<isize> {
         let (mut out, mut h) = (vec![], unsafe { GetTopWindow(None) });
@@ -497,8 +518,7 @@ mod tests {
     #[test]
     fn nothing_is_on_top_for_ever_because_of_one_that_is() {
         let (top, none) = (WS_EX_TOPMOST | WS_EX_NOACTIVATE, WS_EX_NOACTIVATE);
-        with_windows(w!("SmoothPlacesOrder"), &[top, top, none, none, none], |w, settle| {
-            let on_top = |h: isize| WINDOW_EX_STYLE(unsafe { GetWindowLongW(hwnd(h), GWL_EXSTYLE) } as u32).contains(WS_EX_TOPMOST);
+        with_windows(w!("ButterSmoothPlacesOrder"), &[top, top, none, none, none], |w, settle| {
             // The first is one of those that are put back, the second is somebody else's.
             order(&[w[0], w[4], w[3], w[2]]);
             settle();
@@ -507,17 +527,48 @@ mod tests {
         });
     }
     #[test]
+    fn who_ended_up_on_top_comes_down_behind_the_one_in_use() {
+        let (top, none) = (WS_EX_TOPMOST | WS_EX_NOACTIVATE, WS_EX_NOACTIVATE);
+        with_windows(w!("ButterSmoothPlacesDown"), &[top, top, none, none, none], |w, settle| {
+            let to = |h: isize, to: HWND| unsafe { SetWindowPos(hwnd(h), Some(to), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).unwrap() };
+            let tops = || w.iter().map(|h| on_top(*h)).collect::<Vec<_>>();
+            // What went wrong with Win+D: behind the last one of them there is no harm. But that was the bar, and it came to the
+            // front just before.
+            to(w[1], HWND_TOPMOST);
+            to(w[2], hwnd(w[1]));
+            to(w[3], hwnd(w[2]));
+            settle();
+            assert_eq!(tops(), [true, true, true, true, false]);
+            come_down(&[w[2], w[3]], Some(w[4]));
+            settle();
+            assert_eq!(tops(), [true, true, false, false, false]);
+            assert_eq!(front_to_back(w), [w[1], w[0], w[4], w[2], w[3]]);
+        });
+    }
+    #[test]
     fn one_that_becomes_large_stays_behind() {
-        with_windows(w!("SmoothPlacesLarge"), &[Default::default(); 3], |w, settle| {
+        with_windows(w!("ButterSmoothPlacesLarge"), &[Default::default(); 3], |w, settle| {
             let all = screens();
             unsafe { _ = SetForegroundWindow(hwnd(w[0])) };
-            settle();
-            assert_eq!(front_to_back(w), w);
+            until(&|| front_to_back(w) == w);
             let g = Goal { stands: Stands::Maximised, ..look(w[2], &all).unwrap().goal };
             assert!(put(w[2], &g, &all));
+            until(&|| look(w[2], &all).unwrap().goal.stands == Stands::Maximised);
             settle();
 
             assert_eq!(look(w[2], &all).unwrap().goal.stands, Stands::Maximised);
+            until(&|| front_to_back(w) == w);
+        });
+    }
+    #[test]
+    fn one_that_becomes_large_right_behind_one_on_top_is_not_on_top() {
+        let (top, none) = (WS_EX_TOPMOST | WS_EX_NOACTIVATE, WS_EX_NOACTIVATE);
+        with_windows(w!("ButterSmoothPlacesLargeTop"), &[top, none, none], |w, settle| {
+            let all = screens();
+            let g = Goal { stands: Stands::Maximised, ..look(w[1], &all).unwrap().goal };
+            assert!(put(w[1], &g, &all));
+            settle();
+            assert_eq!(w.iter().map(|h| on_top(*h)).collect::<Vec<_>>(), [true, false, false]);
             assert_eq!(front_to_back(w), w);
         });
     }
@@ -528,7 +579,7 @@ mod tests {
     #[ignore = "needs the screens of this computer"]
     fn a_window_goes_back_to_the_pixel_on_every_screen() {
         unsafe {
-            let desk = CreateDesktopW(w!("SmoothPlaces"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+            let desk = CreateDesktopW(w!("ButterSmoothPlaces"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
             assert!(!desk.is_invalid());
             SetThreadDesktop(desk).unwrap();
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

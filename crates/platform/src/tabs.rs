@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The tabs of a browser, for one click and no longer: which of them it is, and bringing it to the front. Browsers tell
 //! screen readers what their own buttons are called, and that is all that is asked here. What is on the page is never
 //! touched, since a browser that is asked for that keeps a second copy of every page from then on.
@@ -95,14 +96,14 @@ mod tests {
             true.into()
         }
         std::thread::spawn(move || unsafe {
-            let desk = CreateDesktopW(w!("SmoothTabs"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+            let desk = CreateDesktopW(w!("ButterSmoothTabs"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
             assert!(!desk.is_invalid());
             SetThreadDesktop(desk).unwrap();
-            let profile = std::env::temp_dir().join(format!("smooth-tabs-{}", std::process::id()));
+            let profile = std::env::temp_dir().join(format!("buttersmooth-tabs-{}", std::process::id()));
             let line =
                 format!("\"{program}\" --user-data-dir=\"{}\" --no-first-run --no-default-browser-check --disable-sync --mute-audio \"{pages}/mail.html\" \"{pages}/music.html\"", profile.display());
             let mut line: Vec<u16> = line.encode_utf16().chain([0]).collect();
-            let mut name: Vec<u16> = "SmoothTabs\0".encode_utf16().collect();
+            let mut name: Vec<u16> = "ButterSmoothTabs\0".encode_utf16().collect();
             let start = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(name.as_mut_ptr()), ..Default::default() };
             let mut p = PROCESS_INFORMATION::default();
             CreateProcessW(None, Some(PWSTR(line.as_mut_ptr())), None, None, false, PROCESS_CREATION_FLAGS(0), None, None, &start, &mut p).unwrap();

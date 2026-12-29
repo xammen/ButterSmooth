@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The windows of Alt+Tab as pictures, in the middle of the screen. Like the row in the bar it is painted before anybody asks for it and kept
 //! out of sight, and it comes and goes with that row. See `views::overview`, and `compose::thumbs::wall` for the live pictures.
 use super::*;

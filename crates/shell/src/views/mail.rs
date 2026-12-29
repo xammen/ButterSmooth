@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The words of the guide for mailboxes, and their page in the settings: the ones that are connected, and the way to the
 //! guide, which is in the panel (`views/inbox.rs`). What its steps are and where they lead is decided in `core/guide.rs`.
 use super::settings::{Groups, List, ROW_HIGH, ROW_PAD, ROW_RADIUS};
@@ -444,7 +445,7 @@ mod tests {
 
     #[test]
     fn the_guide_follows_the_connection() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 };
         let mut st = State::new(Default::default(), look);
         assert_eq!(stand(&st), Stand::Steps);
         st.guide = Some(Guide::new(Provider::Proton));

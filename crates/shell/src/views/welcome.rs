@@ -39,7 +39,7 @@ fn inside(st: &State, sh: &Shared, m: Moment) -> (f32, f32) {
             (w.ceil().max(420.0), rows.len() as f32 * (CHIP + BETWEEN) - BETWEEN)
         }
         Moment::Screens => (420.0, MAP + 14.0 + 38.0 + 10.0 + 20.0),
-        Moment::Ready => (430.0, 3.0 * ROW),
+        Moment::Ready => (430.0, asks(st) as f32 * ROW),
     }
 }
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, step: u8) -> (f32, f32) {
@@ -233,22 +233,31 @@ fn caps(ui: &mut Ui, mut r: Rect, on: bool) {
     });
 }
 
+/// How many rows the last card has. Windows can only be asked for the last one since 22H2.
+fn asks(st: &State) -> usize {
+    3 + st.noted.windows.is_some() as usize
+}
 fn ready(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let gen = &st.cfg.general;
     let t = st.tour.unwrap_or_default();
-    ui.card(rect(a.x, a.y, a.w, 3.0 * ROW));
+    ui.card(rect(a.x, a.y, a.w, asks(st) as f32 * ROW));
     let keys = gen.win_key && gen.alt_tab != AltTab::Windows;
     let set = Act::Set(Rc::new(move |c| (c.general.win_key, c.general.alt_tab) = (!keys, if keys { AltTab::Windows } else { AltTab::Bar })));
     let pad = 16.0;
-    for n in 0..3usize {
+    for n in 0..asks(st) {
         let r = a.cut_top(ROW);
         let q = r.inset(pad, 0.0);
         if n > 0 {
             ui.plate(("line", n), rect(q.x, r.y, q.w, 1.0), 0.0, c.line);
         }
-        let (title, sub) =
-            [(tr("Windows key and Alt+Tab"), tr("They open ButterSmooth. Try them!")), (tr("Start with Windows"), ""), (tr("The Windows taskbar"), tr("It comes back as soon as you quit"))][n];
+        let once = if st.once() { tr("Windows no longer shows its own") } else { tr("Switch on “Do not disturb” in Windows") };
+        let (title, sub) = [
+            (tr("Each notification only once"), once),
+            (tr("Windows key and Alt+Tab"), tr("They open ButterSmooth. Try them!")),
+            (tr("Start with Windows"), ""),
+            (tr("The Windows taskbar"), tr("It comes back as soon as you quit")),
+        ][(n + 1) % 4];
         let w = q.w - if n == 0 { CAPS + 62.0 } else { 100.0 };
         ui.part(("row", n), rect(q.x, r.y + 1.0, w, r.h - 2.0), |ui| {
             ui.text(title, rect(q.x, r.cy() - if sub.is_empty() { 10.0 } else { 19.0 }, w, 20.0), 13.5, 600, c.text);
@@ -261,6 +270,11 @@ fn ready(ui: &mut Ui, mut a: Rect) {
         match n {
             0 => ui.toggle(r, pad, corner, keys, title, set.clone()),
             1 => ui.toggle(r, pad, corner, t.boot, title, Act::Tour(Go::Boot)),
+            3 if st.once() => ui.part("once", rect(q.right() - 30.0, r.y, 30.0, r.h), |ui| ui.p.icon(g::CHECK, rect(q.right() - 30.0, r.y, 30.0, r.h), 14.0, c.accent)),
+            3 => {
+                let b = rect(q.right() - 84.0, r.cy() - 16.0, 84.0, 32.0);
+                ui.button(b, None, tr("Open"), Kind::Normal, Act::Noting(crate::notes::Noting::Once)).detail = format!("{title}, {sub}");
+            }
             _ => {
                 let b = rect(q.right() - 84.0, r.cy() - 16.0, 84.0, 32.0);
                 _ = ui.button(b, None, if t.peeks { tr("Back") } else { tr("Show") }, Kind::Normal, Act::Tour(Go::Peek));

@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What arranging the widgets costs, and what the bar costs while nobody does anything with it.
 //!
 //! It is the whole program, with its own main loop, on three pretended screens far off the desktop. A mouse that reports
@@ -26,6 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, PostThreadMessageW, 
 thread_local!(
     /// The screens the next `App` finds instead of the real ones.
     pub static SCREENS: RefCell<Vec<Monitor>> = const { RefCell::new(vec![]) };
+    /// The window in front instead of the real one, which no other desktop than the one on show has. 0 is none.
+    pub static FRONT: std::cell::Cell<Option<isize>> = const { std::cell::Cell::new(None) };
 );
 
 /// As Windows does it: however often the mouse reports, there is never more than one message waiting.
@@ -339,6 +342,56 @@ fn what_a_session_costs() {
     }
 }
 
+/// What an app costs that says how far it is. A hundred reports a second become four in the thread of the tray (`platform/tray.rs`,
+/// `progress_is_heard_now_and_then_and_passed_on_always`), and those are what arrives here.
+/// `SMOOTH_HOME=<new folder> cargo test -p smooth-shell --profile fast what_progress_costs -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a desktop; measures"]
+fn what_progress_costs() {
+    use smooth_core::progress::{Kind, Load, PACE};
+    use smooth_platform::tray::Event;
+    let Some(_) = std::env::var_os("SMOOTH_HOME") else { return };
+    let _queue = stage();
+    let mut c = config();
+    c.bar.order = vec![Island::Apps, Island::Status];
+    c.save(&file("config.toml")).unwrap();
+    let mut a = App::new(Run { trial: true, hands_off: true, screens: 0, ..Default::default() }).unwrap();
+    a.run_for(2500);
+    a.timers.retain(|t| matches!(t.0, Tick::Minute));
+    // Of a window that is really there, or the next look at all windows would take it away.
+    let window = a.st.tasks.iter().find_map(|t| t.windows.first().copied()).expect("no window is open");
+    let mut b = Bench { a, parts: vec![] };
+    let far = move |kind, percent| Event::Progress([(window, Load { kind, percent })].into(), vec![]);
+    for _ in 0..3 {
+        b.go("nothing goes on", 3000, None);
+        let link = b.a.link.post(Msg::Tray);
+        let reports = std::thread::spawn(move || {
+            for i in 0..16u8 {
+                link(far(Kind::Running, i * 6));
+                std::thread::sleep(PACE);
+            }
+        });
+        b.go("four times a second", 4000, None);
+        reports.join().unwrap();
+        assert_eq!(b.a.far_along.len(), 1);
+        b.a.link.post(Msg::Tray)(far(Kind::Busy, 0));
+        b.a.run_for(500);
+        b.go("busy", 3000, None);
+        b.a.link.post(Msg::Tray)(far(Kind::Paused, 40));
+        b.a.run_for(800);
+        b.go("paused", 3000, None);
+        b.a.link.post(Msg::Tray)(Event::Progress(Default::default(), vec![window]));
+        b.a.run_for(1500);
+        assert!(b.a.far_along.is_empty() && b.a.st.finished.is_empty());
+    }
+    println!("\n{:<20}| woken/s paint/s   kpx/s | cpu ms/s all  ours", "");
+    for p in &b.parts {
+        let s = p.sums.map(|n| n as f64 / p.seconds);
+        println!("{:<20}| {:>7.1} {:>7.1} {:>7.1} | {:>12.2} {:>5.2}", p.name, p.steps.len() as f64 / p.seconds, s[0], s[1] / 1e3, p.used[0] / p.seconds, p.used[1] / p.seconds);
+    }
+    assert!(b.parts.iter().filter(|p| p.name == "four times a second").all(|p| p.sums[0] as f64 / p.seconds < 5.0), "it is painted");
+}
+
 /// All that can happen to a day, in any order and without a pause: panels, themes, languages, no animations, a locked session, screens
 /// that go and come, a new Explorer, a game, and everybody who wants the place of the music at once. Nothing is clicked. The same
 /// day once more takes no more of Windows than the first.
@@ -544,7 +597,16 @@ fn what_the_calendar_costs() {
     let day = a.st.today();
     a.st.events = (0..2000)
         .map(|i| (i, day.add(i % 365 - 180).at(480 + i * 37 % 600)))
-        .map(|(i, start)| Event { title: format!("Réunion numéro {i} avec toute l’équipe"), place: String::new(), start, end: start + 3600, all_day: false, feed: i as usize % 4 })
+        .map(|(i, start)| Event {
+            title: format!("Réunion numéro {i} avec toute l’équipe"),
+            place: String::new(),
+            link: None,
+            start,
+            end: start + 3600,
+            all_day: false,
+            feed: i as usize % 4,
+            unknown_zone: None,
+        })
         .collect();
     a.st.own = (0..60)
         .map(|i| OwnEvent {

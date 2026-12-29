@@ -1,7 +1,8 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The panel behind the cover in the bar, for Spotify: what comes next, playlists, a search, the pages of albums,
 //! artists and playlists, and liking a song.
 //!
-//! Spotify has rules for how its things are shown, which is why some look different from the rest of Smooth: its logo
+//! Spotify has rules for how its things are shown, which is why some look different from the rest of ButterSmooth: its logo
 //! is always there, covers are whole, with corners of 4 and nothing on top of them, no list has more than 20 things
 //! (all songs of an album or a playlist may be shown, though), and liking is a plus. See https://developer.spotify.com/documentation/design
 use super::bar::music_color;

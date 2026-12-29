@@ -1,5 +1,6 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Made-up weeks for pictures and films of the large calendar: `calendar`, and after it what is different, such as
-//! `calendar-week-hours`, `calendar-crowded`, `calendar-empty`, `calendar-typed`, `calendar-feed`.
+//! `calendar-week-hours`, `calendar-crowded`, `calendar-empty`, `calendar-typed`, `calendar-feed`, `calendar-zone`.
 use crate::calendar::{Drop, Held};
 use crate::state::*;
 use smooth_core::date::Date;
@@ -27,11 +28,18 @@ pub fn pick(st: &mut State, name: &str) -> Option<What> {
         },
     );
     let fr = smooth_core::i18n::language_code() == "fr";
+    if has("join") {
+        st.events.get_mut(2)?.link = Some("https://meet.google.com/abc-defg-hij".into());
+    }
+    if has("zone") {
+        st.events.get_mut(2)?.unknown_zone = Some("Greenland Harbour Time".into());
+    }
     let mut open = |id: Id| {
         st.cal.open = Some((id, DAY));
         st.drafts.insert(Field::Entry, TextBox::new(&st.written(id)));
         st.field = None;
     };
+
     if has("feed") {
         open(Id::Feed(2));
     }
@@ -71,10 +79,12 @@ pub fn fill(st: &mut State, how: usize) {
     let feed = |f: &str, e: &str, place: &str, d: i64, from: i64, len: i64, feed: usize| Event {
         title: say(f, e),
         place: place.into(),
+        link: None,
         start: DAY.add(d).at(from),
         end: DAY.add(d).at(from + len),
         all_day: from == 0 && len >= 1440,
         feed,
+        unknown_zone: None,
     };
     let own = |f: &str, e: &str, d: i64, at: Option<i64>, len: i64, color: u8| OwnEvent {
         title: say(f, e),

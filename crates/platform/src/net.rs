@@ -19,6 +19,10 @@ pub struct Wifi {
     pub connected: bool,
     /// What Windows calls it; not always the name of the network.
     pub profile: String,
+    /// It asks who one is, as at work or at school, or for something else that only Windows can answer. No password alone is right.
+    pub by_windows: bool,
+    /// Whether it is joined as soon as it is near. `None` where nobody can change that: it is not known, or a company says so.
+    pub auto: Option<bool>,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Net {
@@ -37,6 +41,8 @@ pub struct Net {
     pub blocked: bool,
     /// The network that could not be joined last time.
     pub failed: Option<String>,
+    /// The one about which something was to be changed, and Windows did not let us.
+    pub refused: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -47,9 +53,12 @@ pub enum Cmd {
     WifiPower(bool),
     BluetoothPower(bool),
     Connect(String, Option<String>),
-    /// See whether joining this network has worked; so many looks are left, and whether to forget on failure.
-    Check(String, u8, bool),
+    /// See whether joining this network has worked; so many looks are left, whether to forget on failure, and which attempt it was.
+    Check(String, u8, bool, u32),
     Disconnect,
+    Forget(String),
+    /// Join it by itself from now on, or not.
+    Auto(String, bool),
 }
 
 fn radio(kind: RadioKind) -> Option<Radio> {
@@ -127,6 +136,7 @@ impl Wlan {
                     known: n.dwFlags & 2 != 0,
                     connected: n.dwFlags & 1 != 0,
                     profile: crate::util::text(&n.strProfileName),
+                    ..Default::default()
                 };
                 match out.iter_mut().find(|o| o.wifi.ssid == w.ssid) {
                     Some(o) => {
@@ -147,6 +157,13 @@ impl Wlan {
                 }
             }
             WlanFreeMemory(l as _);
+            for e in &mut out {
+                if e.wifi.known {
+                    e.wifi.auto = self.profile(&e.wifi.profile).and_then(|(xml, flags)| automatic(&xml).filter(|_| flags & WLAN_PROFILE_GROUP_POLICY == 0));
+                } else {
+                    e.wifi.by_windows = by_windows(e.wifi.secure, e.auth, e.cipher);
+                }
+            }
             out.sort_by_key(|e| (!e.wifi.connected, !e.wifi.known, std::cmp::Reverse(e.wifi.signal)));
             Ok(out)
         }
@@ -197,11 +214,53 @@ impl Wlan {
         }
         Some(forget_on_fail)
     }
-    fn forget(&self, profile: &str) {
+    fn forget(&self, profile: &str) -> bool {
+        unsafe { WlanDeleteProfile(self.handle, &self.interface, &HSTRING::from(profile), None) == 0 }
+    }
+    /// What Windows knows about a network, the key in it encrypted, and what kind of entry that is.
+    fn profile(&self, name: &str) -> Option<(String, u32)> {
         unsafe {
-            WlanDeleteProfile(self.handle, &self.interface, &HSTRING::from(profile), None);
+            let (mut xml, mut flags) = (PWSTR::null(), 0);
+            if WlanGetProfile(self.handle, &self.interface, &HSTRING::from(name), None, &mut xml, Some(&mut flags), None) != 0 || xml.is_null() {
+                return None;
+            }
+            let s = xml.to_string().ok();
+            WlanFreeMemory(xml.0 as _);
+            s.map(|s| (s, flags))
         }
     }
+    fn set_auto(&self, name: &str, on: bool) -> bool {
+        let Some((xml, flags)) = self.profile(name) else { return false };
+        let Some(xml) = with_automatic(&xml, on) else { return false };
+        let mut why = 0;
+        unsafe { WlanSetProfile(self.handle, &self.interface, flags & WLAN_PROFILE_USER, &HSTRING::from(xml), None, true, None, &mut why) == 0 }
+    }
+    /// The entry of a network in reach.
+    fn entry_of(&self, ssid: &str) -> Option<String> {
+        self.list().ok()?.into_iter().find(|w| w.ssid == ssid && w.known).map(|w| w.profile)
+    }
+}
+/// Whether joining it takes more than a password we could pass on.
+fn by_windows(secure: bool, auth: DOT11_AUTH_ALGORITHM, cipher: DOT11_CIPHER_ALGORITHM) -> bool {
+    let open = auth == DOT11_AUTH_ALGO_80211_OPEN && cipher == DOT11_CIPHER_ALGO_NONE;
+    secure && !open && (auth == DOT11_AUTH_ALGO_80211_OPEN || profile_for("a", "password", auth, cipher).is_none())
+}
+const MODE: [&str; 2] = ["<connectionMode>", "</connectionMode>"];
+fn mode(xml: &str) -> Option<std::ops::Range<usize>> {
+    let from = xml.find(MODE[0])? + MODE[0].len();
+    Some(from..from + xml[from..].find(MODE[1])?)
+}
+fn automatic(xml: &str) -> Option<bool> {
+    match xml[mode(xml)?].trim() {
+        "auto" => Some(true),
+        "manual" => Some(false),
+        _ => None,
+    }
+}
+/// The same entry, joined by itself or not. All else in it stays letter for letter.
+fn with_automatic(xml: &str, on: bool) -> Option<String> {
+    let r = mode(xml)?;
+    Some(format!("{}{}{}", &xml[..r.start], if on { "auto" } else { "manual" }, &xml[r.end..]))
 }
 impl Drop for Wlan {
     fn drop(&mut self) {
@@ -267,10 +326,37 @@ fn profile_for(ssid: &str, password: &str, auth: DOT11_AUTH_ALGORITHM, cipher: D
     if has_key && password.is_empty() {
         return None;
     }
-    let key = if has_key { format!("<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", esc(password)) } else { String::new() };
+    // 64 hexadecimal digits are the key itself, which is what a passphrase is turned into. WPA3 knows only passwords.
+    let raw = auth != DOT11_AUTH_ALGO_WPA3_SAE && password.len() == 64 && password.bytes().all(|b| b.is_ascii_hexdigit());
+    let kind = if raw { "networkKey" } else { "passPhrase" };
+    let key = if has_key { format!("<sharedKey><keyType>{kind}</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", esc(password)) } else { String::new() };
     // Anybody can put up an open network with the same name, so those are never joined unasked.
     let s = esc(ssid);
-    Some(format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{s}</name><SSIDConfig><SSID><name>{s}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>{mode}</connectionMode><MSM><security><authEncryption><authentication>{auth_name}</authentication><encryption>{enc_name}</encryption><useOneX>false</useOneX></authEncryption>{key}</security></MSM></WLANProfile>"))
+    // By the name alone Windows only finds networks with plain English letters in it.
+    let hex: String = ssid.bytes().map(|b| format!("{b:02X}")).collect();
+    Some(format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{s}</name><SSIDConfig><SSID><hex>{hex}</hex><name>{s}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>{mode}</connectionMode><MSM><security><authEncryption><authentication>{auth_name}</authentication><encryption>{enc_name}</encryption><useOneX>false</useOneX></authEncryption>{key}</security></MSM></WLANProfile>"))
+}
+
+/// Tells apart the attempts to join a network: the looks after an older one go on while there is a newer one.
+#[derive(Default)]
+struct Attempts {
+    count: u32,
+    /// What the last one was for.
+    ssid: String,
+}
+impl Attempts {
+    fn begin(&mut self, ssid: &str) -> u32 {
+        self.count += 1;
+        self.ssid = ssid.into();
+        self.count
+    }
+    fn latest(&self, n: u32) -> bool {
+        n == self.count
+    }
+    /// The same network was tried once more, maybe with the right password now.
+    fn repeated(&self, ssid: &str, n: u32) -> bool {
+        !self.latest(n) && ssid == self.ssid
+    }
 }
 
 pub fn start(post: Post<Net>) -> Sender<Cmd> {
@@ -299,6 +385,7 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
         }
         let mut last = Some(net.clone());
         let mut pending: Option<Scan> = None;
+        let mut attempts = Attempts::default();
         let mut cmd = Cmd::Refresh;
         loop {
             let scan = matches!(cmd, Cmd::Scan);
@@ -312,29 +399,49 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                 Cmd::WifiPower(on) => power(RadioKind::WiFi, on),
                 Cmd::BluetoothPower(on) => power(RadioKind::Bluetooth, on),
                 Cmd::Connect(ssid, pw) => {
-                    net.failed = None;
+                    (net.failed, net.refused) = (None, None);
+                    let n = attempts.begin(&ssid);
                     match Wlan::open().and_then(|w| w.connect(&ssid, pw.as_deref())) {
-                        Some(forget_on_fail) => later(&own, 1500, Cmd::Check(ssid, 10, forget_on_fail)),
+                        Some(forget_on_fail) => later(&own, 1500, Cmd::Check(ssid, 10, forget_on_fail, n)),
                         None => net.failed = Some(ssid),
                     }
                     later(&own, 2500, Cmd::Scan);
                 }
-                Cmd::Check(ssid, left, forget_on_fail) => {
+                // Joining it once more has a password and looks of its own.
+                Cmd::Check(ssid, _, _, n) if attempts.repeated(&ssid, n) => {}
+                Cmd::Check(ssid, left, forget_on_fail, n) => {
                     if let Some(w) = Wlan::open() {
                         let on = w.list().is_ok_and(|l| l.iter().any(|w| w.ssid == ssid && w.connected));
                         if on {
                             later(&own, 0, Cmd::Scan);
                         } else if left > 0 {
-                            later(&own, 1500, Cmd::Check(ssid, left - 1, forget_on_fail));
+                            later(&own, 1500, Cmd::Check(ssid, left - 1, forget_on_fail, n));
                         } else {
                             // A wrong password must not stay, or nobody would be asked for the right one.
                             if forget_on_fail {
                                 w.forget(&ssid);
                             }
-                            net.failed = Some(ssid);
+                            // Nobody waits for it any more once another network was chosen.
+                            if attempts.latest(n) {
+                                net.failed = Some(ssid);
+                            }
                             later(&own, 0, Cmd::Scan);
                         }
                     }
+                }
+                Cmd::Forget(ssid) => {
+                    net.failed = None;
+                    let done = Wlan::open().is_some_and(|w| w.entry_of(&ssid).is_some_and(|p| w.forget(&p)));
+                    net.refused = (!done).then_some(ssid);
+                    later(&own, 0, Cmd::Scan);
+                }
+                Cmd::Auto(ssid, on) => {
+                    let done = Wlan::open().is_some_and(|w| {
+                        let done = w.entry_of(&ssid).is_some_and(|p| w.set_auto(&p, on));
+                        w.read(&mut net);
+                        done
+                    });
+                    net.refused = (!done).then_some(ssid);
                 }
                 Cmd::Disconnect => unsafe {
                     if let Some(w) = Wlan::open() {
@@ -380,6 +487,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_older_attempt_leaves_a_newer_one_alone() {
+        let mut a = Attempts::default();
+        let (home, cafe) = (a.begin("Home"), a.begin("Cafe"));
+        assert!(a.latest(cafe) && !a.latest(home), "nobody is told about the network that was left");
+        assert!(!a.repeated("Home", home), "but its wrong password goes");
+        let again = a.begin("Home");
+        assert!(a.repeated("Home", home) && !a.repeated("Home", again));
+        assert!(!a.repeated("Cafe", cafe));
+    }
+    #[test]
     fn read_again_only_when_our_adapter_finishes_scanning() {
         let (tx, rx) = channel();
         let n = Notice { interface: GUID::from_u128(1), until: Instant::now(), tx };
@@ -403,6 +520,38 @@ mod tests {
         assert!(matches!(Scan::next(&rx, Some(Instant::now() + Duration::from_secs(4))), Some(Cmd::Disconnect)));
         let until = Instant::now();
         assert!(matches!(Scan::next(&rx, Some(until)), Some(Cmd::Scanned(t)) if t == until));
+    }
+    #[test]
+    fn a_password_is_asked_for_only_where_it_can_be_right() {
+        let is = |auth, cipher| by_windows(true, auth, cipher);
+        for auth in [DOT11_AUTH_ALGO_RSNA, DOT11_AUTH_ALGO_WPA, DOT11_AUTH_ALGO_WPA3, DOT11_AUTH_ALGO_WPA3_ENT, DOT11_AUTH_ALGO_WPA3_ENT_192, DOT11_AUTH_ALGO_OWE] {
+            assert!(is(auth, DOT11_CIPHER_ALGO_CCMP), "{auth:?}");
+        }
+        for auth in [DOT11_AUTH_ALGO_RSNA_PSK, DOT11_AUTH_ALGO_WPA_PSK, DOT11_AUTH_ALGO_WPA3_SAE] {
+            assert!(!is(auth, DOT11_CIPHER_ALGO_CCMP), "{auth:?}");
+        }
+        // The very old kind, with a key of its own.
+        assert!(is(DOT11_AUTH_ALGO_80211_OPEN, DOT11_CIPHER_ALGO_WEP));
+        assert!(!by_windows(false, DOT11_AUTH_ALGO_80211_OPEN, DOT11_CIPHER_ALGO_NONE));
+    }
+    #[test]
+    fn joined_by_itself_or_not() {
+        let auto = profile_for("home", "secret", DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_CCMP).unwrap();
+        assert_eq!(automatic(&auto), Some(true));
+        let manual = with_automatic(&auto, false).unwrap();
+        assert_eq!(automatic(&manual), Some(false));
+        assert_eq!(manual.len(), auto.len() + 2);
+        assert_eq!(with_automatic(&manual, true).unwrap(), auto);
+        // As Windows writes it, on lines of its own.
+        assert_eq!(automatic("<connectionMode>\r\n\tauto\r\n</connectionMode>"), Some(true));
+        assert_eq!((automatic("<name>auto</name>"), with_automatic("", true)), (None, None));
+    }
+    #[test]
+    fn names_are_also_given_as_bytes() {
+        for (name, hex) in [("Cafe 1", "436166652031"), ("Eylül", "45796CC3BC6C"), ("Łódź", "C581C3B364C5BA"), ("Дом", "D094D0BED0BC"), ("家", "E5AEB6"), ("📱", "F09F93B1")] {
+            let p = profile_for(name, "secret", DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_CCMP).unwrap();
+            assert!(p.contains(&format!("<SSID><hex>{hex}</hex><name>{name}</name></SSID>")), "{name}");
+        }
     }
     #[test]
     fn open_profile() {
@@ -433,6 +582,22 @@ mod tests {
         assert!(
             p.contains("<authentication>WPA3SAE</authentication>") && p.contains("<encryption>AES</encryption>") && p.contains("<connectionMode>auto</connectionMode>") && p.contains("<sharedKey>")
         );
+    }
+    #[test]
+    fn a_key_in_hexadecimal_is_no_passphrase() {
+        let kind = |key: &str, auth| {
+            let p = profile_for("home", key, auth, DOT11_CIPHER_ALGO_CCMP).unwrap();
+            p.split("<keyType>").nth(1).and_then(|t| t.split('<').next()).unwrap().to_string()
+        };
+        let key = "0123456789abcdefABCDEF0123456789".repeat(2);
+        for auth in [DOT11_AUTH_ALGO_RSNA_PSK, DOT11_AUTH_ALGO_WPA_PSK] {
+            assert_eq!(kind(&key, auth), "networkKey");
+            // The longest passphrase has 63 characters, and those may be digits too.
+            assert_eq!(kind(&key[1..], auth), "passPhrase");
+            assert_eq!(kind("secret", auth), "passPhrase");
+        }
+        // There a password can have any length, and Windows refuses anything else.
+        assert_eq!(kind(&key, DOT11_AUTH_ALGO_WPA3_SAE), "passPhrase");
     }
     #[test]
     fn names_cannot_break_the_profile() {

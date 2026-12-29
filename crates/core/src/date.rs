@@ -78,9 +78,40 @@ impl Date {
     }
 }
 
+/// A date in numbers: `2026-12-29`, `29/12/2026`, `29.12.2026`. `day_first`: how it is written there if it can be read both ways.
+pub fn typed(s: &str, day_first: bool) -> Option<Date> {
+    let sign = s.chars().find(|c| !c.is_ascii_digit()).filter(|c| matches!(c, '-' | '/' | '.'))?;
+    let parts: Vec<&str> = s.split(sign).collect();
+    let [a, b, c] = parts[..] else { return None };
+    if !parts.iter().all(|p| (1..=4).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    let of = |y: &str, m: &str, d: &str| Date::parse(&format!("{y}-{m:0>2}-{d:0>2}")).filter(|_| y.len() == 4 && m.len() < 3 && d.len() < 3);
+    let (day, month) = (of(c, b, a), of(c, a, b));
+    of(a, b, c).or(if day_first { day.or(month) } else { month.or(day) })
+}
+
 /// Minutes after midnight.
 pub fn minutes(secs: i64) -> i64 {
     secs.rem_euclid(DAY) / 60
+}
+
+/// Which part of a day something takes, with minutes after midnight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Whole,
+    From(i64),
+    /// It began on a day before.
+    Until(i64),
+}
+/// `start` and `end` are local seconds of something that touches this day.
+pub fn part(start: i64, end: i64, day: Date) -> Part {
+    let (a, b) = (day.at(0), day.add(1).at(0));
+    match (start <= a, end >= b) {
+        (true, true) => Part::Whole,
+        (true, false) if start < a => Part::Until(minutes(end)),
+        _ => Part::From(minutes(start)),
+    }
 }
 
 /// `2026-12-25 140322`, for the names of files.
@@ -123,10 +154,11 @@ pub(crate) fn span(secs: i64) -> String {
     }
 }
 
-/// The same without rounding, for what somebody has asked for: `1m 30s`.
+/// The same without rounding, for what somebody has asked for: `1m 30s`, and `2h` when it is no more than that.
 pub(crate) fn exact(secs: i64) -> String {
     match secs {
         61..3600 if secs % 60 != 0 => format!("{}m {}s", secs / 60, secs % 60),
+        3600..86400 if secs % 3600 == 0 => format!("{}h", secs / 3600),
         _ => span(secs),
     }
 }
@@ -134,6 +166,17 @@ pub(crate) fn exact(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dates_in_numbers() {
+        let day = Some(Date::new(2026, 12, 29));
+        for s in ["2026-12-29", "29/12/2026", "12/29/2026", "29.12.2026", "2026/12/29"] {
+            assert_eq!((typed(s, true), typed(s, false)), (day, day), "{s}");
+        }
+        assert_eq!((typed("1/2/2027", true), typed("1/2/2027", false)), (Some(Date::new(2027, 2, 1)), Some(Date::new(2027, 1, 2))));
+        for s in ["", "2026", "2026-12", "2026-13-29", "2026-02-30", "100-20-30", "2026-12/29", "2026-12-29-1", "2026 - 12 - 29", "2026-12-29=", "29.12.26", "2026-é-1", "-2026-1-1"] {
+            assert_eq!(typed(s, true), None, "{s}");
+        }
+    }
     #[test]
     fn round_trips_and_weekdays() {
         for z in -200_000..200_000 {
@@ -146,6 +189,21 @@ mod tests {
         assert_eq!(Date::new(2026, 1, 15).add_months(-1), Date::new(2025, 12, 15));
     }
     #[test]
+    fn a_night_shift_ends_the_next_day() {
+        let d = Date::new(2026, 12, 24);
+        let (ten, six) = (d.at(22 * 60), d.add(1).at(6 * 60));
+        assert_eq!((part(ten, six, d), part(ten, six, d.add(1))), (Part::From(22 * 60), Part::Until(6 * 60)));
+        // Over a weekend only the days between are taken as a whole.
+        let end = d.add(2).at(12 * 60 + 30);
+        assert_eq!([0, 1, 2].map(|i| part(ten, end, d.add(i))), [Part::From(22 * 60), Part::Whole, Part::Until(12 * 60 + 30)]);
+        // From midnight to midnight is the whole day, and what ends there takes nothing of the next one.
+        assert_eq!(part(d.at(0), d.add(1).at(0), d), Part::Whole);
+        assert_eq!(part(ten, d.add(1).at(0), d), Part::From(22 * 60));
+        // At midnight, for an hour or for no time at all.
+        assert_eq!((part(d.at(0), d.at(60), d), part(d.at(0), d.at(0), d)), (Part::From(0), Part::From(0)));
+        assert_eq!(part(d.at(15 * 60), d.at(15 * 60), d), Part::From(15 * 60));
+    }
+    #[test]
     fn formats() {
         assert_eq!(stamp(Date::new(2026, 12, 25).at(14 * 60 + 3) + 7), "2026-12-25 140307");
         assert_eq!(clock(0, false), "12:00 AM");
@@ -154,6 +212,7 @@ mod tests {
         assert_eq!(countdown(3723), "1:02:03");
         assert_eq!(span(4 * 3600 + 13 * 60), "4h 13m");
         assert_eq!((span(0), span(4), span(59), span(61), exact(90)), ("0m".into(), "4s".into(), "59s".into(), "1m".into(), "1m 30s".into()));
+        assert_eq!((exact(3600), exact(5400), exact(86400)), ("1h".into(), "1h 30m".into(), "1d 0h".into()));
         assert!(Date::parse("2026-02-30").is_none());
     }
     #[test]

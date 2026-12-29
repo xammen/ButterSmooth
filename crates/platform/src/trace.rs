@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! How long the start takes, step by step, counted from the moment Windows created the process.
 //!
 //! Off unless somebody wants it: an (even empty) file `start.log` in the data folder, or `SMOOTH_TRACE` with the name of a

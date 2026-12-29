@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! YouTube Music, by way of our extension in the browser: what it says goes into the panel and the bar, and what is
 //! clicked there goes to the page. What travels is in `core/tube.rs`, how it does in `platform/tube.rs`.
 //!

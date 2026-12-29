@@ -36,7 +36,7 @@ the extension, the files and the entry in the registry.
 ## How it works
 
 `page.js` runs in the page and uses what the page itself offers: its store for the queue, its own requests for search and lists, its own navigation to play.
-`link.js` passes text from there to `worker.js`, which has the browser start `smooth.exe`. That process does nothing but pass messages to the running ButterSmooth.
+`link.js` passes text from there to `worker.js`, which has the browser start `ButterSmooth.exe`. That process does nothing but pass messages to the running ButterSmooth.
 
 - **Permissions**: `music.youtube.com`, `nativeMessaging`, and `scripting`, which reaches the tabs that were open before the extension came and is limited to the same site. Nothing else. No cookies, no storage, no server, no code from elsewhere.
 - **The pipe** can be opened only by the same Windows user, and both ends check it. The browser lets only our extension start the program, and the program checks that again.
@@ -58,11 +58,11 @@ Measured in a headless Edge on the real site, signed out, two runs, with a debug
 ## Trying it without touching a browser of one's own
 
     SMOOTH_HOME=<folder> TUBE_PAGE=made cargo test -p smooth-shell from_the_panel_to_the_page -- --ignored --nocapture
-    SMOOTH_HOME=<folder> node extension/test/run.mjs <browser.exe> <smooth.exe> [real]
+    SMOOTH_HOME=<folder> node extension/test/run.mjs <browser.exe> <ButterSmooth.exe> [real]
 
 Both at once, with the same folder. The browser is headless, with a profile that is thrown away. `made` is `extension/test/page.html`, where somebody is
 signed in; `real` is the public site, signed out. Only the browser's look into the registry is left out.
-Pictures: `smooth --render web-search out.png fr light`. Films: `steps::web_songs`, `steps::web_adding` and `steps::web_story`.
+Pictures: `ButterSmooth --render web-search out.png fr light`. Films: `steps::web_songs`, `steps::web_adding` and `steps::web_story`.
 
 The way by hand, each with a profile that is thrown away and on a desktop nobody sees: `extension/test/drag.mjs` drops the folder onto the page with the
 extensions as Windows does it, `extension/test/install.mjs` checks the open tab, loading itself again and removing itself.

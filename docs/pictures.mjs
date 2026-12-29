@@ -1,4 +1,4 @@
-// The pictures of the bar and of some panels in these documents: node docs/pictures.mjs <smooth.exe> <empty folder>
+// The pictures of the bar and of some panels in these documents: node docs/pictures.mjs <ButterSmooth.exe> <empty folder>
 // The icons and the wallpapers in them are the program's own stand-ins, see `stand.rs`.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';

@@ -24,11 +24,10 @@ impl From<Error> for Failed {
 const ENOUGH: f64 = 3200.0;
 
 /// One line of text for each line in the picture; empty if there are none. Takes a while.
-pub fn read(path: &str) -> std::result::Result<String, Failed> {
+pub fn read(bytes: &[u8]) -> std::result::Result<String, Failed> {
     // In the order of the languages in the settings of Windows. Nothing comes back when none of them can be read.
     let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| Failed::NoLanguage)?;
-    let bytes = std::fs::read(path).map_err(|e| Failed::Unreadable(e.to_string()))?;
-    let found = engine.RecognizeAsync(&picture(&bytes, OcrEngine::MaxImageDimension()?)?)?.join()?;
+    let found = engine.RecognizeAsync(&picture(bytes, OcrEngine::MaxImageDimension()?)?)?.join()?;
     let lines: Vec<String> = found.Lines()?.into_iter().filter_map(|l| l.Text().ok()).map(|t| t.to_string()).collect();
     Ok(lines.join("\r\n"))
 }

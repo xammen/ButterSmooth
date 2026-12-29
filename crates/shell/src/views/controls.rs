@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The layouts of the control centre. All of them have the same things under the same names, so one glides into another:
 //! sound and brightness, the network and Bluetooth, eight small switches. What lies behind them, the pages in `quick.rs`,
 //! has the sound in the same form.
@@ -23,8 +24,6 @@ const LIT: f32 = 86.0;
 const METER: f32 = 74.0;
 const RULER: f32 = 38.0;
 const BIG: f32 = 88.0;
-const SMALL: f32 = 66.0;
-pub const GRID: f32 = 2.0 * SMALL + GAP;
 /// One line of the list, and less where the screen is low.
 const LINE: f32 = 33.0;
 const LOW: f32 = 28.0;
@@ -50,15 +49,16 @@ fn line(ctx: Ctx) -> f32 {
 }
 /// How high all of it is, down to the icons of the tray. Only for those that are not the tiles.
 pub fn height(st: &State, ctx: Ctx) -> f32 {
+    let small = quick::small_height(st) - GAP;
     let two = quick::brightness(st, ctx).is_some();
     let nets = quick::nets(st).len() as f32;
     let net = nets * NET + GAP;
     match chosen(st) {
         Controls::Tiles => 0.0,
-        Controls::Gauges => (if two { PAIR } else { LONE }) + GAP + net + GRID,
-        Controls::Meters => LIT + GAP + (1.0 + two as u8 as f32) * (METER + GAP) + GRID,
-        Controls::Ruler => ruler_card(two) + GAP + groups(nets as usize).iter().map(|n| *n as f32 * line(ctx) + 6.0).sum::<f32>() + 3.0 * GAP,
-        Controls::Big => (1.0 + two as u8 as f32) * (BIG + GAP) + net + GRID,
+        Controls::Gauges => (if two { PAIR } else { LONE }) + GAP + net + small,
+        Controls::Meters => LIT + GAP + (1.0 + two as u8 as f32) * (METER + GAP) + small,
+        Controls::Ruler => ruler_card(two) + groups(st).iter().filter(|n| **n > 0).map(|n| *n as f32 * line(ctx) + 6.0 + GAP).sum::<f32>(),
+        Controls::Big => (1.0 + two as u8 as f32) * (BIG + GAP) + net + small,
     }
 }
 /// How high the sound is on its own page, with its card.
@@ -74,9 +74,17 @@ pub fn sound_height(st: &State) -> f32 {
 fn ruler_card(two: bool) -> f32 {
     RULER * (1.0 + two as u8 as f32) + 12.0
 }
-/// How many lines each group of the list has.
-fn groups(nets: usize) -> [usize; 4] {
-    [nets, 3, 2, 5]
+/// How many lines each group of the list has: the networks, what is switched, what leads to a page, and the rest.
+fn groups(st: &State) -> [usize; 4] {
+    let mut n = [quick::nets(st).len(), 0, 2, 0];
+    for s in quick::switches(st, true) {
+        n[match s {
+            quick::Switch { leads: Some(_), .. } => 2,
+            quick::Switch { on: Some(_), .. } => 1,
+            _ => 3,
+        }] += 1;
+    }
+    n
 }
 
 pub fn draw(ui: &mut Ui, a: &mut Rect) {
@@ -132,7 +140,7 @@ pub fn draw(ui: &mut Ui, a: &mut Rect) {
     }
     ui.leave(was);
     if way != Controls::Ruler {
-        grid(ui, a.cut_top(GRID));
+        quick::grid(ui, a.cut_top(quick::small_height(ui.st) - GAP));
     }
 }
 
@@ -388,18 +396,6 @@ fn filled(ui: &mut Ui, r: Rect) {
     }
 }
 
-fn grid(ui: &mut Ui, mut a: Rect) {
-    let mut it = quick::switches(ui.st, ui.c.dark).into_iter();
-    for _ in 0..2 {
-        for r in a.cut_top(SMALL).columns(4, GAP) {
-            if let Some(s) = it.next() {
-                quick::small(ui, r, s);
-            }
-        }
-        a.cut_top(GAP);
-    }
-}
-
 /// Everything as a list, with a letter for each line.
 fn list(ui: &mut Ui, a: &mut Rect) {
     struct Row {
@@ -428,7 +424,18 @@ fn list(ui: &mut Ui, a: &mut Rect) {
         .collect();
     let to = |q| Act::Open(What::Quick(q));
     let more = |key: &'static str, glyph, value: String, q| Row { key: key.into(), glyph, lit: false, title: key.into(), value, opens: true, role: None, act: to(q) };
-    let (mut on, mut off): (Vec<Row>, Vec<Row>) = quick::switches(st, c.dark)
+    let (leading, plain): (Vec<_>, Vec<_>) = quick::switches(st, c.dark).into_iter().partition(|s| s.leads.is_some());
+    let leading = leading.into_iter().map(|s| Row {
+        key: s.label.into(),
+        glyph: s.glyph,
+        lit: s.on == Some(true),
+        title: s.label.into(),
+        value: s.leads.unwrap_or_default(),
+        opens: true,
+        role: None,
+        act: s.act,
+    });
+    let (mut on, mut off): (Vec<Row>, Vec<Row>) = plain
         .into_iter()
         .map(|s| Row {
             key: s.label.into(),
@@ -437,7 +444,7 @@ fn list(ui: &mut Ui, a: &mut Rect) {
             // What it is called while it is on says nothing beside a word for on and off.
             title: if s.dark { tr("Dark mode").into() } else { s.label.into() },
             value: s.on.map_or("", |on| if on { tr("On") } else { tr("Off") }).into(),
-            opens: false,
+            opens: s.page(),
             role: s.on,
             act: s.act,
         })
@@ -445,16 +452,14 @@ fn list(ui: &mut Ui, a: &mut Rect) {
     let mut all = [
         nets,
         std::mem::take(&mut on),
-        vec![more(tr("Sound"), quick::output_glyph(st), output(st).0, Quick::Sound), more(tr("Power"), g::SPEED, quick::power_state(st), Quick::Power)],
+        [more(tr("Sound"), quick::output_glyph(st), output(st).0, Quick::Sound), more(tr("Power"), g::SPEED, quick::power_state(st), Quick::Power)].into_iter().chain(leading).collect(),
         std::mem::take(&mut off),
     ];
     let keys = letters(&all.iter().flatten().map(|r| r.title.as_str()).collect::<Vec<_>>());
     let mut key = keys.into_iter();
-    for (n, rows) in all.iter_mut().enumerate() {
+    for (n, rows) in all.iter_mut().enumerate().filter(|g| !g.1.is_empty()) {
         let mut card = a.cut_top(rows.len() as f32 * h + 6.0);
-        if n < 3 {
-            a.cut_top(GAP);
-        }
+        a.cut_top(GAP);
         ui.plate(("list", n), card, TILE, c.card);
         card = card.inset(0.0, 3.0);
         for row in rows.drain(..) {
@@ -544,7 +549,7 @@ mod tests {
         windows_core::link!("user32.dll" "system" fn SetThreadDesktop(desk: HANDLE) -> windows_core::BOOL);
         let Some(_) = std::env::var_os("SMOOTH_HOME") else { return };
         let _queue = unsafe {
-            let desk = CreateDesktopW(w!("SmoothControls"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+            let desk = CreateDesktopW(w!("ButterSmoothControls"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
             assert!(!desk.is_invalid() && SetThreadDesktop(desk).as_bool());
             RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
             CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()

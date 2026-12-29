@@ -13,8 +13,6 @@ un seul fichier de 15 Mo, écrit en rust. le bouton démarrer est une plaquette 
 
 et ça, c'est alt+tab. tes fenêtres sont là direct, en live, les dernières utilisées en plus grand, et elles s'alignent aussi dans la barre. si tu préfères celui de Windows, tu peux le garder.
 
-à la base c'est un fork de [Smooth](https://github.com/fursonek/smooth), de [fursonek](https://github.com/fursonek). sans son boulot il n'y aurait rien ici, donc un énorme merci.
-
 l'appli est entièrement en français. ici t'as l'essentiel, [la page en anglais](../README.md) a tous les détails.
 
 > **c'est encore jeune.** ça fait gaffe à ta barre des tâches, mais ça n'a tourné que sur une seule version de Windows 11 (la 26300). attends-toi à des trucs mal finis.
@@ -23,17 +21,17 @@ l'appli est entièrement en français. ici t'as l'essentiel, [la page en anglais
 
 il te faut Windows 11 sur un pc 64 bits (x64). pas besoin d'être admin.
 
-1. prends `smooth.exe` dans la [dernière version](https://github.com/xammen/ButterSmooth/releases/latest) et ouvre-le. oui, le fichier s'appelle toujours smooth.exe. le projet a changé de nom, pas lui.
+1. prends `ButterSmooth.exe` dans la [dernière version](https://github.com/xammen/ButterSmooth/releases/latest) et ouvre-le.
 2. Windows va sûrement afficher « Windows a protégé votre ordinateur ». clique sur *Informations complémentaires*, puis *Exécuter quand même*. le fichier n'est pas signé, parce qu'un certificat se paie tous les ans et que le projet est gratuit. Windows ne dit pas qu'il a trouvé un problème, il dit qu'il ne sait pas qui a fait le fichier. si Smart App Control est activé, il bloque sans te laisser le choix.
 3. tu veux le garder ? clic droit sur la barre, ouvre les réglages, puis **Installer** dans *Général*. tu pourras supprimer le téléchargement une fois le pc redémarré.
 
-juste pour voir : `.\smooth.exe --try` met la barre à côté de celle de Windows, sans rien cacher et sans te prendre un seul raccourci.
+juste pour voir : `.\ButterSmooth.exe --try` met la barre à côté de celle de Windows, sans rien cacher et sans te prendre un seul raccourci.
 
 ## retrouver ta barre des tâches
 
 - clic droit sur la barre, *Quitter*, et elle revient direct.
 - pour tout virer : *Applications installées* dans les paramètres de Windows.
-- si ça plante, un deuxième processus minuscule, dont c'est le seul boulot, la remet en place. et si même ça rate : `smooth.exe --restore`.
+- si ça plante, un deuxième processus minuscule, dont c'est le seul boulot, la remet en place. et si même ça rate : `ButterSmooth.exe --restore`.
 
 ## ce qu'il faut pour certains trucs
 
@@ -52,3 +50,14 @@ y en a sûrement, franchement. dans les réglages, *À propos → Signaler un bu
 tu vois tout avant et tu peux les enlever. y a ni ton nom, ni tes fichiers, ni tes messages, ni les titres de tes fenêtres.
 
 ensuite ton navigateur ouvre la page GitHub déjà remplie, et rien ne part tant que t'as pas validé là-bas. il te faut un compte GitHub, et tout le monde peut lire les signalements.
+
+## d'où ça vient
+
+au départ, ButterSmooth est un fork de [Smooth](https://github.com/fursonek/smooth), de [fursonek](https://github.com/fursonek), sous GPL-3.0 aussi. une bonne partie du moteur, c'est encore son boulot, donc un énorme merci.
+les autres mercis sont sur [la page en anglais](../README.md#thanks).
+
+## la licence
+
+prends le code, prends les idées, dis juste d'où ça vient. et trouve-toi un autre nom, btw : le nom et la plaquette de beurre sont à nous. la version longue est dans [NOTICE](../NOTICE.md) (en anglais).
+
+le code est sous [GNU GPL, version 3](../LICENSE). les images de ces pages ont [leur propre licence](images/LICENSE.md).

@@ -2,6 +2,7 @@
 //!
 //! Before anything is hidden the original state is written to a file. As long as that file
 //! exists the taskbar is ours to restore: on exit, by the guard process, or on the next start.
+use crate::before;
 use crate::util::data_dir;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -57,6 +58,12 @@ fn command(bar: HWND, id: usize) -> bool {
 /// Hide all windows, or bring back those that were hidden. Explorer keeps track of them.
 pub fn toggle_desktop() -> bool {
     explorer_bars().first().is_some_and(|b| command(*b, SHOW_DESKTOP))
+}
+/// Close the Start menu of Windows. The same would open it, so only for when it is open.
+pub fn close_start() {
+    if let Some(b) = explorer_bars().first() {
+        let _ = unsafe { PostMessageW(Some(*b), WM_SYSCOMMAND, WPARAM(SC_TASKLIST as usize), LPARAM(0)) };
+    }
 }
 /// Open the window that runs a command, and bring it to the front. Waits for it, so not for the interface.
 pub fn run_dialog() -> bool {
@@ -178,6 +185,10 @@ static OURS: AtomicBool = AtomicBool::new(false);
 /// This copy has seen to it that it is hidden, so there is nothing to ask Explorer for.
 pub(crate) static TAKEN: AtomicBool = AtomicBool::new(false);
 
+/// This copy has hidden it, and has not given it back since.
+pub fn is_ours() -> bool {
+    TAKEN.load(SeqCst)
+}
 pub fn hidden() -> bool {
     note().exists()
 }
@@ -193,56 +204,64 @@ pub fn is_gone() -> bool {
 ///
 /// `gone` is called as soon as nothing is seen of them any more, or cannot be helped.
 pub fn hide(under: Vec<isize>, time: Duration, gone: impl FnOnce() + Send + 'static) {
-    ask(move || {
-        if TAKEN.load(SeqCst) {
-            cover();
-            return gone();
-        }
-        let state = tell(ABM_GETSTATE, &mut data(HWND::default())) as u32;
-        if !hidden() && smooth_core::store::write_atomic(&note(), state.to_string().as_bytes()).is_err() {
-            return gone();
-        }
+    ask(move || take(under, time, gone));
+}
+fn take(under: Vec<isize>, time: Duration, gone: impl FnOnce()) {
+    if TAKEN.load(SeqCst) {
+        cover();
+        return gone();
+    }
+    let bars = explorer_bars();
+    if bars.is_empty() && !hidden() {
+        // Nobody can say how somebody has set it, and what is guessed now they would get back. `cover_again` sees to it once it comes.
         RETURNED.store(false, SeqCst);
         OURS.store(true, SeqCst);
-        let bars = explorer_bars();
-        let (mine, others): (Vec<HWND>, Vec<HWND>) = bars.iter().partition(|h| veil(**h));
-        if others.is_empty() {
-            crate::trace::late("    the taskbars of Windows fade");
-        } else {
-            crate::trace::late(&format!("    {} taskbars of Windows cannot be made to fade", others.len()));
-        }
-        if crate::stage::on() || bars.iter().any(|h| unsafe { IsWindowVisible(*h) }.as_bool()) {
-            let free: Vec<HWND> = mine.iter().copied().filter(|h| !under.contains(&unsafe { MonitorFromWindow(*h, MONITOR_DEFAULTTONEAREST).0 as isize })).collect();
-            let since = Instant::now();
-            while since.elapsed() < time {
-                let t = since.elapsed().as_secs_f32() / time.as_secs_f32();
-                let left = 1.0 - t * t * (3.0 - 2.0 * t);
-                free.iter().for_each(|h| opacity(*h, (left * 255.0) as u8));
-                std::thread::sleep(Duration::from_millis(6));
-            }
-        }
-        mine.iter().for_each(|h| opacity(*h, 0));
-        cover();
+        crate::trace::late("    Windows has no taskbar yet");
+        return gone();
+    }
+    let state = tell(ABM_GETSTATE, &mut data(HWND::default())) as u32;
+    if !hidden() && smooth_core::store::write_atomic(&note(), state.to_string().as_bytes()).is_err() {
+        return gone();
+    }
+    RETURNED.store(false, SeqCst);
+    OURS.store(true, SeqCst);
+    let (mine, others): (Vec<HWND>, Vec<HWND>) = bars.iter().partition(|h| veil(**h));
+    if others.is_empty() {
+        crate::trace::late("    the taskbars of Windows fade");
+    } else {
+        crate::trace::late(&format!("    {} taskbars of Windows cannot be made to fade", others.len()));
+    }
+    if crate::stage::on() || bars.iter().any(|h| unsafe { IsWindowVisible(*h) }.as_bool()) {
+        let free: Vec<HWND> = mine.iter().copied().filter(|h| !under.contains(&unsafe { MonitorFromWindow(*h, MONITOR_DEFAULTTONEAREST).0 as isize })).collect();
         let since = Instant::now();
-        // Those that did not fade go when Explorer gets to it.
-        while in_sight().1 > 0 && since.elapsed() < Duration::from_millis(300) {
-            std::thread::sleep(Duration::from_millis(4));
+        while since.elapsed() < time {
+            let t = since.elapsed().as_secs_f32() / time.as_secs_f32();
+            let left = 1.0 - t * t * (3.0 - 2.0 * t);
+            free.iter().for_each(|h| opacity(*h, (left * 255.0) as u8));
+            std::thread::sleep(Duration::from_millis(6));
         }
-        crate::trace::late(if in_sight().1 == 0 { "    nothing is seen of them any more" } else { "    some of them can still be seen" });
-        gone();
-        if state & ABS_AUTOHIDE == 0 {
-            set_state(ABS_AUTOHIDE);
-            cover();
-        }
-        TAKEN.store(true, SeqCst);
-    });
+    }
+    mine.iter().for_each(|h| opacity(*h, 0));
+    cover();
+    let since = Instant::now();
+    // Those that did not fade go when Explorer gets to it.
+    while in_sight().1 > 0 && since.elapsed() < Duration::from_millis(300) {
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    crate::trace::late(if in_sight().1 == 0 { "    nothing is seen of them any more" } else { "    some of them can still be seen" });
+    gone();
+    if state & ABS_AUTOHIDE == 0 {
+        set_state(ABS_AUTOHIDE);
+        cover();
+    }
+    TAKEN.store(true, SeqCst);
 }
 
 /// The mark on a window of Explorer that we have made see-through, so that everybody knows what to undo: this copy, the
 /// guard, `--restore`. It lives as long as the window, and a new Explorer has new windows.
-const VEILED: PCWSTR = w!("SmoothVeiled");
+const VEILED: PCWSTR = w!("ButterSmoothVeiled");
 fn is_veiled(h: HWND) -> bool {
-    !unsafe { GetPropW(h, VEILED) }.is_invalid()
+    [VEILED, before::VEILED].into_iter().any(|mark| !unsafe { GetPropW(h, mark) }.is_invalid())
 }
 /// Make it possible to see through this window. Explorer has a say in that once, now, while it has nothing else to do. From
 /// then on `opacity` needs nobody, and however often Explorer shows the window, nothing is seen of it.
@@ -255,6 +274,10 @@ fn veil(h: HWND) -> bool {
         // Somebody else sees to that already, and it is not ours to undo.
         if ex & WS_EX_LAYERED.0 as isize != 0 || IsHungAppWindow(h).as_bool() || SetPropW(h, VEILED, Some(HANDLE(1 as _))).is_err() {
             return false;
+        }
+        // The guard of an earlier version has to know what to undo, too.
+        if crate::keeper::is_old() {
+            let _ = SetPropW(h, before::VEILED, Some(HANDLE(1 as _)));
         }
         SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
         let ok = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA).is_ok();
@@ -282,7 +305,9 @@ fn unveil(h: HWND) {
             // This one needs nobody, so it is seen again whatever Explorer does with the rest.
             opacity(h, 255);
             SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) & !(WS_EX_LAYERED.0 as isize));
-            let _ = RemovePropW(h, VEILED);
+            for mark in [VEILED, before::VEILED] {
+                let _ = RemovePropW(h, mark);
+            }
         }
     }
 }
@@ -374,6 +399,14 @@ pub(crate) fn in_sight() -> (usize, usize) {
 pub fn cover_again() {
     cover();
     ask(|| {
+        if RETURNED.load(SeqCst) && OURS.load(SeqCst) && hidden() {
+            // It was given back while there was none. This one still does what the last one was told.
+            return restore();
+        }
+        if OURS.load(SeqCst) && !RETURNED.load(SeqCst) && !hidden() {
+            // There was none when it was to be hidden.
+            return take(vec![], Duration::ZERO, || {});
+        }
         explorer_bars().into_iter().for_each(conceal);
         // Only if it has to be: Explorer has everything on all screens find its place again, for up to a quarter of a second.
         let knows = || tell(ABM_GETSTATE, &mut data(HWND::default())) as u32 & ABS_AUTOHIDE != 0;
@@ -407,11 +440,11 @@ fn put_back(softly: Option<(Instant, Duration)>) {
         // Never leave one behind that nobody can see.
         return bars.into_iter().for_each(unveil);
     };
+    RETURNED.store(true, SeqCst);
     if bars.is_empty() {
-        // Explorer is not running; it will start with a visible taskbar and the note stays for later.
+        // Explorer is not running; it will start with a visible taskbar and the note stays for later, see `cover_again`.
         return;
     }
-    RETURNED.store(true, SeqCst);
     let softly = softly.filter(|_| crate::stage::on() || bars.iter().all(|h| is_veiled(*h)));
     if softly.is_none() {
         bars.iter().for_each(|h| unveil(*h));
@@ -609,10 +642,10 @@ fn left_behind(note: &str, explorer: Option<isize>) -> Vec<isize> {
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "shows the real desktop twice, run with Smooth replacing the taskbar"]
+    #[ignore = "shows the real desktop twice, run with ButterSmooth replacing the taskbar"]
     fn show_desktop_minimizes_and_restores_a_window() {
         unsafe {
-            let h = CreateWindowExW(WS_EX_APPWINDOW, w!("STATIC"), w!("Smooth test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 80, 80, 240, 100, None, None, None, None).unwrap();
+            let h = CreateWindowExW(WS_EX_APPWINDOW, w!("STATIC"), w!("ButterSmooth test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 80, 80, 240, 100, None, None, None, None).unwrap();
             let settle = || {
                 let until = Instant::now() + Duration::from_millis(800);
                 while Instant::now() < until {

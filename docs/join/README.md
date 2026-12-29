@@ -1,6 +1,6 @@
 # Two widgets become one
 
-Pictures of the bar in French, painted by `smooth --render`, and strips written by the film test `reel::widgets_join`.
+Pictures of the bar in French, painted by `ButterSmooth --render`, and strips written by the film test `reel::widgets_join`.
 
 | Picture | What it shows |
 | --- | --- |

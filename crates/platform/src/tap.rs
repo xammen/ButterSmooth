@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! How loud one program is, with all processes it has started, where the meters of Windows do not know it.
 //!
 //! Windows lets a program hear another one alone. All that is kept of it is one number, the highest it reached; the sound itself is

@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Which screen has which bar. `Bar::row` belongs to the main screen, whichever that is at the moment. Every other one is like
 //! it, or has a row of its own, or no bar at all.
 //!
@@ -190,16 +191,25 @@ impl Bar {
     /// The apps and the clock are enough for the others, also for those that are still to come.
     pub fn lighten(&mut self, plugs: &[Plug]) {
         (self.others, self.others_offered) = (Others::Light, true);
+        let light = self.light_row();
         for p in plugs.iter().filter(|p| !p.main) {
             if let Some(e) = self.note(plugs, p.monitor) {
-                e.own = Some(LIGHT.clone());
+                e.own = Some(light.clone());
             }
         }
     }
+    /// They stand where they do on the main one.
+    fn light_row(&self) -> Row {
+        let zones = self.row.zones.iter().filter(|z| LIGHT.has(*z.0)).map(|(i, z)| (*i, *z)).collect();
+        let mut row = Row { zones, ..LIGHT.clone() };
+        row.tidy();
+        row
+    }
     /// The same for one of them.
     pub fn lighten_one(&mut self, plugs: &[Plug], monitor: isize) {
+        let light = self.light_row();
         if let Some(e) = self.note(plugs, monitor) {
-            e.own = Some(LIGHT.clone());
+            e.own = Some(light);
         }
     }
     /// The screen on which to ask whether the others could do with less: all of them are still like the main one, and that
@@ -247,7 +257,11 @@ impl Row {
         let next = next.map(|n| self.mates(n)[0]);
         self.order.retain(|o| !moving.contains(o));
         let at = next.and_then(|n| self.order.iter().position(|o| *o == n)).unwrap_or(self.order.len());
-        self.order.splice(at..at, moving);
+        self.order.splice(at..at, moving.iter().copied());
+        // In front of one of another group it belongs to that one.
+        if let Some(z) = next.map(|n| self.zone(n)) {
+            moving.into_iter().for_each(|i| self.set_zone(i, z));
+        }
         self.tidy();
     }
     /// Another size, for those that have it.

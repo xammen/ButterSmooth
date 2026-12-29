@@ -1,6 +1,7 @@
 //! Processor, memory, disks, network traffic. Read only while something shows them.
 use smooth_core::closing::{hosts, Id, Program, Running, Why};
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -37,7 +38,7 @@ pub struct Stats {
 #[derive(Default)]
 pub struct Sampler {
     cpu: (u64, u64),
-    net: Option<(u64, u64, Instant)>,
+    net: Option<(Counted, Instant)>,
     /// Idle time and clock of each drive, by its number.
     drives: HashMap<u32, (i64, i64)>,
     /// `(creation_time, kernel + user)` per PID for `top()`.
@@ -70,14 +71,9 @@ impl Sampler {
         unsafe {
             let _ = GlobalMemoryStatusEx(&mut m);
         }
-        let (rx, tx) = traffic();
-        let now = Instant::now();
-        let (mut down, mut up) = (0.0, 0.0);
-        if let Some((r0, t0, at)) = self.net {
-            let s = (now - at).as_secs_f64().max(0.001);
-            (down, up) = (rx.saturating_sub(r0) as f64 / s, tx.saturating_sub(t0) as f64 / s);
-        }
-        self.net = Some((rx, tx, now));
+        let (net, now) = (traffic(), Instant::now());
+        let (down, up) = self.net.zip(net).map_or((0.0, 0.0), |((was, at), net)| speed(was, net, now - at));
+        self.net = net.map(|n| (n, now));
         let mut list = if disks { self::disks() } else { vec![] };
         if disk_activity && !list.is_empty() {
             self.activity(&mut list);
@@ -187,18 +183,47 @@ fn process_cpu(old: Option<(u64, u64)>, created: u64, used: u64, dt: u64) -> f32
     }
 }
 
-fn traffic() -> (u64, u64) {
+/// What went through an interface since it is there.
+#[derive(Clone, Copy)]
+struct Counted {
+    interface: u64,
+    down: u64,
+    up: u64,
+}
+/// Bytes per second. Each interface counts for itself: from Wi-Fi to a cable, or back from nowhere, the difference would be
+/// all that ever went through the other one, gigabytes in a second.
+fn speed(was: Counted, now: Counted, time: Duration) -> (f64, f64) {
+    if was.interface != now.interface {
+        return (0.0, 0.0);
+    }
+    let s = time.as_secs_f64().max(0.001);
+    (now.down.saturating_sub(was.down) as f64 / s, now.up.saturating_sub(was.up) as f64 / s)
+}
+/// Which interface leads there.
+fn way_to(to: IpAddr) -> Option<u32> {
+    windows_core::link!("iphlpapi.dll" "system" fn GetBestInterfaceEx(to: *const u8, index: *mut u32) -> u32);
+    // SOCKADDR_IN or SOCKADDR_IN6: the family, a port, for the new one a flow, the address, and its scope.
+    let mut a = [0u8; 28];
+    match to {
+        IpAddr::V4(ip) => {
+            a[0] = 2;
+            a[4..8].copy_from_slice(&ip.octets());
+        }
+        IpAddr::V6(ip) => {
+            a[0] = 23;
+            a[8..24].copy_from_slice(&ip.octets());
+        }
+    }
+    let mut i = 0;
+    (unsafe { GetBestInterfaceEx(a.as_ptr(), &mut i) } == 0).then_some(i)
+}
+fn traffic() -> Option<Counted> {
+    // Only the interface that leads to the internet; virtual ones would count twice. Some networks have no old addresses at all.
+    let i = ["1.1.1.1", "2606:4700:4700::1111"].iter().find_map(|a| way_to(a.parse().ok()?))?;
     unsafe {
-        // Only the interface that leads to the internet; virtual ones would count twice.
-        let mut i = 0u32;
-        if GetBestInterface(u32::from_le_bytes([1, 1, 1, 1]), &mut i) != 0 {
-            return (0, 0);
-        }
         let mut row = MIB_IF_ROW2 { InterfaceIndex: i, ..Default::default() };
-        if GetIfEntry2(&mut row).is_err() {
-            return (0, 0);
-        }
-        (row.InOctets, row.OutOctets)
+        // The number may go to another one, this does not.
+        GetIfEntry2(&mut row).is_ok().then_some(Counted { interface: row.InterfaceLuid.Value, down: row.InOctets, up: row.OutOctets })
     }
 }
 
@@ -235,6 +260,12 @@ pub(crate) fn fixed() -> Vec<char> {
     let letters = (0..26u32).filter(|i| mask & (1 << i) != 0).map(|i| (b'A' + i as u8) as char);
     letters.filter(|l| unsafe { GetDriveTypeW(&HSTRING::from(format!("{l}:\\"))) == FIXED }).collect()
 }
+/// Whether somebody may unplug the drive of this path, or take what is in it out. Most of those call themselves built in.
+pub(crate) fn comes_and_goes(path: &std::path::Path) -> bool {
+    let Some(letter) = path.to_str().and_then(|p| p.split_once(':')).and_then(|p| p.0.chars().next_back()) else { return true };
+    let plugged = |h: STORAGE_HOTPLUG_INFO| h.MediaRemovable || h.MediaHotplug || h.DeviceHotplug;
+    !fixed().contains(&letter.to_ascii_uppercase()) || ask::<STORAGE_HOTPLUG_INFO>(&format!(r"\\.\{letter}:"), IOCTL_STORAGE_GET_HOTPLUG_INFO).is_some_and(plugged)
+}
 pub fn disks() -> Vec<Disk> {
     fixed()
         .into_iter()
@@ -252,6 +283,19 @@ pub fn disks() -> Vec<Disk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The own computer is there with old and with new addresses, whatever network there is.
+    #[test]
+    fn the_way_is_found_for_both_kinds_of_addresses() {
+        let own = way_to("127.0.0.1".parse().unwrap());
+        assert!(own.is_some() && way_to("::1".parse().unwrap()) == own);
+    }
+    #[test]
+    fn only_a_disk_that_stays_is_held_on_to() {
+        let windows = std::env::var("SystemRoot").unwrap();
+        assert!(!comes_and_goes(windows.as_ref()));
+        let free = (b'A'..=b'Z').map(char::from).find(|l| !std::path::Path::new(&format!("{l}:\\")).exists()).unwrap();
+        assert!(comes_and_goes(format!("{free}:\\Steam").as_ref()) && comes_and_goes(r"\\server\share\Steam".as_ref()));
+    }
     #[test]
     fn tied_processes_keep_the_same_order_between_samples() {
         for by_memory in [false, true] {
@@ -259,6 +303,15 @@ mod tests {
             rank(&mut list, by_memory);
             assert_eq!(list[0].exe, "first");
         }
+    }
+    #[test]
+    fn another_interface_is_no_traffic() {
+        let (wifi, cable) = (Counted { interface: 1, down: 5_000, up: 700 }, Counted { interface: 2, down: 9_000_000_000, up: 4_000_000_000 });
+        let two = Duration::from_secs(2);
+        assert_eq!(speed(wifi, Counted { down: 9_000, up: 900, ..wifi }, two), (2_000.0, 100.0));
+        assert_eq!((speed(wifi, cable, two), speed(cable, wifi, two)), ((0.0, 0.0), (0.0, 0.0)));
+        // It was taken out and put in again, and counts from the beginning.
+        assert_eq!(speed(cable, Counted { down: 10, up: 10, ..cable }, two), (0.0, 0.0));
     }
     #[test]
     fn activity_is_the_time_not_idle() {

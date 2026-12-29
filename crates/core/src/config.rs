@@ -2,6 +2,7 @@
 use crate::color::Color;
 use crate::feeds::Town;
 use crate::spotify::Playlist;
+use crate::zones::Zone;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -34,9 +35,44 @@ choice!(
     AppsOn { Everywhere, MainAndOwn, Own }
 );
 choice!(
+    /// How dark the shadow of the bar and the panels is.
+    Shadow { Normal, Soft, None }
+);
+choice!(
     /// How the control centre shows sound, brightness and what can be switched.
     Controls { Tiles, Gauges, Meters, Ruler, Big }
 );
+/// A small tile of the control centre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Tile {
+    Quiet,
+    Focus,
+    Dark,
+    Screenshot,
+    Picker,
+    NightLight,
+    Cast,
+    Accessibility,
+    Vpn,
+    Hotspot,
+    Wireless,
+    Saver,
+}
+impl Tile {
+    pub const ALL: [Tile; 12] =
+        [Tile::Quiet, Tile::Focus, Tile::Dark, Tile::Screenshot, Tile::Picker, Tile::NightLight, Tile::Cast, Tile::Accessibility, Tile::Vpn, Tile::Hotspot, Tile::Wireless, Tile::Saver];
+    /// The ones there are from the beginning.
+    pub fn first() -> Vec<Tile> {
+        Tile::ALL[..TILES].to_vec()
+    }
+}
+/// So many small tiles have a place in the control centre: two rows. More would crowd it.
+pub const TILES: usize = 8;
+fn known_tiles<'d, D: serde::Deserializer<'d>>(d: D) -> Result<Vec<Tile>, D::Error> {
+    let mut seen = std::collections::HashSet::new();
+    Ok(Vec::<toml::Value>::deserialize(d)?.into_iter().filter_map(|v| v.try_into().ok()).filter(|t| seen.insert(*t)).collect())
+}
 choice!(
     /// How Start is laid out: the pins and the lists, or under a band with the time, and with what goes on today.
     Start { Plain, Band }
@@ -113,6 +149,10 @@ choice!(
     AltTab { Bar, Windows }
 );
 choice!(
+    /// Which windows our Alt+Tab goes through: all of them, or those of the screen one is on.
+    AltTabOf { Every, Here }
+);
+choice!(
     /// How much of itself a widget of the bar shows. Only its width changes, never its height.
     Width { Normal, Compact, Wide }
 );
@@ -126,6 +166,10 @@ impl Size {
             Size::Large => 1.14,
             Size::Larger => 1.3,
         }
+    }
+    /// Together with the text size of Windows. Not beyond our largest: a bar and its panels only have so much room.
+    pub fn with_text(self, text: f32) -> f32 {
+        (self.factor() * text.max(1.0)).min(Size::Larger.factor())
     }
 }
 
@@ -184,8 +228,13 @@ pub enum Island {
     Clips,
     /// How loud it is and where it plays, with the mixer behind it. Nobody has it unless they ask for it.
     Trumpet,
+    /// The language of the keyboard. Only there while there is more than one to choose from.
+    Keyboard,
     /// The Start button, once it is joined with another widget. Otherwise it is the first of the apps, and not in the order.
     Start,
+    /// The finished downloads, at the end of the bar for as long as there are any. Never in the settings.
+    #[serde(skip)]
+    Parcel,
     /// The buttons at the end of the bar while its widgets are arranged. Never in the settings, so not in `ALL` either.
     #[serde(skip)]
     Tools,
@@ -195,6 +244,7 @@ impl Island {
     pub const ALL: &'static [Island] = &[
         Island::Status,
         Island::System,
+        Island::Keyboard,
         Island::Music,
         Island::Apps,
         Island::Memory,
@@ -217,7 +267,7 @@ impl Island {
     /// The music, the clock and the apps are the bar itself; the rest can be switched off. The clock leads to the centre, so
     /// there is always a way there; the music is only seen while there is some.
     pub fn fixed(self) -> bool {
-        matches!(self, Island::Music | Island::Apps | Island::Status | Island::Start | Island::Tools)
+        matches!(self, Island::Music | Island::Apps | Island::Status | Island::Start | Island::Tools | Island::Parcel)
     }
     /// However full the bar is, these get smaller but never leave it.
     pub fn stays(self) -> bool {
@@ -227,8 +277,9 @@ impl Island {
     pub fn widths(self) -> &'static [Width] {
         use Width::*;
         match self {
-            Island::Apps | Island::Tray | Island::Start | Island::Tools | Island::ShowDesktop | Island::Chat | Island::Clips => &[Normal],
+            Island::Apps | Island::Tray | Island::Start | Island::Tools | Island::ShowDesktop | Island::Chat | Island::Clips | Island::Keyboard => &[Normal],
             Island::Wallpaper | Island::Spaces => &[Compact, Normal],
+            Island::Parcel => &[Compact, Wide],
             _ => &[Compact, Normal, Wide],
         }
     }
@@ -265,6 +316,7 @@ pub struct General {
     pub win_key: bool,
     #[serde(deserialize_with = "alt_tab")]
     pub alt_tab: AltTab,
+    pub alt_tab_of: AltTabOf,
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
@@ -287,6 +339,9 @@ pub struct Look {
     pub glass: Glass,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
+    /// The solid bar is of that glass as well, and not opaque.
+    pub bar_clear: bool,
+    pub shadow: Shadow,
     /// `theme`, `butter`, `wallpaper`, `windows` or a colour as `#rrggbb`.
     pub accent: String,
     pub font: String,
@@ -296,12 +351,17 @@ pub struct Look {
     pub album_colour: bool,
     /// How the control centre is laid out.
     pub controls: Controls,
+    /// What its small tiles are, in their order. There are `TILES` places for them, whatever this PC has.
+    #[serde(deserialize_with = "known_tiles")]
+    pub tiles: Vec<Tile>,
     pub start: Start,
     pub player: Player,
     /// What was changed by hand in themes that are not worn now, so that looking around in the gallery costs nothing.
     /// Tables come last in the file.
     pub kept: BTreeMap<String, Wear>,
 }
+/// Below that nobody means glass.
+const LEAST_CLEAR: f32 = 0.03;
 /// What a theme brings with it, and what can be set differently on top of it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -309,6 +369,7 @@ pub struct Wear {
     pub theme: Theme,
     pub glass: Glass,
     pub tint: f32,
+    pub bar_clear: bool,
     pub accent: String,
     pub controls: Controls,
     pub start: Start,
@@ -333,7 +394,37 @@ impl Wear {
         }
     }
 }
+impl Shadow {
+    /// How much of it is left.
+    pub fn part(self) -> f32 {
+        match self {
+            Shadow::Normal => 1.0,
+            Shadow::Soft => 0.5,
+            Shadow::None => 0.0,
+        }
+    }
+}
 impl Look {
+    /// How clear the glass is, from 0 (opaque) to 1: the kind of the background, its strength and whether the bar has it, as one thing.
+    pub fn clearness(&self) -> f32 {
+        if self.glass == Glass::Solid {
+            0.0
+        } else {
+            ((0.95 - self.tint) / 0.65).clamp(LEAST_CLEAR, 1.0)
+        }
+    }
+    pub fn clear(&mut self, v: f32) {
+        self.bar_clear = v >= LEAST_CLEAR;
+        if !self.bar_clear {
+            // The strength stays: whoever chooses glass again gets the one that was there.
+            self.glass = Glass::Solid;
+            return;
+        }
+        if self.glass == Glass::Solid {
+            self.glass = Glass::Live;
+        }
+        self.tint = 0.95 - 0.65 * v.min(1.0);
+    }
     fn repair(&mut self) {
         // A theme of another version counts for butter.
         self.scheme = crate::theme::find(&self.scheme).id.into();
@@ -347,11 +438,11 @@ impl Look {
         });
     }
     fn worn(&self) -> Wear {
-        Wear { theme: self.theme, glass: self.glass, tint: self.tint, accent: self.accent.clone(), controls: self.controls, start: self.start, player: self.player }
+        Wear { theme: self.theme, glass: self.glass, tint: self.tint, bar_clear: self.bar_clear, accent: self.accent.clone(), controls: self.controls, start: self.start, player: self.player }
     }
     fn put_on(&mut self, w: Wear) {
         (self.theme, self.glass, self.tint, self.accent) = (w.theme, w.glass, w.tint, w.accent);
-        (self.controls, self.start, self.player) = (w.controls, w.start, w.player);
+        (self.bar_clear, self.controls, self.start, self.player) = (w.bar_clear, w.controls, w.start, w.player);
     }
     /// Changes to another theme: as it was left, or as it comes.
     pub fn wear(&mut self, id: &str) {
@@ -391,11 +482,14 @@ pub struct Row {
     /// Those that are not of the normal size.
     #[serde(deserialize_with = "known_widths")]
     pub sizes: BTreeMap<Island, Width>,
+    /// Those that do not stand in the middle, see `zones`.
+    #[serde(deserialize_with = "crate::zones::known", skip_serializing_if = "BTreeMap::is_empty")]
+    pub zones: BTreeMap<Island, Zone>,
 }
 impl Default for Row {
     fn default() -> Self {
         use Island::*;
-        Self { order: vec![Apps, Music, System, Status], joined: vec![], sizes: BTreeMap::new() }
+        Self { order: vec![Apps, Music, System, Status], joined: vec![], sizes: BTreeMap::new(), zones: BTreeMap::new() }
     }
 }
 
@@ -437,6 +531,8 @@ pub struct Bar {
     pub discord: String,
     /// Whoever has BetterTrumpet was asked whether its widget is to be on the bar.
     pub trumpet_offered: bool,
+    /// There was more than one language of the keyboard, and it got its place beside the clock.
+    pub keyboard_came: bool,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -472,11 +568,9 @@ impl Bar {
         } else {
             self.tray_pins.push(key.to_owned());
             if !self.order.contains(&Island::Tray) {
-                // Beside the other icons, but not in the middle of what is joined.
+                // Beside the other icons.
                 let icons = if self.order.contains(&Island::System) { Island::System } else { Island::Status };
-                let first = self.mates(icons)[0];
-                let at = self.order.iter().position(|i| *i == first).unwrap_or(0);
-                self.order.insert(at, Island::Tray);
+                self.beside(Island::Tray, icons);
             }
         }
     }
@@ -495,10 +589,28 @@ impl Row {
         self.order.retain(|o| *o != i || i.fixed());
         self.tidy();
     }
-    /// Brings a widget back, at the end of the bar.
+    /// Brings a widget back, at the end of the bar. On one that is spread it goes back to its group, and a new one stands first
+    /// among those at the right: the clock stays where it is.
     pub fn add(&mut self, i: Island) {
-        if !matches!(i, Island::Tools | Island::Start) && !self.order.contains(&i) {
-            self.order.push(i);
+        if !matches!(i, Island::Tools | Island::Parcel | Island::Start) && !self.order.contains(&i) {
+            let new = self.spread() && !self.zones.contains_key(&i) && self.group(Zone::Right).next().is_some();
+            if new {
+                self.order.insert(0, i);
+                self.set_zone(i, Zone::Right);
+            } else {
+                self.order.push(i);
+            }
+            self.tidy();
+        }
+    }
+    /// Brings a widget to the left of another one and into its group, but not into the middle of what is joined.
+    pub fn beside(&mut self, i: Island, other: Island) {
+        if !self.order.contains(&i) {
+            let first = self.mates(other).first().copied().unwrap_or(other);
+            let at = self.order.iter().position(|o| *o == first).unwrap_or(0);
+            self.order.insert(at, i);
+            let zone = self.zone(other);
+            self.stand(i, zone);
         }
     }
     /// One place to the left or to the right: among those it is joined with, and at their end past the neighbour, together
@@ -506,7 +618,13 @@ impl Row {
     pub fn shift(&mut self, i: Island, right: bool) {
         let next = |at: usize| if right { at + 1 } else { at.wrapping_sub(1) };
         let Some(at) = self.order.iter().position(|o| *o == i) else { return };
-        let Some(other) = self.order.get(next(at)).copied() else { return };
+        let Some(other) = self.order.get(next(at)).copied().filter(|o| self.zone(*o) == self.zone(i)) else {
+            // At the end of its group: the next one begins there, whether or not anybody is in it.
+            if let Some(z) = Zone::ALL.get(next(self.zone(i) as usize)).filter(|_| self.spread()) {
+                self.stand(i, *z);
+            }
+            return;
+        };
         if self.together(i, other) {
             crate::layout::move_item(&mut self.order, at, next(at));
         } else {
@@ -534,7 +652,7 @@ impl Row {
     /// Puts right what a file may have wrong. `main`: the music stays on it, too.
     pub fn repair(&mut self, main: bool) {
         let mut seen = std::collections::HashSet::new();
-        self.order.retain(|i| *i != Island::Tools && seen.insert(*i));
+        self.order.retain(|i| !matches!(i, Island::Tools | Island::Parcel) && seen.insert(*i));
         self.sizes.retain(|i, w| *w != Width::Normal && i.widths().contains(w));
         for (must, at) in [(Island::Music, self.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if (main || must != Island::Music) && !self.order.contains(&must) {
@@ -638,7 +756,14 @@ pub struct Alerts {
     pub agents: Agents,
     /// Screenshots wait beside the clock for a moment, to be dragged somewhere.
     pub shots: bool,
+    /// Finished downloads wait at the side of the screen, for so many seconds; 0: until somebody takes them away.
+    pub downloads: bool,
+    pub downloads_seconds: u32,
+    /// Also those that are still coming down, with how far they are.
+    pub downloads_coming: bool,
     pub muted: Vec<String>,
+    /// Be quiet whenever Windows is. Without this its "Do not disturb" only silences Windows itself, so nothing is shown twice.
+    pub follow_windows: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -786,6 +911,27 @@ pub struct Feeds {
     /// What each of them is shown in, see `Palette::tag`. 0, or nothing: its turn.
     pub colors: Vec<u8>,
     pub clipboard: bool,
+    /// Passwords among what was copied are shown behind dots.
+    pub mask: bool,
+    /// And how long they stay.
+    pub forget: Forget,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Forget {
+    #[default]
+    Never,
+    Hour,
+    Day,
+}
+impl Forget {
+    /// In seconds.
+    pub fn after(self) -> Option<i64> {
+        match self {
+            Forget::Never => None,
+            Forget::Hour => Some(3600),
+            Forget::Day => Some(86_400),
+        }
+    }
 }
 
 /// Talking with assistants. No key is ever in here.
@@ -887,6 +1033,7 @@ impl Default for General {
             replace_taskbar: true,
             win_key: true,
             alt_tab: AltTab::Bar,
+            alt_tab_of: AltTabOf::Every,
             media_keys: true,
             clips_key: true,
             clock: Clock::Auto,
@@ -899,12 +1046,14 @@ impl Default for General {
 }
 impl Default for Look {
     fn default() -> Self {
-        let Wear { theme, glass, tint, accent, controls, start, player } = Wear::default();
+        let Wear { theme, glass, tint, bar_clear, accent, controls, start, player } = Wear::default();
         Self {
             scheme: BUTTER.into(),
             theme,
             glass,
             tint,
+            bar_clear,
+            shadow: Shadow::Normal,
             accent,
             font: String::new(),
             style: MotionStyle::Springy,
@@ -912,6 +1061,7 @@ impl Default for Look {
             marquee: true,
             album_colour: true,
             controls,
+            tiles: Tile::first(),
             start,
             player,
             kept: BTreeMap::new(),
@@ -941,6 +1091,7 @@ impl Default for Bar {
             discord_stays: false,
             discord: String::new(),
             trumpet_offered: false,
+            keyboard_came: false,
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
@@ -966,7 +1117,20 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, copy_codes: false, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self {
+            do_not_disturb: false,
+            in_pill: true,
+            codes: true,
+            copy_codes: false,
+            seconds: 6,
+            agents: Agents::Off,
+            shots: true,
+            downloads: true,
+            downloads_seconds: 30,
+            downloads_coming: true,
+            muted: vec![],
+            follow_windows: true,
+        }
     }
 }
 impl Default for Games {
@@ -976,7 +1140,7 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], colors: vec![], clipboard: true }
+        Self { github: String::new(), calendars: vec![], colors: vec![], clipboard: true, mask: true, forget: Forget::Never }
     }
 }
 
@@ -1011,14 +1175,24 @@ impl Config {
             if let Ok(x) = v.clone().try_into() {
                 return x;
             }
-            // Drop the keys that do not parse, keep the rest.
+            // Drop the keys that do not parse, keep the rest. A list only loses the entries that do not.
+            let one = |k: &str, v: &toml::Value| toml::Value::Table(toml::Table::from_iter([(k.to_string(), v.clone())]));
             let mut good = toml::Table::new();
             for (key, val) in v.as_table().into_iter().flatten() {
-                let mut one = toml::Table::new();
-                one.insert(key.clone(), val.clone());
-                if toml::Value::Table(one).try_into::<T>().is_ok() {
-                    good.insert(key.clone(), val.clone());
+                let fits = |v: &toml::Value| one(key, v).try_into::<T>().is_ok();
+                let mut val = val.clone();
+                if !fits(&val) {
+                    match &mut val {
+                        toml::Value::Array(a) => a.retain(|x| fits(&toml::Value::Array(vec![x.clone()]))),
+                        toml::Value::Table(t) => t.retain(|k, x| fits(&one(k, x))),
+                        _ => continue,
+                    }
+                    // With nothing left it says nothing.
+                    if val.as_array().is_some_and(|a| a.is_empty()) || !fits(&val) {
+                        continue;
+                    }
                 }
+                good.insert(key.clone(), val);
             }
             toml::Value::Table(good).try_into().unwrap_or_default()
         }
@@ -1089,7 +1263,12 @@ impl Config {
         m.added.truncate(Music::ADDED);
         m.pins.iter_mut().chain(&mut m.added).filter(|p| !crate::spotify::picture(&p.cover)).for_each(|p| p.cover.clear());
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
+        if self.alerts.downloads_seconds != 0 {
+            self.alerts.downloads_seconds = self.alerts.downloads_seconds.clamp(5, 3600);
+        }
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        // Every path ends with nothing, so an empty line would make each window a game.
+        self.games.exes.retain(|e| !e.trim().is_empty());
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -1108,6 +1287,14 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_text_size_of_windows_counts() {
+        let all = |t: f32| [Size::Small, Size::Normal, Size::Large, Size::Larger].map(|s| (s.with_text(t) * 100.0).round() as i32);
+        assert_eq!(all(1.0), [88, 100, 114, 130]);
+        assert_eq!(all(1.2), [106, 120, 130, 130]);
+        assert_eq!(all(2.25), [130; 4]);
+    }
     #[test]
     fn added_playlists_are_kept_and_broken_ones_are_not() {
         let c = Config::parse(
@@ -1169,6 +1356,13 @@ mod tests {
     }
 
     #[test]
+    fn alt_tab_goes_through_every_screen_unless_told() {
+        let read = |t: &str| Config::parse(t).general.alt_tab_of;
+        assert_eq!([read(""), read("[general]\nalt_tab = \"bar\""), read("[general]\nalt_tab_of = \"up\"")], [AltTabOf::Every; 3], "an older file, or an odd one");
+        assert_eq!(read("[general]\nalt_tab_of = \"here\""), AltTabOf::Here);
+    }
+
+    #[test]
     fn round_trip() {
         let mut c = Config::default();
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
@@ -1201,6 +1395,10 @@ mod tests {
         assert!(c.music.refresh_pins(&[Playlist { name: "New".into(), cover: None, ..list(1) }]));
         assert_eq!((c.music.pins[0].name.as_str(), c.music.pins[0].cover.as_str(), c.music.pins[1].name.as_str()), ("New", "", "List 3"));
         assert!(!c.music.refresh_pins(&[]));
+    }
+    #[test]
+    fn an_empty_line_is_no_game() {
+        assert_eq!(Config::parse("[games]\nexes = [\"\", \"  \", \"game.exe\"]").games.exes, ["game.exe"]);
     }
     #[test]
     fn strange_pins_are_left_out() {
@@ -1417,13 +1615,24 @@ mod tests {
         assert!(!toml::to_string(&c).unwrap().contains("faster"));
     }
     #[test]
+    fn one_unknown_entry_does_not_cost_the_list() {
+        // An island of a newer version, after going back to this one.
+        let c = Config::parse("[bar]\norder = [\"tray\", \"status\", \"from-tomorrow\", \"apps\", \"pill\"]\npins = [\"a\", 7, \"b\"]\n");
+        assert_eq!(c.bar.order, [Island::Tray, Island::System, Island::Status, Island::Apps, Island::Music]);
+        assert_eq!(c.bar.pins, Some(vec!["a".into(), "b".into()]));
+        let c = Config::parse("[ai.accounts]\nclaude = \"hidden\"\ncodex = \"somewhere\"\n");
+        assert_eq!(c.ai.accounts, BTreeMap::from([("claude".into(), Seat::Hidden)]));
+        // It is only whole with all its parts.
+        assert_eq!(Config::parse("[weather.town]\nname = \"Rome\"\nregion = \"\"\nlat = \"x\"\nlon = 1.0\n").weather.town, None);
+    }
+    #[test]
     fn limits_count_down_unless_told_otherwise() {
         let ai = |s: &str| Config::parse(s).ai;
         assert_eq!((ai("").shown(0.25), ai("[ai]\ncount = \"used\"\n").shown(0.25)), (0.75, 0.25));
     }
     #[test]
     fn a_broken_file_is_kept() {
-        let p = std::env::temp_dir().join(format!("smooth-{}.toml", std::process::id()));
+        let p = std::env::temp_dir().join(format!("buttersmooth-{}.toml", std::process::id()));
         std::fs::write(&p, "[look\ntint = 0.5").unwrap();
         assert_eq!(Config::load(&p), Config::default());
         let copy = p.with_extension("broken.toml");
@@ -1478,6 +1687,16 @@ mod tests {
         assert_eq!(c.look.controls, crate::theme::find("graphite").controls, "each theme has its layout");
         c.look.wear(BUTTER);
         assert_eq!(c.look, mine);
+    }
+    #[test]
+    fn small_tiles_are_chosen_once_each() {
+        assert_eq!(Config::parse("").look.tiles, Tile::first());
+        assert_eq!(Config::parse("[look]\ntiles = [\"vpn\", \"quiet\", \"teleport\", \"vpn\"]\n").look.tiles, [Tile::Vpn, Tile::Quiet]);
+        // None at all is a choice too, and a theme has no say in it.
+        let mut c = Config::parse("[look]\ntiles = []\n");
+        assert!(c.look.tiles.is_empty());
+        c.look.wear("graphite");
+        assert!(Config::parse(&toml::to_string_pretty(&c).unwrap()).look.tiles.is_empty());
     }
     #[test]
     fn values_are_clamped() {

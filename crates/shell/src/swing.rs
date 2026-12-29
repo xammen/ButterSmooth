@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Both ends of a call on one line: its left half swings while we speak, its right half while the others do, and in silence it lies
 //! still. The page is not painted for that. The compositor moves the line (`compose/swing.rs`), and hears of another level now and then.
 use crate::fold::Gone;

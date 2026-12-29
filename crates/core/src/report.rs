@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! A report about something that went wrong, for the page of GitHub where somebody sends it themselves.
 //!
 //! Nothing here is a log that is cleaned. What may be in a report is a list, `Facts`, and every word of it that comes from the computer
@@ -145,7 +146,7 @@ pub fn place(at: &str) -> Option<String> {
 }
 /// The name of a function of ours, or of the bindings to Windows. Those of the library only say that something was called.
 fn function(name: &str) -> Option<String> {
-    const OURS: [&str; 7] = ["smooth", "smooth_shell", "smooth_core", "smooth_platform", "smooth_compose", "smooth_motion", "smooth_shapes"];
+    const OURS: [&str; 7] = ["ButterSmooth", "smooth_shell", "smooth_core", "smooth_platform", "smooth_compose", "smooth_motion", "smooth_shapes"];
     let name = name.trim();
     let first: String = name.trim_start_matches(['<', '&', '(']).chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
     let known = OURS.contains(&first.as_str()) || matches!(first.as_str(), "windows" | "windows_core");
@@ -506,9 +507,9 @@ mod tests {
         assert!(!s.contains('@') || s.contains(" @ "), "{s}");
     }
     fn panic(at: &str, message: &str, trace: &str) -> String {
-        format!("Smooth 0.7.0\npanicked at {at}:\n{message}\n{trace}\n{}", ended("panic"))
+        format!("ButterSmooth 0.1.0\npanicked at {at}:\n{message}\n{trace}\n{}", ended("panic"))
     }
-    const TRACE: &str = r"   0: smooth::run::{{closure}}
+    const TRACE: &str = r"   0: ButterSmooth::run::{{closure}}
              at C:\Users\Zorglub\code\smooth\crates\shell\src\main.rs:215:9
    1: std::panicking::panic_with_hook
              at /rustc/abc/library/std/src/panicking.rs:833:13
@@ -517,7 +518,7 @@ mod tests {
              at C:\Users\Zorglub\code\smooth\crates\core\src\config.rs:88:14
    4: Zorglub::secret::key
              at C:\Users\Zorglub\taxes.docx:1:1
-   5: <smooth::app::App as windows_core::Interface>::call
+   5: <ButterSmooth::app::App as windows_core::Interface>::call
              at C:\Users\Zorglub\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows-core-0.62.2\src\interface.rs:12:3
    6: zorglub@example.org";
 
@@ -525,8 +526,8 @@ mod tests {
     fn a_trace_says_where_and_not_whose() {
         let c = Crash::read(&panic(r"C:\Users\Zorglub\code\smooth\crates\shell\src\views\bar.rs:123:45", "called `Option::unwrap()` on a `None` value", TRACE)).unwrap();
         assert_eq!((c.place.as_str(), c.title().as_str(), c.kind.as_str()), ("crates/shell/src/views/bar.rs:123", "crash: bar.rs:123", "unwrap on nothing"));
-        assert_eq!((c.version.as_deref(), c.ended.as_deref()), (Some("0.7.0"), Some("panic")));
-        assert_eq!(c.frames, ["smooth_core::config::Bar::row (crates/core/src/config.rs:88)", "<smooth::app::App as windows_core::Interface>::call (windows-core-0.62.2/src/interface.rs:12)"]);
+        assert_eq!((c.version.as_deref(), c.ended.as_deref()), (Some("0.1.0"), Some("panic")));
+        assert_eq!(c.frames, ["smooth_core::config::Bar::row (crates/core/src/config.rs:88)", "<ButterSmooth::app::App as windows_core::Interface>::call (windows-core-0.62.2/src/interface.rs:12)"]);
         clean(&Facts::default().text(Some(&c)));
         clean(&known(&c));
     }
@@ -543,7 +544,7 @@ mod tests {
             format!("panicked at {odd}:1:1"),
         ] {
             for at in [r"crates\core\src\edit.rs:7:1", r"C:\Users\Zorglub\taxes.docx:1:1", r"C:\Users\Zorglub\DESKTOP-Z0RG\x.rs:1:1", r"\\DESKTOP-Z0RG\crates\Zorglub\src\x.rs:4:4", &odd] {
-                let c = Crash::read(&panic(at, &m, &format!("  0: {odd}\n   at {odd}\n  1: smooth::{odd}\n     at {odd}"))).unwrap();
+                let c = Crash::read(&panic(at, &m, &format!("  0: {odd}\n   at {odd}\n  1: ButterSmooth::{odd}\n     at {odd}"))).unwrap();
                 clean(&format!("{:?} {} {}", c, Facts::default().text(Some(&c)), known(&c)));
             }
         }
@@ -606,20 +607,20 @@ mod tests {
     fn nobody_is_asked_twice() {
         let c = Crash::read(&panic(r"crates\shell\src\app.rs:9:1", "x", "")).unwrap();
         let mut a = Asked::default();
-        assert!(a.may(&c, "0.7.0") && !a.may(&c, "0.7.1"), "it may be mended by now");
-        assert!(!a.may(&Crash { ended: None, ..c.clone() }, "0.7.0"), "the program went on");
-        a.done(&c, "0.7.0");
-        assert!(!a.may(&c, "0.7.0") && a.may(&Crash { place: "crates/shell/src/app.rs:10".into(), ..c.clone() }, "0.7.0"));
-        (0..200).for_each(|_| a.done(&c, "0.7.0"));
+        assert!(a.may(&c, "0.1.0") && !a.may(&c, "0.1.1"), "it may be mended by now");
+        assert!(!a.may(&Crash { ended: None, ..c.clone() }, "0.1.0"), "the program went on");
+        a.done(&c, "0.1.0");
+        assert!(!a.may(&c, "0.1.0") && a.may(&Crash { place: "crates/shell/src/app.rs:10".into(), ..c.clone() }, "0.1.0"));
+        (0..200).for_each(|_| a.done(&c, "0.1.0"));
         assert_eq!(a.about.len(), ASKED);
     }
     #[test]
     fn windows_can_end_it_too() {
         let c = Crash::read(&stopped(0xC000_0005, None)).unwrap();
         assert_eq!((c.title().as_str(), c.version.clone()), ("crash: 0xC0000005", None));
-        assert!(Asked::default().may(&c, "0.7.0"));
+        assert!(Asked::default().may(&c, "0.1.0"));
         // A panic that could not get out: the place is still known.
-        let left = "Smooth 0.7.0\npanicked at crates\\shell\\src\\win.rs:5:1:\nnot implemented\n";
+        let left = "ButterSmooth 0.1.0\npanicked at crates\\shell\\src\\win.rs:5:1:\nnot implemented\n";
         let c = Crash::read(&stopped(0xC000_0409, Some(left))).unwrap();
         assert_eq!((c.short(), c.ended.as_deref()), ("win.rs:5", Some("0xC0000409")));
         assert!(Facts::default().text(Some(&c)).contains("ended with: 0xC0000409"));

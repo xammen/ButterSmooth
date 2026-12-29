@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Closing the hungriest programs from the list that shows them: which may be closed, how far each has got, and
 //! which row stands where. A program is asked first, like by the cross of its window. Ending it by force is a second
 //! step, only offered, and only taken when somebody clicks it.
@@ -39,7 +40,7 @@ pub struct Here {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
     Windows,
-    Smooth,
+    Ours,
     /// It draws pages inside other programs.
     Shared,
     /// Of Windows itself, or of somebody else who is signed in.
@@ -87,6 +88,10 @@ fn shared(path: &str) -> bool {
     file(path) == "msedgewebview2.exe"
 }
 
+/// The program, what an update makes of it, and the same under the name it had before 0.1.0.
+fn is_ours(file: &str) -> bool {
+    ["buttersmooth", "smooth"].iter().filter_map(|n| file.strip_prefix(n)).any(|rest| matches!(rest, ".exe" | ".old.exe" | ".new.exe"))
+}
 /// Why this process has to be left alone, or `None` if it may be closed. Whatever is not known counts against it.
 pub fn refusal(f: &Facts, here: &Here) -> Option<Why> {
     let (path, windows, own) = (plain(&f.path), plain(&here.windows), plain(&here.path));
@@ -100,8 +105,8 @@ pub fn refusal(f: &Facts, here: &Here) -> Option<Why> {
         return Some(Why::Windows);
     }
     // The watcher, another copy, and the old version during an update.
-    if path == own || matches!(file(&path), "smooth.exe" | "smooth.old.exe" | "smooth.new.exe") {
-        return Some(Why::Smooth);
+    if path == own || is_ours(file(&path)) {
+        return Some(Why::Ours);
     }
     if shared(&path) {
         return Some(Why::Shared);
@@ -390,7 +395,7 @@ mod tests {
     use super::*;
 
     fn here() -> Here {
-        Here { path: r"C:\Users\ada\Apps\smooth.exe".into(), session: Some(1), elevated: false, windows: r"C:\WINDOWS".into(), shell: 900 }
+        Here { path: r"C:\Users\ada\Apps\ButterSmooth.exe".into(), session: Some(1), elevated: false, windows: r"C:\WINDOWS".into(), shell: 900 }
     }
     fn good(path: &str) -> Facts {
         Facts { pid: 50, path: path.into(), session: Some(1), ours: Some(true), elevated: Some(false), critical: Some(false), protected: Some(false), may_end: true }
@@ -416,13 +421,13 @@ mod tests {
         assert_eq!(refusal(&Facts { pid: 900, ..good(r"C:\Other\shell.exe") }, &here()), Some(Why::Windows), "another desktop");
     }
     #[test]
-    fn neither_smooth_nor_its_watcher() {
-        for p in [r"c:\users\ADA\apps\Smooth.exe", r"D:\build\smooth.exe", r"C:\Users\ada\Apps\smooth.old.exe"] {
-            assert_eq!(refusal(&good(p), &here()), Some(Why::Smooth), "{p}");
+    fn neither_this_program_nor_its_watcher() {
+        for p in [r"c:\users\ADA\apps\buttersmooth.exe", r"D:\build\ButterSmooth.exe", r"C:\Users\ada\Apps\ButterSmooth.old.exe", r"D:\before\smooth.exe"] {
+            assert_eq!(refusal(&good(p), &here()), Some(Why::Ours), "{p}");
         }
         // Whatever the file is called.
         let other = Here { path: r"D:\x\renamed.exe".into(), ..here() };
-        assert_eq!(refusal(&good(r"D:\x\renamed.exe"), &other), Some(Why::Smooth));
+        assert_eq!(refusal(&good(r"D:\x\renamed.exe"), &other), Some(Why::Ours));
     }
     #[test]
     fn others_are_left_alone_with_a_reason() {

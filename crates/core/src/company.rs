@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Who else is in the voice channel, as Discord itself tells over its pipe on this computer. This is what travels over that pipe,
 //! what is made of it, and how somebody connects an app of their own to it step by step.
 //!

@@ -1,12 +1,13 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The other Start: under a band with the time, the pins, the workspaces, what was open last and what is to do today, and
 //! then all apps. Typing turns what is under the field into what was found, and leaves the band where it is.
-use super::start::{hints, listed, pinned, searching, verb, ROWS};
+use super::pins::{self as grid, BAND as SET};
+use super::start::{hints, listed, searching, verb, ROWS};
 use crate::canvas::Show;
 use crate::logo::Still;
 use crate::spaces::Spacing;
 use crate::state::*;
 use crate::ui::*;
-use smooth_compose::{Align, TextStyle};
 use smooth_core::backdrop::{self as plan, Cut, Ink};
 use smooth_core::cover::{share, BESIDE, READ};
 use smooth_core::date::minutes;
@@ -24,9 +25,9 @@ const OWN: f32 = 160.0;
 const TIME: f32 = 54.0;
 const FIELD: f32 = 48.0;
 const GAP: f32 = 12.0;
-const COLS: usize = 7;
 /// An app. Its name has two lines, as most of those that do not fit in one do in two.
-const TILE: f32 = 96.0;
+const COLS: usize = SET.cols;
+const TILE: f32 = SET.tile;
 const UNDER: f32 = 4.0;
 /// A workspace, and how many of them there is room for.
 const SPACE: f32 = 92.0;
@@ -68,10 +69,11 @@ struct Due {
 fn due(st: &State) -> Vec<Due> {
     let (h, today) = (&st.cfg.home, st.today());
     let mut v = vec![];
-    for (start, end, what, place, _) in st.agenda(today) {
-        let whole = start == today.at(0) && end == today.add(1).at(0);
+    for e in st.agenda(today) {
+        let when = super::home::when(st, today, &e).unwrap_or_else(|| tr("All day").into());
+        let (start, end, what, place, ..) = e;
         if end.max(start) >= st.now {
-            v.push(Due { when: if whole { tr("All day").into() } else { st.clock(minutes(start)) }, what, place, task: None });
+            v.push(Due { when, what, place, task: None });
         }
     }
     if h.todo {
@@ -103,11 +105,11 @@ impl Plan {
         let spaces = if st.spaces.all.is_empty() { 0.0 } else { SPACE + GAP };
         let cards = if lines == 0 { 0.0 } else { HEAD + lines as f32 * LINE + 6.0 + GAP };
         // A few pins with only all apps under them look left over there, unless they are said to be what they are.
-        let few = (1..COLS).contains(&pinned(st).len()) && all > 0 && spaces + cards == 0.0;
+        let few = (1..COLS).contains(&grid::board(st).0.len()) && all > 0 && spaces + cards == 0.0;
         Plan {
             head: if few { ALL } else { 0.0 },
             // Names of two lines do not stand on the card below.
-            pins: pinned(st).len().div_ceil(COLS).max(1) as f32 * TILE + if spaces + cards > 0.0 { UNDER } else { 0.0 },
+            pins: grid::whole(st, &SET) + if spaces + cards > 0.0 { UNDER } else { 0.0 },
             spaces,
             cards,
             all: if all == 0 { 0.0 } else { ALL + all as f32 * TILE },
@@ -118,6 +120,11 @@ impl Plan {
     }
 }
 
+/// What lies over the pins in the list.
+pub fn over(st: &State) -> f32 {
+    Plan::new(st, due(st).len()).head
+}
+
 /// How high the list of what was found wants to be. The chosen line is the higher one, whichever it is, so going through the
 /// list moves nothing but that.
 pub fn tall(st: &State) -> f32 {
@@ -126,17 +133,20 @@ pub fn tall(st: &State) -> f32 {
 /// How high it is with nothing typed, where `most` is all the room there is.
 fn idle(st: &State, most: f32) -> f32 {
     let p = Plan::new(st, due(st).len());
-    let above = PAD + high(st) + FIELD + GAP + p.head + p.pins + p.spaces + p.cards;
-    let end = PAD - GAP;
+    // Nothing moves for a folder that opens but the list, unless it could not be seen as a whole.
+    let (pins, open) = grid::high(st, &SET);
+    let top = PAD + high(st) + FIELD + GAP;
+    let above = top + p.head + p.pins - grid::whole(st, &SET) + pins + p.spaces + p.cards;
+    let (least, end) = (top + open, PAD - GAP);
     if p.all == 0.0 {
-        return above + end;
+        return (above + end).max(least + end);
     }
     // Of the last row so much that it is clear there is more below: whole icons without their names would look like a
     // mistake. Over it, as many whole rows as the usual height has room for.
     let cut = above + ALL + 0.4 * TILE;
     let rows = ((USUAL.min(most) - cut) / TILE).floor().max(0.0);
     // Where all of them fit, it ends where they end.
-    (cut + rows * TILE).min(above + p.all + end)
+    (cut + rows * TILE).min(above + p.all + end).max(least)
 }
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     // All that there is between the bar and the other edge of the screen.
@@ -307,15 +317,7 @@ pub fn body(ui: &mut Ui) {
         ui.part("pinned", r, |ui| ui.text(tr("Pinned"), r.inset(6.0, 0.0), 13.0, 600, c.dim));
     }
     let mut top = a.cut_top(plan.pins);
-    let pins = pinned(st);
-    if pins.is_empty() {
-        ui.part("none", top, |ui| ui.center(tr("Right-click an app to pin it here"), top, 13.0, 400, c.dim));
-    }
-    for row in pins.chunks(COLS) {
-        for (id, r) in row.iter().zip(top.cut_top(TILE).columns(COLS, 0.0)) {
-            tile(ui, r, id, &st.app_name(id), "pin");
-        }
-    }
+    grid::grid(ui, &mut top, &SET);
     if plan.spaces > 0.0 {
         let row = a.cut_top(SPACE);
         a.cut_top(GAP);
@@ -348,25 +350,11 @@ pub fn body(ui: &mut Ui) {
     }
     for row in listed(st).chunks(COLS) {
         for (app, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
-            tile(ui, r, &app.id, &app.name, "app");
+            grid::app(ui, &SET, r, &app.id, &app.name, "app");
         }
     }
 }
 
-/// An app, with its name in one line or in two.
-fn tile(ui: &mut Ui, r: Rect, id: &str, name: &str, list: &str) {
-    let q = r.inset(3.0, 2.0);
-    ui.spot(q, name, CARD, Act::Launch(id.into())).alt = Act::Open(What::Menu(Menu::StartApp(id.into())));
-    let key = ui.st.cfg.bar.icons.get(id).map_or(id, |s| s.as_str());
-    ui.begin((list, id), r);
-    ui.picture(&IconRef::App(key.into()), rect(q.cx() - 20.0, q.y + 9.0, 40.0, 40.0));
-    let t = rect(q.x + 3.0, q.y + 54.0, q.w - 6.0, 34.0);
-    // Most of all the apps are out of sight.
-    let wrap = ui.p.sees(r) && ui.p.measure(name, 12.0, 400) > t.w;
-    let style = TextStyle { size: 12.0, weight: 400, align: Align::Center, color: ui.c.text, wrap };
-    ui.p.text(name, if wrap { t } else { rect(t.x, t.y, t.w, 17.0) }, style);
-    ui.end();
-}
 /// A workspace: where its windows go, and what it is called.
 fn space(ui: &mut Ui, r: Rect, s: &smooth_core::spaces::Space) {
     let (st, c) = (ui.st, ui.c);
@@ -476,7 +464,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
     if st.results.is_empty() {
         return ui.rest(a, Still::Dish, tr("Nothing found"), &tr("Nothing matches “{}”").replace("{}", st.draft(Field::Search).trim()));
     }
-    let admin = st.results.get(st.selected).is_some_and(|h| h.more.iter().any(|m| matches!(m.2, Act::Admin(_))));
+    let admin = st.results.get(st.selected).is_some_and(|h| h.more.iter().any(|m| matches!(m.2, Act::Admin(_) | Act::Tool(_, true))));
     let mut keys = vec![("Enter", st.results.get(st.selected).map_or(tr("Open"), word)), ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))];
     if admin {
         keys.insert(1, ("Ctrl + Enter", tr("As administrator")));
@@ -570,7 +558,7 @@ fn word(h: &Hit) -> &'static str {
 /// The same in fewer words, where the row above says already what it is about.
 fn brief(l: &'static str, act: &Act) -> &'static str {
     match act {
-        Act::Admin(_) => tr("As administrator"),
+        Act::Admin(_) | Act::Tool(_, true) => tr("As administrator"),
         Act::Reveal(_) => tr("Show in folder"),
         _ => l,
     }

@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 use std::borrow::Cow;
 
 pub const LIMIT: usize = 64 * 1024;
@@ -56,14 +57,43 @@ const LATIN2: &str = "\u{a0}Ą˘Ł¤ĽŚ§¨ŠŞŤŹ\u{ad}ŽŻ°ą˛ł´ľśˇ¸
 const CP1250: &str = "€�‚�„…†‡�‰Š‹ŚŤŽŹ�‘’“”•–—�™š›śťžź\u{a0}ˇ˘Ł¤Ą¦§¨©Ş«¬\u{ad}®Ż°±˛ł´µ¶·¸ąş»Ľ˝ľż";
 const CP1252: &str = "€�‚ƒ„…†‡ˆ‰Š‹Œ�Ž��‘’“”•–—˜™š›œ�žŸ";
 
+type Reader = fn(u32, &[u8]) -> Option<String>;
+/// Reads the many other ways to write letters, which Windows knows: a number of its own for each, and the bytes.
+pub static READER: std::sync::OnceLock<Reader> = std::sync::OnceLock::new();
+/// The number Windows has for it. Those that are still sent in Russian, Chinese, Japanese and a few more.
+fn code_page(charset: &str) -> Option<u32> {
+    Some(match charset {
+        "koi8-r" => 20866,
+        "koi8-u" => 21866,
+        // The newest one can read what was written by the two before.
+        "gb2312" | "gb_2312-80" | "gbk" | "cp936" | "gb18030" => 54936,
+        "big5" | "big5-hkscs" | "cp950" => 950,
+        "shift_jis" | "shift-jis" | "x-sjis" | "sjis" | "windows-31j" | "cp932" => 932,
+        "iso-2022-jp" => 50220,
+        "euc-jp" => 20932,
+        "euc-kr" | "ks_c_5601-1987" | "cp949" => 949,
+        "windows-874" | "tis-620" => 874,
+        _ => {
+            let number = |start: &str| charset.strip_prefix(start)?.parse::<u32>().ok();
+            return number("iso-8859-").filter(|n| (3..=9).contains(n) || *n == 13).map(|n| 28590 + n).or_else(|| number("windows-").or(number("cp")).filter(|n| (1251..=1258).contains(n)));
+        }
+    })
+}
+
 pub fn text<'a>(bytes: &'a [u8], charset: &str) -> Cow<'a, str> {
     let charset = charset.to_ascii_lowercase();
     // From where on a byte is looked up, and in what.
     let tables: &[(u8, &str)] = match charset.as_str() {
-        "iso-8859-1" | "iso-8859-15" | "latin1" | "latin-1" | "windows-1252" | "cp1252" => &[(128, CP1252)],
+        "iso-8859-15" | "latin-9" | "latin9" => {
+            let other = |c: char| "¤¦¨´¸¼½¾".chars().position(|x| x == c).and_then(|i| "€ŠšŽžŒœŸ".chars().nth(i)).unwrap_or(c);
+            return Cow::Owned(bytes.iter().map(|b| other(*b as char)).collect());
+        }
+        // Nobody says so, but it is what those have that say nothing: letters of their own in the upper half.
+        "" | "us-ascii" | "ascii" if std::str::from_utf8(bytes).is_err_and(|e| e.error_len().is_some()) => &[(128, CP1252)],
+        "iso-8859-1" | "latin1" | "latin-1" | "windows-1252" | "cp1252" => &[(128, CP1252)],
         "iso-8859-2" | "latin2" => &[(160, LATIN2)],
         "windows-1250" | "cp1250" => &[(128, CP1250), (160, LATIN2)],
-        _ => return String::from_utf8_lossy(bytes),
+        other => return code_page(other).and_then(|p| READER.get()?(p, bytes)).map_or_else(|| String::from_utf8_lossy(bytes), Cow::Owned),
     };
     let convert = |&byte: &u8| tables.iter().filter(|t| byte >= t.0).find_map(|t| t.1.chars().nth((byte - t.0) as usize)).unwrap_or(byte as char);
     Cow::Owned(bytes.iter().map(convert).collect())
@@ -79,7 +109,13 @@ pub fn prefix(value: &str, max: usize) -> &str {
 
 pub fn subject(mut rest: &str) -> String {
     let mut result = String::new();
-    let mut adjacent = false;
+    // What the last word said, as bytes: many programs break a letter in two, and the next word has the rest of it.
+    let mut open: Option<(&str, Vec<u8>)> = None;
+    fn shut(open: &mut Option<(&str, Vec<u8>)>, result: &mut String) {
+        if let Some((charset, bytes)) = open.take() {
+            result.push_str(&text(&bytes, charset));
+        }
+    }
     while let Some((before, after)) = rest.split_once("=?") {
         let word = prefix(after, 512);
         let parts = word.split_once('?').and_then(|(charset, tail)| {
@@ -87,20 +123,28 @@ pub fn subject(mut rest: &str) -> String {
             let (data, _) = tail.split_once("?=")?;
             Some((charset, enc.to_ascii_lowercase(), data))
         });
-        if let Some((charset, enc, data)) = parts.filter(|(_, enc, _)| matches!(enc.as_str(), "q" | "b")) {
-            if !adjacent || !before.trim().is_empty() {
-                result.push_str(before);
-            }
-            result.push_str(&text(&decode(data.as_bytes(), &enc), charset));
-            rest = &after[charset.len() + enc.len() + data.len() + 4..];
-            adjacent = true;
-        } else {
+        let parts = parts.filter(|(_, enc, _)| matches!(enc.as_str(), "q" | "b"));
+        let adjacent = parts.is_some() && open.is_some() && before.trim().is_empty();
+        if !adjacent {
+            shut(&mut open, &mut result);
             result.push_str(before);
+        }
+        if let Some((charset, enc, data)) = parts {
+            let bytes = decode(data.as_bytes(), &enc);
+            match &mut open {
+                Some((same, all)) if same.eq_ignore_ascii_case(charset) => all.extend(bytes),
+                _ => {
+                    shut(&mut open, &mut result);
+                    open = Some((charset, bytes));
+                }
+            }
+            rest = &after[charset.len() + enc.len() + data.len() + 4..];
+        } else {
             result.push_str("=?");
             rest = after;
-            adjacent = false;
         }
     }
+    shut(&mut open, &mut result);
     result.push_str(rest);
     result
 }
@@ -147,7 +191,13 @@ pub fn entity(name: &str) -> Option<char> {
         "aelig" => 'æ',
         "szlig" => 'ß',
         "aring" => 'å',
+        "Aring" => 'Å',
         "oslash" => 'ø',
+        "Oslash" => 'Ø',
+        "AElig" => 'Æ',
+        "iexcl" => '¡',
+        "iquest" => '¿',
+        "sbquo" => '‚',
         _ => {
             let letter = name.chars().next()?;
             let accents = match &name[letter.len_utf8()..] {
@@ -157,11 +207,17 @@ pub fn entity(name: &str) -> Option<char> {
                 "uml" => "aäeëiïoöuü",
                 "tilde" => "aãnñoõ",
                 "cedil" => "cç",
+                "caron" => "cčsšzž",
                 _ => return None,
             };
             let mut pairs = accents.chars();
             pairs.find(|&c| c == letter.to_ascii_lowercase())?;
-            pairs.next()?
+            let accented = pairs.next()?;
+            if letter.is_ascii_uppercase() {
+                accented.to_uppercase().next()?
+            } else {
+                accented
+            }
         }
     })
 }
@@ -222,9 +278,63 @@ pub fn headers(bytes: &[u8]) -> (String, &[u8]) {
 pub fn header<'a>(headers: &'a str, name: &str) -> &'a str {
     headers.lines().filter_map(|line| line.split_once(':')).find(|(key, _)| key.eq_ignore_ascii_case(name)).map_or("", |(_, val)| val.trim())
 }
+/// The parts of a header, cut at each `;` that is not in quotes.
+fn items(value: &str) -> impl Iterator<Item = (&str, &str)> {
+    let (mut quoted, mut escaped) = (false, false);
+    let cut = move |c: char| {
+        let taken = std::mem::take(&mut escaped);
+        escaped = quoted && c == '\\' && !taken;
+        quoted ^= c == '"' && !taken;
+        c == ';' && !quoted
+    };
+    value.split(cut).skip(1).filter_map(|item| item.split_once('=')).map(|(k, v)| (k.trim(), v.trim()))
+}
 /// What a header says about `name` after its value.
 pub fn parameter<'a>(value: &'a str, name: &str) -> &'a str {
-    value.split(';').skip(1).filter_map(|item| item.split_once('=')).find(|(key, _)| key.trim().eq_ignore_ascii_case(name)).map_or("", |(_, val)| val.trim().trim_matches('"'))
+    items(value).find(|(key, _)| key.eq_ignore_ascii_case(name)).map_or("", |(_, val)| val.strip_prefix('"').map_or(val, |v| v.strip_suffix('"').unwrap_or(v)))
+}
+/// The name of a file, in all the ways it is written: as a word, in the way of subjects, or with letters as `%C3%A9` and in pieces
+/// (RFC 2231), which counts more than the others.
+pub fn file_name(value: &str, name: &str) -> String {
+    let bare = |v: &str| v.strip_prefix('"').map_or(v.to_string(), |v| v.strip_suffix('"').unwrap_or(v).replace("\\\"", "\"").replace("\\\\", "\\"));
+    let mut pieces: Vec<(u16, bool, &str)> = vec![];
+    for (key, val) in items(value) {
+        let Some(rest) = key.get(..name.len()).filter(|k| k.eq_ignore_ascii_case(name)).and_then(|_| key[name.len()..].strip_prefix('*')) else { continue };
+        let (number, coded) = rest.strip_suffix('*').map_or((rest, rest.is_empty()), |r| (r, true));
+        let Some(n) = (if number.is_empty() { Some(0) } else { number.parse().ok() }) else { continue };
+        pieces.push((n, coded, val));
+    }
+    if pieces.is_empty() {
+        return subject(&bare(parameter_as_written(value, name)));
+    }
+    pieces.sort_by_key(|p| p.0);
+    let (mut bytes, mut charset) = (vec![], "");
+    for (i, (_, coded, val)) in pieces.into_iter().enumerate() {
+        if !coded {
+            bytes.extend(bare(val).into_bytes());
+            continue;
+        }
+        let mut val = val.trim_matches('"');
+        if i == 0 {
+            // charset'language'text
+            let mut parts = val.splitn(3, '\'');
+            if let (Some(c), Some(_), Some(v)) = (parts.next(), parts.next(), parts.next()) {
+                (charset, val) = (c, v);
+            }
+        }
+        // The same as quoted-printable with another sign.
+        let mut rest = val.as_bytes();
+        while let Some((&b, tail)) = rest.split_first() {
+            let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+            let pair = tail.first().zip(tail.get(1)).filter(|_| b == b'%').and_then(|(a, b)| Some(hex(*a)? * 16 + hex(*b)?));
+            bytes.push(pair.unwrap_or(b));
+            rest = if pair.is_some() { &tail[2..] } else { tail };
+        }
+    }
+    text(&bytes, if charset.is_empty() { "utf-8" } else { charset }).into_owned()
+}
+fn parameter_as_written<'a>(value: &'a str, name: &str) -> &'a str {
+    items(value).find(|(key, _)| key.eq_ignore_ascii_case(name)).map_or("", |(_, val)| val)
 }
 /// The kind of a part, in small letters, such as `text/plain`.
 pub fn kind(content: &str) -> String {
@@ -318,6 +428,35 @@ pub fn code_so_far(bytes: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_letter_in_two_words() {
+        // Many programs count bytes and break in the middle of a letter.
+        assert_eq!(subject("=?UTF-8?B?UsOpdW5pb24gw4k=?= =?UTF-8?Q?t=C3?=\r\n =?utf-8?Q?=A9?= =?utf-8?B?8J+n?= =?utf-8?B?iA==?= x"), "Réunion Été🧈 x");
+        assert_eq!(subject("=?iso-8859-1?Q?=E9?= =?utf-8?Q?=C3=A9?= =?utf-8?Q?=C3?= é"), "éé\u{fffd} é");
+    }
+    #[test]
+    fn names_with_everything_in_them() {
+        let of = |v: &str| (parameter(v, "name").to_string(), file_name(v, "filename"));
+        assert_eq!(parameter("text/plain; name=\"a; charset=x\"; charset=utf-8", "charset"), "utf-8");
+        assert_eq!(of("attachment; name=\"a;b=c.pdf\"; filename=\"Invoice; May \\\"26\\\".pdf\"").1, "Invoice; May \"26\".pdf");
+        assert_eq!(of("x; name=\"a;b=c.pdf\"").0, "a;b=c.pdf");
+        assert_eq!(of("attachment; filename=x.pdf; filename*=UTF-8''R%C3%A9sum%C3%A9%20%E2%82%AC.pdf").1, "Résumé €.pdf");
+        assert_eq!(of("attachment; filename*0*=iso-8859-1'fr'fa%E7ade; filename*1=\" 10%20.\"; filename*2=jpg").1, "façade 10%20.jpg");
+        assert_eq!(of("attachment; filename=\"=?utf-8?Q?=C3=A9t=C3=A9.png?=\"").1, "été.png");
+        assert_eq!(of("attachment").1, "");
+        assert_eq!(of("attachment; filename*=UTF-8''%C3%; filename*99999999999999999999=x").1, "\u{fffd}%");
+    }
+    #[test]
+    fn letters_of_western_europe() {
+        assert_eq!(text(b"100 \xa4 \xbd", "iso-8859-15"), "100 € œ");
+        // Nothing is said about it, and it is no UTF-8.
+        assert_eq!((text(b"\xe9t\xe9", ""), text(b"\xe9t\xe9", "us-ascii"), text("été".as_bytes(), "")), ("été".into(), "été".into(), "été".into()));
+        assert_eq!(text(&"été".as_bytes()[..4], ""), "ét\u{fffd}", "cut off, and still UTF-8");
+        assert_eq!(
+            ["Eacute", "eacute", "Uuml", "Ccedil", "Aring", "Oslash", "AElig", "Scaron", "xacute"].map(entity),
+            [Some('É'), Some('é'), Some('Ü'), Some('Ç'), Some('Å'), Some('Ø'), Some('Æ'), Some('Š'), None]
+        );
+    }
     #[test]
     fn encoded_headers() {
         assert_eq!(subject("=?utf-8?B?TG9naW4=?=  =?ISO-8859-1?Q?_cod=E9?="), "Login codé");

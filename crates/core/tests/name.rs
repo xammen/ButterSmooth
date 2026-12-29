@@ -1,21 +1,17 @@
-//! The program had another name before. It is left only where changing it would cost somebody something, and this is the list.
+//! The program had another name for a while. It is left only where changing it would cost somebody something, and this is the list.
 use std::path::Path;
 use std::process::Command;
 
 /// The file, and what stands there.
-const STAYS: [(&str, &str); 7] = [
+const STAYS: [(&str, &str); 5] = [
     // The browser finds us by it, and the extension somebody has already added asks for it.
     ("crates/core/src/tube.rs", "app.bettersmooth.music"),
     ("extension/worker.js", "app.bettersmooth.music"),
     ("docs/youtube-music-extension/README.md", "app.bettersmooth.music"),
-    // Two versions have to meet at it.
-    ("crates/platform/src/tube.rs", r"pipe\BetterSmooth.YouTubeMusic"),
     // Conversations are locked with it.
     ("crates/platform/src/chat.rs", "b\"BetterSmooth/chat\""),
-    // The shortcut of an older version, to rename it.
-    ("crates/shell/src/install.rs", "\"BetterSmooth.lnk\""),
-    // Said once, to those who know it by the old name.
-    ("CHANGELOG.md", "was called BetterSmooth before"),
+    // The shortcut of an older version, to remove it.
+    ("crates/shell/src/moving.rs", "\"BetterSmooth.lnk\""),
 ];
 
 #[test]

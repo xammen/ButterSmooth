@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The panel of the AI limits. At rest each subscription has one line with one number: that of the limit which stops it
 //! first. All the others are under it, for whoever unfolds it.
 use super::bar::{percent, tone, utc};

@@ -1,6 +1,6 @@
 //! Devices shared by the whole process, and surfaces to paint on.
 use crate::flick::Flicks;
-use crate::painter::{Bitmap, Copied, Painter, Shared};
+use crate::painter::{Copied, Kept, Painter, Shared};
 use crate::parts::Dance;
 use crate::tally;
 use smooth_shapes::{rect, Rect};
@@ -42,8 +42,8 @@ pub struct Gfx {
     copies: RefCell<Vec<Weak<<Copied as std::ops::Deref>::Target>>>,
     /// What was made of drawings so far, by where they are in the program. Like the pictures it belongs to the device.
     pub(crate) drawings: RefCell<HashMap<*const u8, ID2D1SvgDocument>>,
-    /// Symbols of several colours, painted once for each place between two pixels.
-    pub(crate) symbols: RefCell<HashMap<u64, Rc<Bitmap>>>,
+    /// Text with symbols of several colours, painted once for each place between two pixels.
+    pub(crate) symbols: RefCell<Kept>,
     /// How many surfaces there are and how many pixels they have, by the generation they were painted in.
     held: RefCell<BTreeMap<u64, (usize, u64)>>,
     /// What is on some of them, see `Layer::share`.
@@ -213,6 +213,7 @@ impl Gfx {
         self.flicks.borrow().iter().filter_map(Weak::upgrade).for_each(|f| f.trim());
         self.known.borrow_mut().retain(|_, s| s.strong_count() > 0);
         self.drawings.take();
+        self.symbols.take();
         self.idle.replace(None);
         // Whole sheets of its own, on which what was closed long ago had its place.
         let _ = self.surfaces.borrow().Trim();

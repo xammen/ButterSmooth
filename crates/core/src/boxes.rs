@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Several mailboxes beside each other: what each is called, by which colour it is known, and whether two addresses are one.
 //! A name is made of what tells the addresses apart, so nobody has to think of one while connecting.
 use crate::config::Mailbox;

@@ -2,14 +2,16 @@
 //!
 //! What Windows tells, what a device tells by the standard battery usage of HID, and, for Logitech alone, what it
 //! answers in Logitech's own protocol (see `logitech`), and what one headset dongle answers (see `scape`). Nothing is ever written into a device. Nothing is asked over and over either: Windows says when
-//! something changes, and a look every few minutes is taken only while there is a battery to watch.
+//! something changes, and a look every few minutes is taken only while there is a battery to watch. Only while a device was told to
+//! connect or to let go is it looked at every second, and for no longer than `PATIENCE`: the drivers do not say how it went.
 //!
 //! Reading Bluetooth and HID batteries after fursonek/smooth#690, by Aprovei.
 use crate::wire::{Family, Hub, Port};
-use crate::{logitech, scape, Post};
+use crate::{headset, logitech, scape, Post};
+use smooth_core::links::{address, Way};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Devices::Bluetooth::*;
 use windows::Devices::Enumeration::*;
@@ -60,6 +62,12 @@ pub struct Device {
     pub battery: Option<Level>,
     /// Running low, and not yet said.
     pub warn: bool,
+    /// What can be done about its connection from here, and its address if it has one of the classic kind.
+    pub way: Way,
+    pub address: Option<u64>,
+    /// It was told to connect, or to let go, and has not done it yet; or has not done it at all.
+    pub going: Option<bool>,
+    pub failed: Option<bool>,
 }
 
 /// Low enough to be worth a word.
@@ -99,6 +107,45 @@ fn mark(list: &mut [Device], told: &mut HashSet<String>) {
     }
 }
 
+/// So long a device may take to connect or to let go. Headphones that are far away need some seconds to be given up.
+const PATIENCE: Duration = Duration::from_secs(15);
+
+/// Something a device was told to do.
+struct Try {
+    on: bool,
+    /// Until then it may still do it. `None`: it has not.
+    until: Option<Instant>,
+}
+/// See how each of them went: done, still at it, or given up.
+fn settle(list: &mut [Device], tries: &mut HashMap<String, Try>, now: Instant) {
+    // Done, gone, or it has come by itself since.
+    tries.retain(|id, t| list.iter().any(|d| d.id == *id && d.connected != t.on));
+    for t in tries.values_mut() {
+        t.until.take_if(|u| *u <= now);
+    }
+    for d in list {
+        let t = tries.get(&d.id);
+        d.going = t.filter(|t| t.until.is_some()).map(|t| t.on);
+        d.failed = t.filter(|t| t.until.is_none()).map(|t| t.on);
+    }
+}
+/// The device by the number that Windows has for all that belongs to it.
+fn container_of(id: &str) -> Option<u128> {
+    u128::from_str_radix(id.strip_prefix("bt:").filter(|x| x.len() == 32)?, 16).ok()
+}
+/// The driver may keep us waiting, so this is on a thread of its own.
+fn tell(tx: &Sender<Cmd>, d: &Device, on: bool) {
+    let (tx, id, way, address) = (tx.clone(), d.id.clone(), d.way, d.address);
+    crate::util::thread("bluetooth asked", move || {
+        let taken = match way {
+            Way::Sound => container_of(&id).is_some_and(|c| headset::ask(c, on)),
+            Way::Cut => !on && address.is_some_and(headset::cut),
+            Way::None => false,
+        };
+        let _ = tx.send(Cmd::Answered(id, on, taken));
+    });
+}
+
 /// What is there first, and each group by name.
 fn order(list: &mut [Device]) {
     list.sort_by_cached_key(|d| (!d.connected, !d.bluetooth, d.name.to_lowercase(), d.id.clone()));
@@ -114,6 +161,12 @@ pub enum Cmd {
     Changed(bool),
     /// A receiver or a dongle that is asked directly has something new.
     Heard,
+    /// The time has come to look again.
+    Again,
+    /// Connect a paired device, or let it go.
+    Link(String, bool),
+    /// Whether anybody took that request.
+    Answered(String, bool, bool),
 }
 
 /// How long between two looks while there is a battery to watch.
@@ -132,6 +185,7 @@ pub fn start(post: Post<Vec<Device>>) -> Sender<Cmd> {
         });
         let mut hid: Option<Vec<Gauge>> = None;
         let mut list: Vec<Device> = vec![];
+        let mut tries: HashMap<String, Try> = HashMap::new();
         let mut posted = false;
         let mut cmd = Cmd::Look;
         loop {
@@ -145,7 +199,26 @@ pub fn start(post: Post<Vec<Device>>) -> Sender<Cmd> {
                 match c {
                     Cmd::Look => {
                         look = true;
+                        // What went wrong before is no news to whoever comes back.
+                        tries.retain(|_, t| t.until.is_some());
                         hub.refresh();
+                    }
+                    Cmd::Again => {
+                        look = true;
+                        if tries.values().all(|t| t.until.is_none()) {
+                            hub.refresh();
+                        }
+                    }
+                    Cmd::Link(id, on) => {
+                        if let Some(d) = list.iter().find(|d| d.id == id && d.way.offer(d.connected) == Some(on)) {
+                            tell(&own, d, on);
+                            tries.insert(id, Try { on, until: Some(Instant::now() + PATIENCE) });
+                        }
+                    }
+                    Cmd::Answered(id, on, taken) => {
+                        if let Some(t) = tries.get_mut(&id).filter(|t| t.on == on && !taken) {
+                            t.until = None;
+                        }
                     }
                     Cmd::Heard => look = true,
                     Cmd::Changed(plugged) => {
@@ -164,6 +237,7 @@ pub fn start(post: Post<Vec<Device>>) -> Sender<Cmd> {
             });
             let mut now = if look { read(gauges, hub.devices()) } else { list.clone() };
             mark(&mut now, &mut told);
+            settle(&mut now, &mut tries, Instant::now());
             if told != before {
                 let mut lines: Vec<_> = told.iter().map(String::as_str).collect();
                 lines.sort_unstable();
@@ -175,10 +249,16 @@ pub fn start(post: Post<Vec<Device>>) -> Sender<Cmd> {
                 post(list.clone());
             }
             let watched = !gauges.is_empty() || !hub.is_empty() || list.iter().any(|d| d.connected && d.battery.is_some());
-            let next = if watched { rx.recv_timeout(AGAIN_AFTER) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+            let next = if tries.values().any(|t| t.until.is_some()) {
+                rx.recv_timeout(Duration::from_secs(1))
+            } else if watched {
+                rx.recv_timeout(AGAIN_AFTER)
+            } else {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
             cmd = match next {
                 Ok(c) => c,
-                Err(RecvTimeoutError::Timeout) => Cmd::Look,
+                Err(RecvTimeoutError::Timeout) => Cmd::Again,
                 Err(RecvTimeoutError::Disconnected) => break,
             };
         }
@@ -273,7 +353,7 @@ pub fn kind_of(categories: &[String], name: &str) -> Kind {
 }
 
 fn paired() -> Vec<(Option<GUID>, Device)> {
-    let ask = |selector: Result<HSTRING>| -> Result<Vec<(Option<GUID>, Device)>> {
+    let ask = |classic: bool, selector: Result<HSTRING>| -> Result<Vec<(Option<GUID>, Device)>> {
         let all = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&selector?, &wanted(&[CONNECTED, AEP_CONTAINER, CATEGORY]))?.join()?;
         Ok(all
             .into_iter()
@@ -283,13 +363,15 @@ fn paired() -> Vec<(Option<GUID>, Device)> {
                 let id = container.map_or_else(|| format!("bt:{name}"), |g| format!("bt:{:032x}", g.to_u128()));
                 let kind = kind_of(&categories(&d), &name);
                 let connected = property::<bool>(&d, CONNECTED).unwrap_or(false);
-                (!name.is_empty()).then_some((container, Device { id, name, kind, bluetooth: true, connected, ..Default::default() }))
+                let address = d.Id().ok().filter(|_| classic).and_then(|i| address(&i.to_string()));
+                let way = if address.is_some() && kind == Kind::Gamepad { Way::Cut } else { Way::None };
+                (!name.is_empty()).then_some((container, Device { id, name, kind, bluetooth: true, connected, way, address, ..Default::default() }))
             })
             .collect())
     };
-    let mut out = ask(BluetoothDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default();
+    let mut out = ask(true, BluetoothDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default();
     // Many speak both ways, and are listed once for each.
-    for (c, d) in ask(BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default() {
+    for (c, d) in ask(false, BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default() {
         match out.iter_mut().find(|(at, o)| (c.is_some() && *at == c) || o.name == d.name) {
             Some((_, o)) => {
                 o.connected |= d.connected;
@@ -300,7 +382,21 @@ fn paired() -> Vec<(Option<GUID>, Device)> {
             None => out.push((c, d)),
         }
     }
+    if out.iter().any(|(c, d)| c.is_some() && d.kind != Kind::Phone) {
+        let sounds = headset::sounds();
+        for (c, d) in &mut out {
+            hears(d, c.and_then(|c| sounds.get(&c.to_u128())).copied());
+        }
+    }
     out
+}
+/// `open`: it has an output or a microphone, and whether one of them is there right now. Headphones can keep a link for their battery
+/// or their app after the sound has gone; what counts for whoever wants to listen is the sound. A phone is a player for this
+/// computer, which is something else.
+fn hears(d: &mut Device, open: Option<bool>) {
+    if let (Some(open), true) = (open, d.kind != Kind::Phone) {
+        (d.connected, d.way) = (open, Way::Sound);
+    }
 }
 
 /// What Windows has noted about Bluetooth devices, by the thing they are part of. Kept also for one that is away.
@@ -595,6 +691,37 @@ mod tests {
         assert_eq!(is("", "Xbox Wireless Controller"), Kind::Gamepad);
         assert_eq!(is("", "MX Keys Mini"), Kind::Keyboard);
         assert_eq!(is("", "JBL Flip"), Kind::Other);
+    }
+
+    #[test]
+    fn what_a_device_was_told_is_followed_until_it_is_done_or_given_up() {
+        let start = Instant::now();
+        let mut list = vec![Device { connected: false, ..device("a", 50) }, device("b", 50)];
+        let mut tries: HashMap<String, Try> = [("a", true), ("b", false), ("gone", true)].map(|(id, on)| (id.to_string(), Try { on, until: Some(start + PATIENCE) })).into();
+        settle(&mut list, &mut tries, start);
+        assert_eq!((list[0].going, list[1].going, tries.len()), (Some(true), Some(false), 2));
+        list[1].connected = false;
+        settle(&mut list, &mut tries, start + Duration::from_secs(1));
+        assert_eq!((list[0].going, list[1].going, list[1].failed), (Some(true), None, None));
+        settle(&mut list, &mut tries, start + PATIENCE);
+        assert_eq!((list[0].going, list[0].failed), (None, Some(true)));
+        // Somebody switched it on after all.
+        list[0].connected = true;
+        settle(&mut list, &mut tries, start + PATIENCE * 2);
+        assert!(list[0].failed.is_none() && tries.is_empty());
+    }
+
+    #[test]
+    fn headphones_are_there_when_they_can_be_heard() {
+        let mut d = Device { kind: Kind::Headset, ..device("a", 50) };
+        hears(&mut d, Some(false));
+        assert!(!d.connected && d.way.offer(d.connected) == Some(true));
+        hears(&mut d, Some(true));
+        assert!(d.connected && d.way.offer(d.connected) == Some(false));
+        let mut phone = Device { kind: Kind::Phone, ..device("b", 50) };
+        hears(&mut phone, Some(false));
+        assert!(phone.connected && phone.way == Way::None);
+        assert_eq!((container_of(&format!("bt:{:032x}", 7)), container_of("bt:WH-1000XM5"), container_of("hid:7")), (Some(7), None, None));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The chat in the whole program, on a desktop nobody sees and with answers that are made up. Nothing is asked of anybody and
 //! no key is read. One at a time: `SMOOTH_HOME=<new folder> cargo test -p smooth-shell chat::tests -- --ignored --nocapture`.
 use super::*;
@@ -16,7 +17,7 @@ windows_core::link!("user32.dll" "system" fn SetThreadDesktop(desk: HANDLE) -> w
 pub(crate) fn stage() -> Option<(Box<App>, windows::System::DispatcherQueueController)> {
     std::env::var_os("SMOOTH_HOME")?;
     let queue = unsafe {
-        let desk = CreateDesktopW(w!("SmoothChat"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+        let desk = CreateDesktopW(w!("ButterSmoothChat"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
         assert!(!desk.is_invalid() && SetThreadDesktop(desk).as_bool());
         RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
         CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()

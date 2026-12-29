@@ -1,7 +1,7 @@
 //! What makes the pointer stutter while the bar starts? Watches for some seconds and names every gap. It only reads: no input
 //! is sent, nothing is hooked into other programs, no titles and no keys are written down.
 //!
-//! `stutter [seconds=20] [out=file] [of=smooth] [still] [hooks] [-- command to run after three seconds]`
+//! `stutter [seconds=20] [out=file] [of=ButterSmooth] [still] [hooks] [-- command to run after three seconds]`
 //!
 //! Move the mouse in circles all the time. What is watched, each on a thread of its own:
 //! - every report of the mouse (raw input) and where the pointer is by then: a pause between two reports of a hand that moves
@@ -350,7 +350,7 @@ fn cycles() -> f64 {
         })
         .fold(0.0, f64::max)
 }
-/// `smooth.exe`, and what an update makes of it, but not the tests of somebody who works on it.
+/// `ButterSmooth.exe`, and what an update makes of it, but not the tests of somebody who works on it.
 fn ours_by_name(name: &str, of: &str) -> bool {
     name.to_lowercase().strip_prefix(of).is_some_and(|rest| rest.starts_with('.'))
 }
@@ -932,7 +932,7 @@ fn main() {
     let named = |k: &str| args[..cut].iter().find_map(|a| a.strip_prefix(k)).map(String::from);
     let seconds: f64 = args[..cut].iter().find_map(|a| a.parse().ok()).unwrap_or(20.0);
     let still = args[..cut].iter().any(|a| a == "still");
-    let of = named("of=").unwrap_or("smooth".into()).to_lowercase();
+    let of = named("of=").unwrap_or("buttersmooth".into()).to_lowercase();
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let _ = unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) };
     let log = util::data_dir().join("start.log");
@@ -1045,7 +1045,7 @@ mod tests {
     #[test]
     fn nobody_listens_beside_something_against_cheating() {
         assert!(["vgc.exe", "VGTRAY.EXE", "EasyAntiCheat_EOS.exe", "BEService_x64.exe"].iter().all(|n| is_warden(n)));
-        assert!(!["smooth.exe", "recorder.exe", "explorer.exe", ""].iter().any(|n| is_warden(n)));
+        assert!(!["ButterSmooth.exe", "recorder.exe", "explorer.exe", ""].iter().any(|n| is_warden(n)));
     }
     /// A mouse that reports every millisecond, and is not heard between these two moments.
     fn hand(from: f64, to: f64, burst: bool) -> Vec<(f64, i32, (i32, i32))> {

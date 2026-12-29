@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Spotify: signing in through the browser, keeping the key, and asking the Web API. One thread does it all, one thing
 //! after the other, and sleeps when nobody asks. What is said and what it means is in `core/spotify.rs`.
 use crate::door::{self, Page};
@@ -118,7 +119,7 @@ fn work(rx: Receiver<Cmd>, mut line: Line, post: &dyn Fn(Event)) {
 }
 
 fn target(client: &str) -> String {
-    format!("Smooth/Spotify/{client}")
+    format!("ButterSmooth/Spotify/{client}")
 }
 
 struct Hosts {

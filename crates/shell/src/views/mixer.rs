@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The rows of the volume mixer: an app, how loud it is and where it plays. Below them on the page of the sound is what
 //! BetterTrumpet adds, if it is there.
 use super::bar::percent;

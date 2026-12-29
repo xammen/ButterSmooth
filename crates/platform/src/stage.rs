@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The real program on screens that do not exist, so that its start can be run and measured beside the copy somebody works with.
 //!
 //! `SMOOTH_STAGE="2560x1440 1440x2560@1.5 1920x1080+"` names the screens, and a `+` those with a maximised window. They lie far

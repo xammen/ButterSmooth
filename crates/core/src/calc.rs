@@ -1,11 +1,12 @@
 //! The calculator inside search: `2*(3+4)`, `sqrt(2)`, `15% of 80`.
 
-/// `comma`: the user writes decimals with one, so `1,500` is one and a half. Everybody else means fifteen hundred.
-pub fn eval(src: &str, comma: bool) -> Option<f64> {
+/// `comma`: the user writes decimals with one, so `1,500` is one and a half. Everybody else means fifteen hundred. `dots`: they
+/// part thousands with a point, as in Germany or Brazil, so `1.500` is fifteen hundred there. In France it is not.
+pub fn eval(src: &str, comma: bool, dots: bool) -> Option<f64> {
     let s = src.trim().trim_end_matches('=');
     // Between two digits a space can only part thousands, read before a comma can become a point: `1,5 2` is as wrong as `1.5 2`.
     let spaced_ok = spaced(s);
-    let s = if comma { s.to_string() } else { ungroup(s) };
+    let s = if comma { undot(s, dots) } else { ungroup(s) };
     let s = s.replace(',', ".").replace('×', "*").replace('÷', "/").replace(" of ", "*").replace("% de ", "%*").replace(" z ", "*");
     if !s.chars().any(|c| c.is_ascii_digit()) && !s.contains("pi") {
         return None;
@@ -15,7 +16,7 @@ pub fn eval(src: &str, comma: bool) -> Option<f64> {
     if whole.parse::<f64>().is_ok() || !spaced_ok {
         return None;
     }
-    let mut p = P { c: whole.chars().collect(), i: 0, depth: 0 };
+    let mut p = P { c: whole.chars().collect(), i: 0, depth: 0, share: false };
     let v = p.sum()?;
     (p.i == p.c.len() && v.is_finite()).then_some(v)
 }
@@ -36,6 +37,28 @@ fn ungroup(s: &str) -> String {
         };
         out += before;
         out += &if grouped { whole.replace(',', "") + &n[whole.len()..] } else { n.to_string() };
+        rest = after;
+    }
+    out + rest
+}
+
+/// The same where decimals have a comma: `1.234,50` and `1.000.000` can be nothing else, and `1.500` only is with `dots`.
+fn undot(s: &str, dots: bool) -> String {
+    let other = |c| match c {
+        ',' => '.',
+        '.' => ',',
+        c => c,
+    };
+    let swap = |s: &str| s.chars().map(other).collect::<String>();
+    let number = |c: char| c.is_ascii_digit() || matches!(c, ',' | '.');
+    let sure = |n: &str| dots || n.contains(',') || n.matches('.').count() > 1;
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find(number) {
+        let (before, from) = rest.split_at(at);
+        let (n, after) = from.split_at(from.find(|c| !number(c)).unwrap_or(from.len()));
+        out += before;
+        out += &if sure(n) { swap(&ungroup(&swap(n))) } else { n.to_string() };
         rest = after;
     }
     out + rest
@@ -65,6 +88,8 @@ struct P {
     c: Vec<char>,
     i: usize,
     depth: u32,
+    /// What was read last is so many percent and nothing else.
+    share: bool,
 }
 
 impl P {
@@ -83,14 +108,20 @@ impl P {
         }
         let mut v = self.product()?;
         loop {
-            if self.eat('+') {
-                v += self.product()?
-            } else if self.eat('-') {
-                v -= self.product()?
-            } else {
-                self.depth -= 1;
-                return Some(v);
-            }
+            let part = std::mem::take(&mut self.share);
+            let sign = match () {
+                _ if self.eat('+') => 1.0,
+                _ if self.eat('-') => -1.0,
+                _ => {
+                    self.depth -= 1;
+                    return Some(v);
+                }
+            };
+            let by = self.product()?;
+            // `200+10%` is 220, as on every calculator and in every shop. `10%+5%` is 15%.
+            let of = if self.share && !part { v } else { 1.0 };
+            self.share &= part;
+            v += sign * by * of;
         }
     }
     fn product(&mut self) -> Option<f64> {
@@ -105,6 +136,7 @@ impl P {
             } else {
                 return Some(v);
             }
+            self.share = false;
         }
     }
     fn unary(&mut self) -> Option<f64> {
@@ -118,8 +150,10 @@ impl P {
     }
     fn power(&mut self) -> Option<f64> {
         let mut b = self.atom()?;
+        self.share = false;
         while self.eat('%') {
             b /= 100.0;
+            self.share = true;
         }
         if self.eat('^') {
             self.depth += 1;
@@ -127,6 +161,7 @@ impl P {
                 return None;
             }
             b = b.powf(self.unary()?);
+            self.share = false;
             self.depth -= 1;
         }
         Some(b)
@@ -178,21 +213,29 @@ mod tests {
     use super::*;
     #[test]
     fn works() {
-        let ok = |s: &str, v: &str| assert_eq!(eval(s, false).map(show).as_deref(), Some(v), "{s}");
+        let ok = |s: &str, v: &str| assert_eq!(eval(s, false, false).map(show).as_deref(), Some(v), "{s}");
         ok("2*(3+4)", "14");
         ok("2+3*4-1", "13");
         ok("-2^2", "-4");
         ok("15% of 80", "12");
         ok("15% de 80", "12");
+        ok("200+10%", "220");
+        ok("80-15%", "68");
+        ok("100+50+10%", "165");
+        ok("100-20%*2", "99.6");
+        ok("100+(10%)", "100.1");
+        ok("10%+5%", "0.15");
+        ok("50*2%", "1");
+        ok("(100+10%)+10%", "121");
         ok("1,5 * 2", "3");
         ok("0.1+0.2", "0.3");
         ok("sqrt(2)*10", "14.1421356237");
         ok("2(3)", "6");
         for bad in ["42", "disc", "3+", "1/0", "c++", "2026-", "x64"] {
-            assert_eq!(eval(bad, false), None, "{bad}");
+            assert_eq!(eval(bad, false, false), None, "{bad}");
         }
-        assert_eq!(eval(&"(".repeat(100_000), false), None);
-        assert_eq!(eval(&"2^".repeat(100_000), false), None);
+        assert_eq!(eval(&"(".repeat(100_000), false, false), None);
+        assert_eq!(eval(&"2^".repeat(100_000), false, false), None);
         ok("2^3^2", "512");
         ok("1-0.9-0.1", "0");
         ok("-sin(pi)", "0");
@@ -200,7 +243,7 @@ mod tests {
         ok("1 000 000.5+1", "1000001.5");
         ok(" 2 * ( 3 + 4 ) ", "14");
         for bad in ["7 11", "2026 12", "10 000", "2 3*4", "4*2 3", "1.5 000+1", "1000 000+1"] {
-            assert_eq!(eval(bad, false), None, "{bad}");
+            assert_eq!(eval(bad, false, false), None, "{bad}");
         }
     }
     #[test]
@@ -214,11 +257,17 @@ mod tests {
             ("1,5 * 2", "3", "3"),
             ("0,500*2", "1", "1"),
             ("1,5000*2", "3", "3"),
-            ("1.234,500*2", "", ""),
+            ("1.234,500*2", "", "2469"),
+            ("1.000.000*2", "", "2000000"),
+            ("1.500*2", "3", "3"),
+            ("1.5000,5*2", "", ""),
             (",500*2", "1", "1"),
         ] {
-            assert_eq!(eval(s, false).map(show).unwrap_or_default(), point, "{s}");
-            assert_eq!(eval(s, true).map(show).unwrap_or_default(), comma, "{s} where decimals have a comma");
+            assert_eq!(eval(s, false, false).map(show).unwrap_or_default(), point, "{s}");
+            assert_eq!(eval(s, true, false).map(show).unwrap_or_default(), comma, "{s} where decimals have a comma");
+        }
+        for (s, v) in [("1.500*2", "3000"), ("1.5*2", "3"), ("0.500*2", "1"), ("1.234,5+1", "1235.5"), ("12.50*2", "25")] {
+            assert_eq!(eval(s, true, true).map(show).as_deref(), Some(v), "{s} where a point parts thousands");
         }
     }
 }

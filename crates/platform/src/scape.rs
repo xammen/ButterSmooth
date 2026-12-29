@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The battery of the Fractal Design Scape headset, on its wireless dongle.
 //!
 //! One question is ever sent, the headset's full status, which only reads. Nothing that sets, saves, keeps alive or

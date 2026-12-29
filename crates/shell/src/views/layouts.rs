@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The choice between the layouts of the control centre, of Start and of the player, each as a small picture of itself.
 //! One line on a page of the settings places it: `layouts::choose(l)`.
 use super::settings::{List, ROW_PAD};
@@ -6,6 +7,8 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::{Config, Controls, Face, Player, Start};
 use smooth_core::i18n::tr;
+use smooth_core::screens::Reach;
+use smooth_core::zones::Ready;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
@@ -42,6 +45,20 @@ pub(super) fn choose_player(l: &mut List) {
         Player::Wave => tr("Small, with a wave"),
     };
     pictures(l, tr("Player panel"), Player::ALL.len(), |i| Player::ALL[i], now, &name, small_player, |c, w| c.look.player = w);
+}
+
+/// Where the widgets of a screen stand. What somebody has arranged otherwise is none of these.
+pub(super) fn choose_groups(l: &mut List) {
+    let (st, desk) = (l.ui.st, l.ui.st.on_desk());
+    let now = Ready::ALL.into_iter().find(|r| st.row_on(desk).is_ready(*r));
+    let name = |w| match w {
+        Some(Ready::Centre) => tr("All in the centre"),
+        Some(Ready::Windows) => tr("Like Windows"),
+        _ => tr("Spread out"),
+    };
+    let plugs = st.plugs.clone();
+    let put = move |c: &mut Config, w: Option<Ready>| c.bar.arrange(&plugs, desk, Reach::Here, |r| w.into_iter().for_each(|w| r.ready(w)));
+    pictures(l, tr("Arrangement of the widgets"), Ready::ALL.len(), |i| Some(Ready::ALL[i]), now, &name, small_groups, put);
 }
 
 pub(super) fn face_name(f: Face) -> &'static str {
@@ -112,7 +129,7 @@ fn pictures<T: Copy + PartialEq + 'static>(
     now: T,
     name: &dyn Fn(T) -> &'static str,
     miniature: fn(&mut Ui, T, Rect),
-    put: fn(&mut Config, T),
+    put: impl Fn(&mut Config, T) + Clone + 'static,
 ) {
     const HEAD: f32 = 44.0;
     const PICTURE: f32 = 70.0;
@@ -136,12 +153,34 @@ fn pictures<T: Copy + PartialEq + 'static>(
             ui.part(("picture", i), picture, |ui| miniature(ui, way, picture));
             let word = rect(r.x, r.bottom() - 25.0, r.w, 18.0);
             ui.part(("choice", i), word, |ui| ui.center(name(way), word.inset(2.0, 0.0), 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim }));
+            let put = put.clone();
             let s = ui.spot(r, name(way), 12.0, Act::Set(Rc::new(move |c| put(c, way))));
             (s.role, s.detail) = (Role::Radio(on), title.into());
         }
     });
 }
 
+/// A screen with its bar, small.
+fn small_groups(ui: &mut Ui, way: Option<Ready>, r: Rect) {
+    let c = ui.c;
+    let r = r.center(r.w, 54.0);
+    ui.p.fill(r, 8.0, c.well);
+    let a = r.inset(5.0, 5.0);
+    // How many things lie on each piece: the apps in the main colour, and the rest.
+    let pieces: &[(f32, &[bool])] = match way {
+        Some(Ready::Centre) => &[(0.5, &[true, true, true, false, false])],
+        Some(Ready::Windows) => &[(0.5, &[true, true, true]), (1.0, &[false, false])],
+        _ => &[(0.0, &[true, true, true]), (0.5, &[false]), (1.0, &[false, false])],
+    };
+    for (at, all) in pieces {
+        let w = all.len() as f32 * 7.0 + 4.0;
+        let q = rect(a.x + (a.w - w) * at, a.bottom() - 10.0, w, 10.0);
+        ui.p.fill(q, 3.5, c.track);
+        for (n, app) in all.iter().enumerate() {
+            ui.p.fill(rect(q.x + 3.0 + n as f32 * 7.0, q.y + 2.5, 5.0, 5.0), 1.5, if *app { c.level } else { c.text });
+        }
+    }
+}
 /// Start, small.
 fn small_start(ui: &mut Ui, way: Start, r: Rect) {
     let c = ui.c;

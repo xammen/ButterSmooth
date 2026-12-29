@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What the round faces have in common: where they stand, and what is said in the corners they leave.
 use super::Look;
 use smooth_compose::{Align, Painter, TextStyle};

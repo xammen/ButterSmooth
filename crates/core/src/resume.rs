@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Picking up where one left off: what is noted about the open windows, what never is, and when somebody is asked whether
 //! they want them back. Bringing them back is in `putback.rs`, where they go in `places.rs`, and the same with a name in
 //! `spaces.rs`.
@@ -170,7 +171,34 @@ fn vault(s: &Seen) -> bool {
 /// What browsers write into the title of a window that is to leave no trace. Chrome does not, but nothing is noted of the
 /// title of a browser anyway, and it does not bring such windows back.
 fn private(title: &str) -> bool {
-    const SAYS: [&str; 9] = ["inprivate", "incognito", "private browsing", "navigation privée", "navigation privee", "tryb prywatny", "prywatne", "privates fenster", "tor browser"];
+    const SAYS: [&str; 26] = [
+        "inprivate",
+        "incognito",
+        "tor browser",
+        "private browsing",
+        "navigation privée",
+        "navigation privee",
+        "tryb prywatny",
+        "prywatne",
+        "privates fenster",
+        "privater modus",
+        "inkognito",
+        "navegación privada",
+        "incógnito",
+        "navigazione anonima",
+        "navigazione privata",
+        "finestra anonima",
+        "navegação privativa",
+        "navegação privada",
+        "navegação anônima",
+        "anônima",
+        "приватный просмотр",
+        "приватное",
+        "инкогнито",
+        "隐私浏览",
+        "隐私窗口",
+        "无痕",
+    ];
     let t = title.to_lowercase();
     SAYS.iter().any(|s| t.contains(s))
 }
@@ -477,6 +505,18 @@ pub mod tests {
         assert_eq!(why(seen("Diary", "diary", "Dear diary")), Some(Why::Chosen));
         assert_eq!(why(seen("Edge", "msedge", "Bank - [InPrivate] - Microsoft Edge")), Some(Why::Private));
         assert_eq!(why(seen("Firefox", "firefox", "Banque — Navigation privée de Mozilla Firefox")), Some(Why::Private));
+        // In every language the program speaks.
+        for t in [
+            "Bank — Privater Modus von Mozilla Firefox",
+            "Banco — Navegación privada de Mozilla Firefox",
+            "Banca — Navigazione anonima di Mozilla Firefox",
+            "Banco — Navegação privativa do Mozilla Firefox",
+            "Bank — Mozilla Firefox (Tryb prywatny)",
+            "Банк — Приватный просмотр Mozilla Firefox",
+            "银行 — Mozilla Firefox 隐私浏览",
+        ] {
+            assert_eq!(why(seen("Firefox", "firefox", t)), Some(Why::Private), "{t}");
+        }
         assert_eq!(why(seen("1Password", "1Password", "All Vaults")), Some(Why::Vault));
         assert_eq!(why(seen("KeePassXC", "KeePassXC", "secrets.kdbx - KeePassXC")), Some(Why::Vault));
         assert_eq!(why(seen("8bitSolutions.Bitwarden_abc!App", "Shell", "x")), Some(Why::Vault), "from the store, by its id");

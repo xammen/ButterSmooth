@@ -42,7 +42,7 @@ jobs:
           if (-not (Test-Path $cdb)) { "no debugger on this machine"; exit 0 }
           $env:RUST_MIN_STACK = "4194304"
           $env:_NT_SYMBOL_PATH = "srv*C:\symbols*https://msdl.microsoft.com/download/symbols"
-          $said = cargo test -p smooth-shell --bin smooth --locked --no-run --message-format=json | ConvertFrom-Json
+          $said = cargo test -p smooth-shell --bin ButterSmooth --locked --no-run --message-format=json | ConvertFrom-Json
           $exe = ($said | Where-Object { $_.executable } | Select-Object -Last 1).executable
           foreach ($n in 1..4) {
             $out = & $cdb -g -G -lines -c ".lastevent; .ecxr; kn 60; .echo ALL; ~*kn 40; q" $exe 2>&1
@@ -60,9 +60,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo build --release --locked -p smooth-shell
-      - run: target\release\smooth.exe --version
-      - run: node tools/exe.mjs target/release/smooth.exe
+      - run: target\release\ButterSmooth.exe --version
+      - run: node tools/exe.mjs target/release/ButterSmooth.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: smooth-x64
-          path: target/release/smooth.exe
+          name: ButterSmooth-x64
+          path: target/release/ButterSmooth.exe

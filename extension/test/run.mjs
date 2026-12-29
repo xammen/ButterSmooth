@@ -1,7 +1,7 @@
 // The whole way: a browser of its own with an empty profile and nothing on the screen, our extension in it, and the program
 // that carries the messages. Only the look into the registry is left out: this script starts the program in place of the
 // browser. Whoever listens at the other end is a ButterSmooth that has the same SMOOTH_HOME.
-//   SMOOTH_HOME=<folder> node extension/test/run.mjs <browser.exe> <smooth.exe> [real] [seconds]
+//   SMOOTH_HOME=<folder> node extension/test/run.mjs <browser.exe> <ButterSmooth.exe> [real] [seconds]
 // It ends after so many seconds, or closes the tab once there is a file `close` in that folder, and ends with `end`.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';

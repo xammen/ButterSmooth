@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! How a page changes: what stays on it glides to its new place, what goes fades quickly, and what is new appears. A
 //! view only names its parts (`Ui::part`, `Ui::plate`); which of them do what is worked out in `core/flow.rs`, and
 //! here the compositor gets to do it. It runs on pieces of the pictures before and after, which exist only for that
@@ -561,7 +562,7 @@ impl Flow {
             let (x, y) = ((o.r.x - a.x) - (n.r.x - b.x), (o.r.y - a.y) - (n.r.y - b.y));
             x.abs() <= m.reach * n.r.w && y.abs() <= m.reach * n.r.h
         };
-        let mut from: Vec<Option<usize>> = t.plates.iter().map(|n| old.iter().position(|o| o.as_ref().is_some_and(|o| o.0.key == n.key && near(o, n, t.far) && close(&o.0, n)))).collect();
+        let mut from: Vec<Option<usize>> = t.plates.iter().map(|n| old.iter().position(|o| o.as_ref().is_some_and(|o| o.0.key == n.key && (n.roams || near(o, n, t.far) && close(&o.0, n))))).collect();
         // What is left are boxes like any other: from top to bottom one becomes the next. Between pages that have nothing in
         // common only those that are in the same place anyway.
         let still = |o: &ui::Plate, n: &ui::Plate| t.kin || o.r == n.r;

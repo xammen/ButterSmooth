@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! One copy of the program takes over from another without a moment in which there is no bar.
 //!
 //! The next one is started with `--take-over` while the one before still runs (`update::take_over`). They talk through the window
@@ -66,6 +67,12 @@ pub struct Elder {
     pub host: isize,
     pid: u32,
     page: Option<Page>,
+}
+#[cfg(test)]
+impl Elder {
+    pub fn of_a_test() -> Elder {
+        Elder { host: 0, pid: 0, page: None }
+    }
 }
 /// Ask the copy that runs to hand over. `None`: there is none, or none any more, and the start goes as always.
 pub fn follow(trial: bool) -> Option<Elder> {
@@ -182,7 +189,9 @@ impl App {
         trace::late("the next copy is gone, and this one stays");
         win::answer(0);
         let far = self.heir.take().map_or(Far::Unknown, |h| h.far);
-        let _ = std::fs::remove_file(crate::app::file("timer.json"));
+        for f in ["timer.json", crate::awake::KEPT] {
+            let _ = std::fs::remove_file(crate::app::file(f));
+        }
         if self.st.update.stage == Stage::Ready {
             self.new_one_failed();
         }

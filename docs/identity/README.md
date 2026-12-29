@@ -7,7 +7,7 @@ of the program and wherever the program speaks of itself. How it is used is in [
 
 - `src/block.mjs` draws it. Every size is set for itself, on a grid of its own, and is never made larger or smaller.
 - `src/butter.mjs` has its colours, `src/px.mjs` the grid and a small writer for PNG.
-- `node src/build.mjs` writes what the program takes: `crates/shell/res/pixel` and `crates/shell/res/smooth.ico`.
+- `node src/build.mjs` writes what the program takes: `crates/shell/res/pixel` and `crates/shell/res/buttersmooth.ico`.
 - `start-motion/built.mjs` makes the films out of what the program itself has painted (`film::start_shown`).
 
 | | |

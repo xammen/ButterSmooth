@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Telling about something that went wrong. The program writes the report and shows all of it; whoever wrote what happened reads it, and
 //! sends it themselves on the page of GitHub that opens in their browser. The program has no key to anything, and sends nothing.
 //! What may be in it is decided in `core/report.rs`.
@@ -7,6 +8,7 @@ use crate::views::topic;
 use smooth_core::i18n::{self, tr};
 use smooth_core::report::{self as says, letter, Asked, Crash, Letter};
 use smooth_core::store;
+use smooth_core::writer::DISK;
 use smooth_platform::{report, util};
 use std::path::PathBuf;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -111,7 +113,9 @@ impl App {
         // Written down before it is asked: whatever happens now, it is never asked again.
         let mut asked: Asked = store::load(&file("report.json"));
         asked.done(c, OWN);
-        if store::save(&file("report.json"), &asked).is_err() {
+        let path = file("report.json");
+        DISK.keep(path.clone(), asked);
+        if !DISK.settle(&path, std::time::Duration::from_millis(500)) {
             return self.crash = None;
         }
         self.ask_to_report();
@@ -276,7 +280,7 @@ mod tests {
         a.browse = |url| OPENED.lock().unwrap().push(url);
         a.st.cfg.bar.order.insert(0, Island::Music);
         a.dirty = topic::ALL;
-        let left = "Smooth 0.0.0\npanicked at C:\\Users\\Zorglub\\s\\crates\\shell\\src\\app.rs:7:1:\nZorglub's taxes.docx\n".replace("0.0.0", OWN);
+        let left = "ButterSmooth 0.0.0\npanicked at C:\\Users\\Zorglub\\s\\crates\\shell\\src\\app.rs:7:1:\nZorglub's taxes.docx\n".replace("0.0.0", OWN);
 
         // Only a part of the program ended, or another version did: nothing to ask.
         for text in [left.clone(), format!("{}{}", left.replace(OWN, "0.0.1"), says::ended("panic"))] {

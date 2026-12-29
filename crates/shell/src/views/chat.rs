@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The chat: a page to read, a place to write under it, and the conversations of before
 //! beside it. Who answers is said once, in a quiet line where the question is written. The words of the conversation are
 //! on layers of their own (`speech.rs`); here is what stands between them.

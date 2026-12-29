@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Les points: the time on a board of small lamps, and under it sixty more that come on one by one. Each second goes out from its
 //! lamp as a wave over all the others.
 use super::strip::{Place, HOURS, HOURS_12, MINUTES};

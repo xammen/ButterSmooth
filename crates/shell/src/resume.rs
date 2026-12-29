@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Picking up where somebody left off: what is open is noted as it changes, after a restart it is offered to put it back, and
 //! then that is done. What may be noted, when to ask and which window is which is decided in `core/resume.rs` and
 //! `core/putback.rs`; here Windows is asked, and told. A workspace is put back in the same way (`spaces.rs`).
@@ -298,7 +299,8 @@ impl App {
                 title: w.title.clone(),
                 place: look.place,
                 fixed: look.fixed,
-                elevated: *k.rights.entry(w.pid).or_insert_with(|| wins::elevated(w.pid)),
+                // No store app is, also while nobody can tell which process it is.
+                elevated: w.pid != 0 && *k.rights.entry(w.pid).or_insert_with(|| wins::elevated(w.pid)),
                 game: exe.contains("\\steamapps\\common\\") || st.cfg.games.exes.iter().any(|e| exe.ends_with(&e.to_lowercase())),
                 folder: k.folders.get(&w.hwnd).cloned(),
                 files: k.documents.clone(),
@@ -346,7 +348,7 @@ impl App {
             self.after(Tick::Lost, 1500);
         }
         let k = &mut self.keeper;
-        k.pids = self.st.wins.iter().map(|w| (w.hwnd, w.pid)).collect();
+        k.pids = self.st.wins.iter().filter(|w| w.pid != 0).map(|w| (w.hwnd, w.pid)).collect();
         k.ends.follow(k.journal.open.iter().filter_map(|o| k.pids.get(&o.0).copied()).collect::<HashSet<_>>().into_iter());
         // Folders and documents have to be asked for, and only when a window is about another one.
         let explorer = |n: &Noted| n.exe.to_lowercase().ends_with("explorer.exe");
@@ -405,9 +407,9 @@ impl App {
                 self.keeper.ended = Some(Instant::now());
             }
             self.keeper.kept.now = self.keeper.journal.ending(util::now());
-            places::save(&file("resume.bin"), &self.keeper.kept);
+            places::save_soon(file("resume.bin"), self.keeper.kept.clone());
         }
-        self.write_spaces(true);
+        self.write_spaces();
     }
     /// The switch in the settings.
     pub fn resume_switched(&mut self) {
@@ -618,7 +620,7 @@ impl App {
             }
         } else if self.st.guests.hint.take().is_some() && how != Answer::Passed {
             self.st.spaces.days.answered(how == Answer::Yes);
-            self.write_spaces(false);
+            self.write_spaces();
             if how == Answer::Yes {
                 self.name_space(None);
             }
@@ -777,7 +779,7 @@ impl App {
         places::order(&windows);
         if let Some(id) = r.space.filter(|_| !e.stopped) {
             self.st.spaces.here = Some(id);
-            self.write_spaces(false);
+            self.write_spaces();
             // Whoever switches wants to go on in there, unless they already do something else.
             if let (Some(h), true) = (windows.first(), util::idle_seconds() >= 1) {
                 wins::activate(*h);
@@ -872,7 +874,7 @@ mod tests {
     windows_core::link!("user32.dll" "system" fn CreateDesktopW(name: PCWSTR, device: PCWSTR, mode: *const u8, flags: u32, access: u32, security: *const u8) -> HANDLE);
     windows_core::link!("user32.dll" "system" fn GetThreadDesktop(thread: u32) -> HANDLE);
     windows_core::link!("user32.dll" "system" fn GetUserObjectInformationW(object: HANDLE, what: i32, into: *mut u16, size: u32, needed: *mut u32) -> windows_core::BOOL);
-    const DESK: &str = "SmoothBeginning";
+    const DESK: &str = "ButterSmoothBeginning";
     const PART: &str = "SMOOTH_PART";
 
     /// Whether this process is on that desktop. If it is not, it must not do anything.
@@ -944,7 +946,7 @@ mod tests {
     fn beginning_again() {
         let Some(home) = std::env::var_os("SMOOTH_HOME").map(std::path::PathBuf::from) else { return };
         let Ok(part) = std::env::var(PART) else {
-            let desk = unsafe { CreateDesktopW(w!("SmoothBeginning"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null()) };
+            let desk = unsafe { CreateDesktopW(w!("ButterSmoothBeginning"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null()) };
             assert!(!desk.is_invalid());
             assert_eq!(there("all"), 0);
             return;
@@ -982,9 +984,10 @@ mod tests {
         a.run_for(4500);
         assert_eq!(all(&a), was, "nothing has moved, and nothing has opened");
         assert!(a.st.guests.first().is_none() && !a.waiting(Tick::Consider) && a.keeper.running.is_none() && a.left_off().is_none());
-        assert!(!a.keeper.unsettled && a.keeper.journal.open.len() == was.len(), "and all of it is noted");
+        assert_eq!((a.keeper.unsettled, a.keeper.journal.open.len()), (false, was.len()), "and all of it is noted");
         a.keep_arrangement();
         a.keep_the_end(false);
+        crate::disk::finish();
         let kept: Kept = places::load(&file("resume.bin")).unwrap();
         assert!(kept.before.is_none() && kept.now.windows.len() == was.len() && !kept.session.is_empty());
         if part == "crashed" {

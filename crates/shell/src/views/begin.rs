@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The first time somebody opens the chat, and signing in: one friendly line, one button, a quieter one below. While somebody is on
 //! the way the same place says how far it is. In a conversation the same words stand in a strip above the place to write.
 use crate::chat::{Chatting, Held, Stage};

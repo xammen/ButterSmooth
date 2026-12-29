@@ -12,4 +12,4 @@ pointer: one entry is deleted and brought back, then two are selected and delete
 
     SMOOTH_FILM=<folder> SMOOTH_FILM_LANG=fr cargo test -p smooth-shell clips_film -- --ignored --nocapture
     node docs/entrance/pictures.mjs <folder>/deleted.raw selecting.gif 0 0 1962 504 0.5 step=40
-    node docs/pictures.mjs <smooth.exe> <empty folder>
+    node docs/pictures.mjs <ButterSmooth.exe> <empty folder>

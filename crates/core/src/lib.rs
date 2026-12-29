@@ -2,6 +2,7 @@
 pub mod accounts;
 pub mod agents;
 pub mod arrange;
+pub mod arrivals;
 pub mod backdrop;
 pub mod boxes;
 pub mod browse;
@@ -15,6 +16,7 @@ pub mod chat;
 pub mod closing;
 pub mod codes;
 pub mod codex;
+pub mod coming;
 pub mod company;
 pub mod config;
 pub mod controls;
@@ -22,23 +24,29 @@ pub mod cover;
 pub mod date;
 pub mod diary;
 pub mod edit;
+pub mod emoji;
 pub mod feeds;
 pub mod flow;
+pub mod folders;
 pub mod guest;
 pub mod guide;
 pub mod habits;
 pub mod i18n;
 pub mod ics;
 pub mod join;
+pub mod jump;
 pub mod kept;
+pub mod keyboard;
 pub mod layout;
 pub mod letter;
 pub mod library;
 pub mod line;
+pub mod links;
 pub mod looks;
 pub mod lyrics;
 pub mod mail;
 pub mod markdown;
+pub mod meet;
 mod mime;
 pub mod mixer;
 pub mod moment;
@@ -51,6 +59,7 @@ pub mod places;
 pub mod players;
 pub mod pour;
 pub mod previews;
+pub mod progress;
 pub mod putback;
 pub mod quickadd;
 pub mod quiet;
@@ -61,6 +70,7 @@ pub mod resume;
 pub mod score;
 pub mod screens;
 pub mod search;
+pub mod secret;
 pub mod sites;
 pub mod songs;
 pub mod spaces;
@@ -82,11 +92,13 @@ pub mod tube;
 pub mod usage;
 pub mod voice;
 pub mod window;
+pub mod writer;
+pub mod zones;
 
 pub use smooth_shapes::{color, corner, geom, inner, outer, path, rect, Rect};
 
 /// What the program is called wherever somebody reads it.
 pub const NAME: &str = "ButterSmooth";
-/// What it is called where only programs look: the folder of its data, its keys in the registry, and the answer to
-/// `--version`, by which copies already out there recognise an update. Changing it would cut them off from both.
-pub const APP: &str = "Smooth";
+/// The program it was made from, whose folder and keys it used until 0.1.0. Only `platform/before.rs` and what brings things over
+/// from there have a use for it.
+pub const BEFORE: &str = "Smooth";

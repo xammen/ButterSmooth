@@ -161,7 +161,7 @@ fn the_icons() {
         }
         Err(_) => {}
     }
-    let home = std::env::temp_dir().join(format!("smooth-tray-{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("buttersmooth-tray-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     let says = home.join("says.txt");
     // Those started from here have these as well.
@@ -169,7 +169,7 @@ fn the_icons() {
         std::env::set_var("SMOOTH_HOME", &home);
         std::env::set_var("SMOOTH_TRAY_SAYS", &says);
         std::env::set_var(PART, "story");
-        let mut name: Vec<u16> = format!("SmoothTray{}\0", std::process::id()).encode_utf16().collect();
+        let mut name: Vec<u16> = format!("ButterSmoothTray{}\0", std::process::id()).encode_utf16().collect();
         let desk = CreateDesktopW(PCWSTR(name.as_ptr()), PCWSTR::null(), std::ptr::null(), 0, GENERIC_ALL.0, std::ptr::null());
         if desk.is_invalid() {
             return;

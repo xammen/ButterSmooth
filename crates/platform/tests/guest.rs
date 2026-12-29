@@ -19,7 +19,7 @@ fn there(name: &str) -> bool {
 fn it_leaves_nothing_and_finds_nothing() {
     unsafe { std::env::set_var("SMOOTH_GUEST", "1") };
     assert!(util::guest());
-    let name = format!("Smooth/Test/Guest/{}", std::process::id());
+    let name = format!("ButterSmooth/Test/Guest/{}", std::process::id());
     let mut theirs: Vec<u16> = format!("{name}/theirs\0").encode_utf16().collect();
     let mut blob = *b"theirs";
     let c = CREDENTIALW {

@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The music in the bar turning into its controls: where they go. The widget keeps its width, so that nothing
 //! beside it moves and no button leaves the pointer.
 use crate::{rect, Rect};

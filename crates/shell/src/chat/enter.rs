@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! How somebody gets from nothing to the first answer: one click, one sign-in in the browser, and what was typed meanwhile is asked
 //! by itself. The work is done in `platform/accounts.rs` and `platform/helper.rs`; how it looks is in `views/begin.rs`.
 //!
@@ -149,7 +150,7 @@ impl App {
     }
     fn go_to(&self, page: &str) {
         if !self.run.hands_off {
-            smooth_platform::util::open(page);
+            crate::report::browser(page.into());
         }
     }
     /// Let it be. What was typed stays.
@@ -310,11 +311,12 @@ impl App {
         self.chat_changed();
     }
     pub(super) fn has_left(&mut self, m: Maker, gone: bool) {
-        self.chat_ways();
-        if !gone {
-            self.say(tr("That did not work"), &tr("Something of {} is still on this PC. Try once more in a moment.").replace("{}", m.name()));
-        }
-        self.chat_changed();
+        self.chat_ways(move |a| {
+            if !gone {
+                a.say(tr("That did not work"), &tr("Something of {} is still on this PC. Try once more in a moment.").replace("{}", m.name()));
+            }
+            a.chat_changed();
+        });
     }
 }
 fn e_page(a: &mut App, p: String) {

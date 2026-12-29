@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What the bar looked like the last time, so that it is complete from its first picture on. Everything in it is looked up
 //! again afterwards: this is never more than a good guess.
 //!

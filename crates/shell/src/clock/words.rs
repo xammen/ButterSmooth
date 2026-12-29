@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! En toutes lettres: the time as one says it, in three lines. Whatever a line will ever say is painted once, and it only shows
 //! another part of its picture when the words change.
 use super::{heading, Kit, Look, Says};

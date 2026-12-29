@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The line that says how loud something is: in the place of the music, on a glass of its own, or beside the sign of the
 //! sound. It is told where to be, and what fills it glides there in the compositor. A turn of the wheel paints one number.
 use crate::fold::Gone;

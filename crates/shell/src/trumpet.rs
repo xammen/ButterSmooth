@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! BetterTrumpet, if it is there: which app plays through which output, and its presets. Nothing here is needed for the sound,
 //! and nobody is asked while nobody looks. What it says is read in `core/trumpet.rs`.
 use crate::acts::At;
@@ -114,6 +115,7 @@ impl App {
     /// Whoever looks at the sound sees it as it is now, and only as long as somebody looks there is anything to know.
     pub fn keep_sounds(&mut self) {
         self.keep_list();
+        self.keep_jumps();
         let menu = self.shown.menu.as_ref().and_then(|m| if let What::Menu(m) = &m.what { Some(m) } else { None });
         let ours = self.panel() == Some(&PANEL);
         let page = matches!(self.panel(), Some(What::Start | What::Quick(_))) || ours || self.settings_page() == Some(Page::Music);

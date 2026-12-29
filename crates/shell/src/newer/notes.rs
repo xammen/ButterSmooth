@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What is new in a version, once somebody looks at it: page after page by itself, until they touch anything.
 use super::*;
 use crate::showcase::STAYS;

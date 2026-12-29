@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The light in the ground while the butter passes: a sweep on a bar at the edge of the screen, a beat on what floats.
 //! `SMOOTH_FILM_ONLY` picks films by their whole names.
 use super::news::{bar, news, raw};

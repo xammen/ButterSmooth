@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Words next to a picture nobody has chosen for them: the wallpaper over Start, and the cover of a song. How much of it
 //! may show, and in which colours the words stand on it, is worked out here, so that they can always be read.
 use crate::color::{ink_on, Color};

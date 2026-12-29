@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The hungriest programs, each with a small cross that closes it.
 use crate::state::*;
 use crate::ui::*;
@@ -20,7 +21,7 @@ fn share(v: f32) -> String {
 pub fn reason(w: Why) -> &'static str {
     match w {
         Why::Windows => tr("Part of Windows, which needs it"),
-        Why::Smooth => tr("This is ButterSmooth itself"),
+        Why::Ours => tr("This is ButterSmooth itself"),
         Why::Shared => tr("Shows pages inside other programs: close those instead"),
         Why::Account => tr("Runs for Windows or for another user"),
         Why::Rights => tr("Has more rights than ButterSmooth, as an administrator does"),
@@ -155,7 +156,7 @@ mod tests {
 
     /// The places of the list, with one row for each phase.
     fn spots(phases: &[Phase]) -> Vec<Spot> {
-        let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 });
         let program = |i| Program { exe: format!(r"C:\Apps\{i}.exe"), ids: vec![Default::default()], ..Default::default() };
         st.top.list = phases.iter().enumerate().map(|(i, p)| Row { program: program(i), phase: *p, window: 1, took: 0 }).collect();
         let options = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };

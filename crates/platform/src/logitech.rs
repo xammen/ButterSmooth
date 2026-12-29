@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Batteries of Logitech mice, keyboards and headsets that speak HID++ 2.0, on their receiver or on a cable.
 //!
 //! Only questions that read are ever asked: nothing is set, paired or written into a device. The handles are shared,

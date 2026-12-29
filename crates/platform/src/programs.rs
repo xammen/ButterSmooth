@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Closing a program with all its processes. `core/closing.rs` decides which; here Windows is asked, and told.
 //!
 //! A handle keeps the number of its process from being given out again. So everything is done with the handle the

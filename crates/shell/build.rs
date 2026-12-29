@@ -9,13 +9,13 @@ fn main() {
     // browser puts everything. So it says that all of them are those of Windows (LOAD_LIBRARY_SEARCH_SYSTEM32). `tools/exe.mjs` checks it.
     println!("cargo:rustc-link-arg-bins={}", if msvc { "/DEPENDENTLOADFLAG:0x800" } else { "-Wl,-Xlink=-dependentloadflag:0x800" });
     let mut r = winresource::WindowsResource::new();
-    r.set_icon("res/smooth.ico")
-        .set_manifest_file("res/smooth.manifest")
+    r.set_icon("res/buttersmooth.ico")
+        .set_manifest_file("res/buttersmooth.manifest")
         .set("ProductName", "ButterSmooth")
         .set("FileDescription", "ButterSmooth")
-        .set("CompanyName", "ButterSmooth contributors")
-        .set("OriginalFilename", "smooth.exe")
-        .set("InternalName", "smooth")
+        .set("CompanyName", "ButterSmooth")
+        .set("OriginalFilename", "ButterSmooth.exe")
+        .set("InternalName", "ButterSmooth")
         .set("LegalCopyright", "fursonek and the contributors of Smooth and ButterSmooth, GPL-3.0");
     if let Err(e) = r.compile() {
         // The program works without it, for those who build without the resource compiler.

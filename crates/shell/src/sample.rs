@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! A made-up desk with three screens, for pictures and films of what is put back and of the workspaces.
 use crate::resume::{Ask, Asked, Work};
 use crate::spaces::{Before, Naming};
@@ -172,7 +173,7 @@ pub fn report(st: &mut State, parts: &str) -> Option<What> {
         minutes: 192,
         slips: vec![],
     };
-    let left = "Smooth 0.7.0\npanicked at crates\\shell\\src\\views\\bar.rs:1482:31:\nindex out of bounds: the len is 2 but the index is 2\n\nended: panic\n";
+    let left = "ButterSmooth 0.1.0\npanicked at crates\\shell\\src\\views\\bar.rs:1482:31:\nindex out of bounds: the len is 2 but the index is 2\n\nended: panic\n";
     let crash = Crash::read(left).filter(|_| has("crash"));
     let mut r = Report::new(facts.text(crash.as_ref()), crash);
     r.with = !has("without");

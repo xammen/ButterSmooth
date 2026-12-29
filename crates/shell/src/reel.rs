@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What the compositor really makes of the bar, filmed off stage: no window is ever shown. Offscreen pictures do not
 //! know any movement, and the springs in the program are only our own idea of the ones that run.
 //!
@@ -37,11 +38,15 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
 
+mod clear;
 mod coming;
+mod far;
 mod guest;
+mod keys;
 mod news;
 mod pour;
 mod shine;
+mod zones;
 
 const SCREEN: (i32, i32) = (1400, 800);
 /// Where the pointer holds a widget.
@@ -214,6 +219,15 @@ impl Camera {
             std::thread::sleep(Duration::from_millis(1));
         }
         Ok(n)
+    }
+    /// What the clock of the frames says now, if there was one.
+    pub fn now(&self) -> Option<f32> {
+        let (mut t, mut second) = (0, 1);
+        unsafe {
+            let _ = windows::Win32::System::Performance::QueryPerformanceCounter(&mut t);
+            let _ = windows::Win32::System::Performance::QueryPerformanceFrequency(&mut second);
+        }
+        Some(((t as f64 / second as f64 * 1e7) - self.since.get()? as f64) as f32 / 1e4)
     }
     /// Run for a while and keep every frame; there is none while nothing moves.
     pub fn roll(&self, time: u64, frames: &mut Vec<Frame>, mut tick: impl FnMut()) -> Result<()> {

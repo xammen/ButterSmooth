@@ -1,6 +1,6 @@
 # The search in Start
 
-Pictures in French with invented programs, settings and files, painted by `smooth --render "search:<words>" out.png fr`.
+Pictures in French with invented programs, settings and files, painted by `ButterSmooth --render "search:<words>" out.png fr`.
 
 | Picture | What it shows |
 | --- | --- |

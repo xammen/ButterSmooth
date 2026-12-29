@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! A report about something that went wrong, on the last page of the settings. What it does is in `shell/report.rs`.
 use super::mail::Button;
 use super::settings::{List, ROW_PAD};

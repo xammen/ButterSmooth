@@ -1,7 +1,9 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! A mail to look at: who wrote it and about what for the list, and its text for reading. Pictures are never fetched, since
 //! asking for one tells the sender that somebody looked; where a link really leads is kept with it.
 use crate::date::Date;
 use crate::mime;
+pub use crate::mime::READER;
 
 /// How much of a message is fetched for reading. The text comes before what is attached.
 pub const LIMIT: usize = 256 * 1024;
@@ -435,7 +437,7 @@ fn gather(bytes: &[u8], depth: usize, letter: &mut Letter, pages: &mut Vec<(bool
     let header = |name: &str| mime::header(&headers, name);
     let (content, place) = (header("content-type"), header("content-disposition"));
     let kind = mime::kind(content);
-    let name = [mime::parameter(place, "filename"), mime::parameter(content, "name")].into_iter().find(|n| !n.is_empty()).unwrap_or("");
+    let name = [mime::file_name(place, "filename"), mime::file_name(content, "name")].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
     let attached = place.to_ascii_lowercase().starts_with("attachment");
     let text = matches!(kind.as_str(), "" | "text/plain" | "text/html");
     if kind.starts_with("multipart/") && !attached {
@@ -455,7 +457,7 @@ fn gather(bytes: &[u8], depth: usize, letter: &mut Letter, pages: &mut Vec<(bool
         pages.push((kind == "text/html", mime::text(&decoded, mime::parameter(content, "charset")).into_owned()));
     } else if attached || !name.is_empty() && !header("content-id").contains('<') {
         if letter.files.len() < FILES {
-            letter.files.push(brief(&mime::subject(name), 100));
+            letter.files.push(brief(&name, 100));
         } else {
             letter.cut = true;
         }

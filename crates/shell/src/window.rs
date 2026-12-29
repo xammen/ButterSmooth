@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The settings have a window of their own, so that they stay while somebody looks something up in the browser.
 //!
 //! It holds the same overlay as a screen does, with one page that fills it. So everything about a page works there as it
@@ -11,6 +12,7 @@ use crate::views::{settings, topic};
 use crate::win;
 use smooth_core::edit::TextBox;
 use smooth_core::window::{inside, place, rescue, Desk, Kept};
+use smooth_core::writer::DISK;
 use smooth_core::{rect, store, Rect};
 use smooth_platform::util::{self, Monitor};
 use smooth_platform::wins;
@@ -165,7 +167,7 @@ impl App {
 
     fn make_window(&mut self, page: Page, monitor: isize) -> windows::core::Result<()> {
         let Some(m) = self.screen(monitor).map(|s| s.m.clone()) else { return Err(windows::core::Error::empty()) };
-        let desk = Desk { work: work(&m), scale: m.scale * self.st.cfg.general.size.factor() };
+        let desk = Desk { work: work(&m), scale: m.scale * self.st.size() };
         let kept: Kept = store::load(&kept_file());
         self.limit_window();
         let r = place(Some(kept), (settings::W, settings::H), settings::LEAST, &desk);
@@ -259,7 +261,7 @@ impl App {
         let Some(s) = &self.screens.own else { return };
         let Some((r, maximized)) = win::resting(s.input) else { return };
         let k = Kept { x: r.x as i32, y: r.y as i32, w: (r.w / s.scale).round(), h: (r.h / s.scale).round(), maximized };
-        let _ = store::save(&kept_file(), &k);
+        DISK.keep(kept_file(), k);
     }
 
     /// It has moved, or changed its size, or was put away or brought back.
@@ -276,7 +278,7 @@ impl App {
         }
         let m = inside_of(s.input);
         let was = s.m.clone();
-        let scale = m.scale * self.st.cfg.general.size.factor();
+        let scale = m.scale * self.st.size();
         let other_scale = scale != s.scale;
         if other_scale {
             s.scale = scale;
@@ -320,7 +322,7 @@ impl App {
         self.placed();
     }
     fn limit_window(&self) {
-        let k = self.st.cfg.general.size.factor();
+        let k = self.st.size();
         win::least((settings::LEAST.0 * k, settings::LEAST.1 * k));
     }
     /// The size of the interface is another one: the window grows and shrinks with what is in it.
@@ -598,7 +600,7 @@ mod tests {
         c.active(true);
 
         // The pages, by clicks, and only ever this window.
-        for (label, page) in [("Appearance", Page::Look), ("Bar", Page::Bar), ("Music", Page::Music), ("General", Page::General)] {
+        for (label, page) in [("Appearance", Page::Look), ("Bar", Page::Bar), ("Music and sound", Page::Music), ("General", Page::General)] {
             c.click(label);
             assert_eq!(c.a.settings_page(), Some(page));
         }

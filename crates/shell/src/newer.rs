@@ -1,8 +1,9 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! New versions, from the first word about one until the next copy of the program has taken over: what the packet in the bar does
 //! and says, and what a click on it leads to. Fetching and changing over are in `update.rs`, what the packet looks like in
 //! `packet.rs`, when it makes itself noticed in `core/packet.rs`.
 use crate::acts::At;
-use crate::app::{file, App, Tick};
+use crate::app::{file, App, Tick, LOOK};
 use crate::guard;
 use crate::overlay::{Side, Slot};
 use crate::state::*;
@@ -13,6 +14,7 @@ use smooth_core::i18n::tr;
 use smooth_core::packet::{Lure, Say, FREE, STANDS};
 use smooth_core::release::{Busy, News, Trouble, Version};
 use smooth_core::store::{self, KeptTimer};
+use smooth_core::writer::DISK;
 use smooth_platform::web::Leash;
 use smooth_platform::{stage, trace, util, wins};
 use std::hash::{BuildHasher, Hasher};
@@ -74,11 +76,12 @@ struct Held {
 
 impl App {
     fn remember(&self) {
-        let _ = store::save(&update::memory_file(), &self.memory);
+        DISK.keep(update::memory_file(), self.memory.clone());
     }
 
     /// The first moments of this copy. If it is an update, or one that had to be taken back, that is worth a word.
     pub fn arrived(&mut self) {
+        self.still_awake();
         let kept = file("timer.json");
         if kept.exists() {
             let t: KeptTimer = store::load(&kept);
@@ -132,6 +135,10 @@ impl App {
             self.st.update.stage = Stage::Looking;
             self.dirty |= topic::UPDATE;
             update::look(&self.link);
+        }
+        if self.st.cfg.general.updates {
+            // The only start there is when this was switched on after the program had started.
+            self.later(Tick::Update, LOOK);
         }
     }
     pub fn newest(&mut self, a: Answer) {
@@ -359,7 +366,7 @@ impl App {
         self.bubble_goes();
         self.st.update.stage = Stage::Ready;
         self.dirty |= topic::UPDATE;
-        update::swap(&self.link, r, self.run.trial);
+        update::change(&self.link, r, self.run.trial);
         self.retell();
     }
     pub fn changed_over(&mut self, r: Result<(), Trouble>) {
@@ -412,7 +419,7 @@ impl App {
     pub fn keep_timer(&self) {
         if let Some(t) = &self.st.timer {
             let t = KeptTimer { total: t.total, left: t.left().as_millis() as i64, at: util::now(), paused: t.paused.is_some(), focus: t.focus };
-            let _ = store::save(&file("timer.json"), &t);
+            DISK.keep(file("timer.json"), t);
         }
     }
 

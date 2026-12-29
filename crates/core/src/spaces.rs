@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Workspaces: an arrangement of windows with a name. And whether one is worth suggesting, because the same apps have been
 //! open together for days.
 use crate::date::Date;

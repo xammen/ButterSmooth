@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The screens in the settings of the bar, drawn where they stand, each with its own bar. One of them is chosen, and what is
 //! below is about that one.
 use super::settings::List;

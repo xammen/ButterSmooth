@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What the change to another theme really looks like, filmed off stage as in `reel.rs`. Every pixel goes from its old
 //! colour to its new one and never past either, and all of them are equally far at any moment.
 //!

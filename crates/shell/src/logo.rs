@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The pictures of the program: a block of butter, set by hand pixel by pixel. Every size is a drawing of its own, and
 //! a pixel of it is always a whole number of pixels on the screen, so nothing here is ever scaled or blurred.
 //! `docs/identity/src` makes the grids.

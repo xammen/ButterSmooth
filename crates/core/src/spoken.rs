@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The time in words, the way one says it. Every language does it differently, so each has rules of its own here and no table
 //! to fill in. A language without any is not offered it.
 
@@ -25,7 +26,8 @@ pub fn all(lang: &str, h24: bool) -> Spoken {
         "pl" => (polish::hour, polish::minute, polish::second),
         _ => (english::hour, english::minute, english::second),
     };
-    let on = |h: usize| if h24 { h } else { (h + 11) % 12 + 1 };
+    // Half past midnight is "minuit et demi" on either clock, and never "midi trente".
+    let on = |h: usize| if h24 || h == 0 && lang == "fr" { h } else { (h + 11) % 12 + 1 };
     Spoken { hours: (0..24).map(on).chain([MIDNIGHT, NOON]).map(|h| crate::i18n::capital(&hour(h))).collect(), minutes: (0..=SHARP).map(minute).collect(), seconds: (0..60).map(second).collect() }
 }
 /// Which of the hours and which of the minutes is said then.
@@ -210,6 +212,8 @@ mod tests {
         assert_eq!(say("fr", 0, 0, 0), "Minuit pile et zéro seconde");
         assert_eq!(say("fr", 12, 30, 2), "Midi trente et deux secondes");
         assert_eq!(say("fr", 9, 0, 59), "Neuf heures pile et cinquante-neuf secondes");
+        let twelve = all("fr", false);
+        assert_eq!([0, 1, 12, 13].map(|h: usize| twelve.hours[h].as_str()), ["Minuit", "Une heure", "Midi", "Une heure"]);
     }
     #[test]
     fn english() {

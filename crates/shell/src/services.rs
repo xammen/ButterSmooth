@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The marks of the services named in the settings, as their makers draw them. The files, where they are from and under
 //! which licence: `res/marks/README.md`. Nothing is changed about them. A service without a trustworthy source gets a
 //! neutral sign, and so does what is no service at all.

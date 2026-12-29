@@ -1,5 +1,8 @@
 //! Reading and writing the clipboard. Anything a password manager marks as secret is ignored.
 use crate::image::Pixels;
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -7,6 +10,7 @@ use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::*;
 use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Clip {
@@ -20,12 +24,15 @@ pub enum Clip {
 struct Open;
 impl Open {
     fn new(owner: isize) -> Option<Open> {
+        Open::within(owner, 8)
+    }
+    fn within(owner: isize, tries: u32) -> Option<Open> {
         // Another program may be holding it for a moment.
-        for _ in 0..8 {
+        for _ in 0..tries {
             if unsafe { OpenClipboard(Some(crate::util::hwnd(owner))) }.is_ok() {
                 return Some(Open);
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(5));
         }
         None
     }
@@ -87,21 +94,24 @@ unsafe fn copy(g: HGLOBAL) -> Option<Vec<u8>> {
     }
 }
 
+// A program may only promise what it copied, and make it when somebody asks. Windows waits for that without an end, also when the
+// program hangs. So whoever draws asks for the next three with `patience::ask_or`.
+
 pub fn paste_password(owner: isize) -> Option<String> {
     let _open = Open::new(owner)?;
     unsafe { text_in(HGLOBAL(GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?.0)) }
 }
 
+/// For pasting, so secrets are read too.
 pub fn read(owner: isize) -> Option<Clip> {
-    read_changed(owner, &mut 0)
+    let _open = Open::new(owner)?;
+    read_open()
 }
 
 pub fn read_text(owner: isize) -> Option<String> {
     let _open = Open::new(owner)?;
-    unsafe {
-        if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() || IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_err() {
-            return None;
-        }
+    if has(CF_HDROP.0 as u32) || !has(CF_UNICODETEXT.0 as u32) {
+        return None;
     }
     match read_open()? {
         Clip::Text(text) => Some(text),
@@ -109,13 +119,24 @@ pub fn read_text(owner: isize) -> Option<String> {
     }
 }
 
+/// A window for a thread to read with. Windows lets everyone in who names the same window, or none at
+/// all, and whoever closes the clipboard first closes it for the others too.
+pub fn reader() -> isize {
+    unsafe { CreateWindowExW(Default::default(), w!("STATIC"), None, Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None) }.map_or(0, crate::util::id)
+}
+
+/// For keeping, so secrets are left out.
 /// Several notifications may refer to the same clipboard contents. Check while
 /// open, before copying or decoding a potentially large bitmap. Zero is unknown.
+/// Nobody tells twice, so this waits up to two seconds for its turn: not for the thread with the windows.
 pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
     unsafe {
-        let _open = Open::new(owner)?;
+        let _open = Open::within(owner, 400)?;
         let sequence = GetClipboardSequenceNumber();
         if sequence != 0 && sequence == *last {
+            return None;
+        }
+        if secret() {
             return None;
         }
         let clip = read_open()?;
@@ -124,18 +145,47 @@ pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
     }
 }
 
+fn has(format: u32) -> bool {
+    unsafe { IsClipboardFormatAvailable(format) }.is_ok()
+}
+fn secret() -> bool {
+    let named = |name| Some(unsafe { RegisterClipboardFormatW(name) }).filter(|f| has(*f));
+    named(w!("ExcludeClipboardContentFromMonitorProcessing")).is_some()
+        || named(w!("Clipboard Viewer Ignore")).is_some()
+        || named(w!("CanIncludeInClipboardHistory")).and_then(bytes).is_some_and(|b| b.first() == Some(&0))
+        // A page cannot mark anything as secret, but Chrome, Edge and the like leave its address.
+        || named(w!("Chromium internal source URL")).and_then(bytes).is_some_and(|b| from_passwords(&b))
+}
+/// Pages that are there for nothing but passwords. With a dot in front, whatever stands before it belongs to the same people.
+const PASSWORDS: [&str; 13] = [
+    "https://passwords.google.com/",
+    "https://myaccount.google.com/apppasswords",
+    "https://vault.bitwarden.com/",
+    "https://vault.bitwarden.eu/",
+    "https://.1password.com/",
+    "https://.1password.eu/",
+    "https://.1password.ca/",
+    "https://pass.proton.me/",
+    "https://app.dashlane.com/",
+    "https://lastpass.com/vault",
+    "https://keepersecurity.com/vault",
+    "https://keepersecurity.eu/vault",
+    "chrome://password-manager/",
+];
+/// Whether an address is one of these pages.
+fn from_passwords(url: &[u8]) -> bool {
+    let url = String::from_utf8_lossy(url).to_ascii_lowercase();
+    PASSWORDS.iter().any(|p| match p.split_once("//.") {
+        Some((scheme, rest)) => {
+            let host = url.strip_prefix(scheme).and_then(|u| u.strip_prefix("//"));
+            host.and_then(|u| u.find('/').map(|n| (&u[..n], &u[n..]))).is_some_and(|(host, _)| host.strip_suffix(rest.trim_end_matches('/')).is_some_and(|sub| sub.ends_with('.')))
+        }
+        None => url.starts_with(p),
+    })
+}
+
 fn read_open() -> Option<Clip> {
     unsafe {
-        let has = |f: u32| IsClipboardFormatAvailable(f).is_ok();
-        for name in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("Clipboard Viewer Ignore")] {
-            if has(RegisterClipboardFormatW(name)) {
-                return None;
-            }
-        }
-        let history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
-        if has(history) && bytes(history).is_some_and(|b| b.first() == Some(&0)) {
-            return None;
-        }
         if has(CF_HDROP.0 as u32) {
             let d = HDROP(GetClipboardData(CF_HDROP.0 as u32).ok()?.0);
             return Some(Clip::Files(dropped(d))).filter(|c| *c != Clip::Files(vec![]));
@@ -201,8 +251,9 @@ fn dib(b: &[u8]) -> Option<Pixels> {
         let dc = GetDC(None);
         let bmp = CreateDIBitmap(dc, Some(&h), CBM_INIT as u32, Some(b.as_ptr().add(start) as _), Some(b.as_ptr() as *const BITMAPINFO), DIB_RGB_COLORS);
         ReleaseDC(None, dc);
-        let mut p = crate::image::from_hbitmap(bmp)?;
+        let p = crate::image::from_hbitmap(bmp);
         let _ = DeleteObject(bmp.into());
+        let mut p = p?;
         p.bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|q| q[3] = 255);
         Some(p)
     }
@@ -225,18 +276,89 @@ fn put(format: u32, data: &[u8]) -> bool {
     unsafe {
         let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, data.len()) else { return false };
         let p = GlobalLock(g) as *mut u8;
-        if p.is_null() {
-            return false;
+        let taken = !p.is_null() && {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+            let _ = GlobalUnlock(g);
+            SetClipboardData(format, Some(HANDLE(g.0))).is_ok()
+        };
+        // Only what Windows has taken is its own to free.
+        if !taken {
+            let _ = GlobalFree(Some(g));
         }
-        std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
-        let _ = GlobalUnlock(g);
-        SetClipboardData(format, Some(HANDLE(g.0))).is_ok()
+        taken
     }
 }
-pub fn write(owner: isize, c: &Clip) -> bool {
+/// Something on its way into the clipboard.
+///
+/// The program that copied something last is told that it goes, and Windows waits for it, for five seconds if it hangs. So a thread
+/// of its own does the writing, one thing after the other.
+pub struct Writing(Receiver<bool>);
+impl Writing {
+    /// Is it there, or has it failed? `None`: not yet.
+    pub fn done(&self) -> Option<bool> {
+        match self.0.try_recv() {
+            Ok(done) => Some(done),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(false),
+        }
+    }
+    /// For whoever draws: a moment is enough to hear of nearly every failure. What takes longer gets there as a rule.
+    pub fn soon(self) -> bool {
+        const SOON: Duration = Duration::from_millis(100);
+        let since = Instant::now();
+        loop {
+            if let Ok(done) = self.0.recv_timeout(Duration::from_millis(1)) {
+                return done;
+            }
+            if since.elapsed() > SOON {
+                return self.done().unwrap_or(true);
+            }
+            // The last one to copy something may have been this program, and then it is one of our own windows that is told, and
+            // waited for. This lets it answer, and nothing else.
+            let _ = unsafe { PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE) };
+        }
+    }
+    /// However long it takes. Not for a thread with windows.
+    pub fn wait(self) -> bool {
+        self.0.recv().unwrap_or(false)
+    }
+}
+pub fn write(owner: isize, c: Clip) -> Writing {
+    begin(owner, c, false)
+}
+/// The same for a login code, a password or an emoji on its way: it can be pasted, but Windows is asked not to keep it in its clipboard history
+/// or send it to other devices, and other programs that keep what is copied are asked to leave it out.
+pub fn write_secret(owner: isize, t: &str) -> Writing {
+    begin(owner, Clip::Text(t.into()), true)
+}
+fn begin(owner: isize, c: Clip, secret: bool) -> Writing {
+    type Job = (isize, Clip, bool, Sender<bool>);
+    static WRITER: OnceLock<Sender<Job>> = OnceLock::new();
+    let writer = WRITER.get_or_init(|| {
+        let (tx, rx) = channel::<Job>();
+        crate::util::urgent_thread("copy", move || {
+            for (owner, c, secret, done) in rx {
+                let _ = done.send(write_as(owner, &c, secret));
+            }
+        });
+        tx
+    });
+    let (tx, rx) = channel();
+    let _ = writer.send((owner, c, secret, tx));
+    Writing(rx)
+}
+fn write_as(owner: isize, c: &Clip, secret: bool) -> bool {
     unsafe {
         let Some(_open) = Open::new(owner) else { return false };
         let _ = EmptyClipboard();
+        if secret {
+            for name in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")] {
+                // Better not copied than kept where nobody expects it.
+                if !put(RegisterClipboardFormatW(name), &0u32.to_le_bytes()) {
+                    return false;
+                }
+            }
+        }
         match c {
             Clip::Text(t) => put(CF_UNICODETEXT.0 as u32, &t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>()),
             Clip::Files(f) => {
@@ -260,6 +382,43 @@ pub fn write(owner: isize, c: &Clip) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The clipboard is not open here, so nothing gets there.
+    #[test]
+    fn what_windows_does_not_take_is_given_back() {
+        use windows::Win32::System::ProcessStatus::*;
+        let held = || {
+            let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
+            unsafe { GetProcessMemoryInfo(windows::Win32::System::Threading::GetCurrentProcess(), &mut c as *mut _ as _, size_of_val(&c) as u32) }.unwrap();
+            c.PrivateUsage >> 20
+        };
+        let (data, before) = (vec![1u8; 4 << 20], held());
+        assert!((0..32).all(|_| !put(CF_UNICODETEXT.0 as u32, &data)));
+        let more = held().saturating_sub(before);
+        // It would be 128. Other tests run beside this one and hold some as well.
+        assert!(more < 64, "{more} MB are still held");
+    }
+    #[test]
+    fn pages_with_passwords_are_told_apart() {
+        for page in
+            ["passwords.google.com/entry/1?x=2\0", "vault.bitwarden.com/#/vault", "my.1password.com/app", "team.1password.eu/", "myaccount.google.com/apppasswords?rapt=1", "Pass.Proton.me/u/0/"]
+        {
+            assert!(from_passwords(format!("https://{page}").as_bytes()), "{page}");
+        }
+        for other in [
+            "https://www.google.com/search?q=passwords.google.com",
+            "https://passwords.google.com.example.com/",
+            "https://example.com/https://passwords.google.com/",
+            "https://1password.com/pricing",
+            "https://not1password.com/",
+            "https://example.com/.1password.com/",
+            "https://my.1password.com.example.com/",
+            "https://myaccount.google.com/security",
+            "http://my.1password.com/",
+            "",
+        ] {
+            assert!(!from_passwords(other.as_bytes()), "{other}");
+        }
+    }
     #[test]
     fn transparent_pictures_lie_on_white() {
         // Clear, half red (premultiplied), solid blue, above a row of black.

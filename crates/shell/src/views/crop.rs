@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What somebody puts over Start: the choice among the settings, and the page where they cut it by hand. The frame there is
 //! the top of Start itself, as large as it is, with everything that is written on it.
 use super::settings::{List, ROW_PAD};

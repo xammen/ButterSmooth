@@ -1,4 +1,4 @@
-// Looks at the finished program before anybody gets it: `node tools/exe.mjs path/to/smooth.exe [version]`.
+// Looks at the finished program before anybody gets it: `node tools/exe.mjs path/to/ButterSmooth.exe [version]`.
 // It has to say truthfully what it is, ask for no rights, and take its libraries from Windows alone.
 import { readFileSync } from 'node:fs';
 
@@ -42,7 +42,7 @@ check(resources[14], 'no icon');
 const manifest = resources[24]?.[0].toString('utf8') ?? '';
 check(/level="asInvoker"/.test(manifest) && !/uiAccess="true"/.test(manifest), 'the manifest does not say asInvoker, or wants uiAccess');
 const says = resources[16]?.[0].toString('utf16le') ?? '';
-for (const s of ['CompanyName', 'ProductName', 'FileDescription', 'FileVersion', 'LegalCopyright', 'ButterSmooth', version ?? '']) check(says.includes(s), `the version resource does not have: ${s}`);
+for (const s of ['CompanyName', 'ProductName', 'FileDescription', 'FileVersion', 'LegalCopyright', 'OriginalFilename', 'ButterSmooth.exe', version ?? '']) check(says.includes(s), `the version resource does not have: ${s}`);
 
 console.log(`${file}: ${d.length} bytes, ${sections.map(s => s.name).join(' ')}`);
 for (const w of wrong) console.error(`wrong: ${w}`);

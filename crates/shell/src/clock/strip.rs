@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Digits that roll. All ten lie on one picture, and each place shows two of them: the one that is there now, and the one
 //! that goes when it turns over. Which these are and how far they are follows the time, so nobody has to turn them.
 use super::{Kit, Look};

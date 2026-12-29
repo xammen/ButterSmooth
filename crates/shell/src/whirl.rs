@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The sign for asking anew. It turns on a layer of its own for as long as something is asked for, and then comes round to
 //! where it stood, slower and slower. The page is not painted for that, and at rest nothing runs.
 use crate::fold::Gone;

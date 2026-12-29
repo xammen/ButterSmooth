@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Putting windows back: which program to start when, which of the windows that appear is which, and what to do about those
 //! that move on their own. It is told what is open and says what to do; it knows neither Windows nor the time.
 use crate::places::{Goal, Stands};

@@ -79,6 +79,12 @@ fn main() {
                 let _ = tx.send(net::Cmd::Scan);
                 wait(4000);
             }
+            // Only reads. The names of what is there are printed, the password of the hotspot is not.
+            "links" => {
+                println!("{:#?} in {:?}", links::now(), t.elapsed());
+                let t = Instant::now();
+                println!("sounds {:?} in {:?}", headset::sounds().values(), t.elapsed());
+            }
             // What is there once, and then what the service costs while nothing happens: `devices` watches for a while.
             "devices" => {
                 println!("{:#?}", smooth_platform::devices::now());
@@ -134,6 +140,7 @@ fn main() {
             "notes" => {
                 let _tx = notify::start(std::sync::Arc::new(|e| match e {
                     notify::Event::Denied => println!("denied"),
+                    notify::Event::Windows(quiet) => println!("Windows keeps its own to itself: {quiet:?}"),
                     notify::Event::All(v, new) => println!("{} notes from {:?}, new {new:?}", v.len(), v.iter().map(|n| &n.app).collect::<Vec<_>>()),
                 }));
                 wait(2500);

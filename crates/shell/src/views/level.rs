@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! How loud an app is, while the wheel turns over it: in the place of the music, or above the app if there is no music on this
 //! bar. The bar never gets wider for it, or the app would run away from under the pointer.
 use crate::level::Plan;

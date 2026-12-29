@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The very first opening on this screen: the block falls on the taskbar of Windows and melts, the butter runs to both sides,
 //! sets, and is the bar. `core/pour.rs` works out the pictures, `compose/pour.rs` moves them, and here they meet the real bar: it
 //! lies under the butter before that goes, and what lies on it comes with the notes in `core/score.rs`.
@@ -79,7 +80,7 @@ pub(super) struct Pouring {
 impl Overlay {
     /// The bar as the butter is going to be, if it can be done here.
     pub fn bed(&self, st: &State) -> Option<Place> {
-        if st.cfg.bar.edge != Edge::Bottom || self.side != Side::Here || self.waits.is_none() {
+        if st.cfg.bar.edge != Edge::Bottom || self.side != Side::Here || self.waits.is_none() || st.bar(self.m.id).spread() {
             return None;
         }
         let k = self.scale;

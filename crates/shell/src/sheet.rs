@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Where everything of a conversation stands: what was asked, the answers with their headings, lists, tables and code. It
 //! is laid out again with every few words that arrive, so whatever has not changed is the very same thing as before, and
 //! `speech.rs` can tell it by that. Letters count in UTF-16, from the beginning of the thing they are in.

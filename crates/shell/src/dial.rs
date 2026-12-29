@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Sound and brightness, in the form of the chosen layout: a pill, a round gauge, a row of bars, a ruler, a block that
 //! fills. While a value changes nothing is painted. Every part follows one number in the compositor, and the digits are
 //! pictures of all ten that move behind a window as wide as one of them.

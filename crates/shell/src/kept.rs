@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The bar of the last time, see `smooth_core::kept`: read before the first picture is painted, looked up again when it is
 //! there, and written down whenever it has become another one.
 use crate::app::{file, App, Tick};
@@ -7,6 +8,8 @@ use crate::views::topic;
 use smooth_compose::Bitmap;
 use smooth_core::config::Island;
 use smooth_core::kept::{Kept, Picture};
+use smooth_core::store::write_atomic;
+use smooth_core::writer::DISK;
 use smooth_platform::apps;
 use smooth_platform::image::Pixels;
 use smooth_platform::tray::{redrawn, Icon};
@@ -130,18 +133,16 @@ impl App {
     /// The disk is only bothered if it is another one than what is there.
     pub fn keep_bar(&mut self) {
         if let Some(all) = self.news_of_bar(false) {
-            smooth_platform::util::thread("bar", move || _ = smooth_core::store::write_atomic(&path(), &all));
+            DISK.put(path(), move || write_atomic(&path(), &all));
         }
     }
-    /// Before the program ends, if something was still waiting to be written. It is only a guess for the next time, so nobody
-    /// waits until the disk has it for sure.
+    /// Before the program ends, if something was still waiting to be written.
     pub fn keep_bar_now(&mut self) {
         if !self.waiting(Tick::Keep) {
             return;
         }
         if let Some(all) = self.news_of_bar(true) {
-            let new = path().with_extension("tmp");
-            let _ = std::fs::write(&new, all).and_then(|_| std::fs::rename(&new, path()));
+            DISK.put(path(), move || write_atomic(&path(), &all));
         }
     }
     fn news_of_bar(&mut self, last: bool) -> Option<Vec<u8>> {
@@ -169,7 +170,12 @@ impl App {
         }
     }
     /// The programs in the notification area have sent something new.
-    pub fn take_tray(&mut self, icons: Vec<Icon>) {
+    pub fn take_tray(&mut self, mut icons: Vec<Icon>) {
+        // Without words of its own, an icon goes by the name of its program. Looked up here, so that no program waits for it.
+        for i in icons.iter_mut().filter(|i| i.available() && i.tip.trim().is_empty()) {
+            let id = self.st.app_of(smooth_platform::util::process_path(smooth_platform::tray::owner_pid(i)).unwrap_or_default());
+            i.tip = self.st.app_name(&id);
+        }
         let now = with_strays(icons, &self.st.tray);
         let Some(all) = redrawn(&self.st.tray, &now) else {
             self.st.tray = now;

@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What the list of copied things costs with a full history: how long the thread is busy until it is on its way, when the
 //! last of its pictures is there, and how much memory it takes while it is open and once it is closed.
 //! `SMOOTH_HOME=<new folder> cargo test -p smooth-shell --profile fast what_clips_cost -- --ignored --nocapture`.
@@ -6,7 +7,7 @@ use crate::state::What;
 use smooth_compose::tally;
 use smooth_core::config::{Config, Glass, Island};
 use smooth_core::stash::{Picture, StashKind};
-use smooth_platform::image::{save_png, Pixels};
+use smooth_platform::image::{png, Pixels};
 use smooth_platform::util::Monitor;
 use std::time::Instant;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
@@ -22,8 +23,8 @@ fn memory() -> f64 {
 
 /// Sixty screens of 4K as somebody might have copied them, and a hundred and fifty texts.
 fn fill(a: &mut App) {
-    let dir = file("pictures");
-    std::fs::create_dir_all(&dir).unwrap();
+    let all = crate::pictures::ours();
+    let dir = all.folder();
     crate::render::messy(&mut a.st);
     let texts: Vec<_> = a.st.stash.items.iter().map(|i| i.kind.clone()).filter(|k| matches!(k, StashKind::Text(_))).collect();
     let utc = smooth_platform::util::now();
@@ -36,7 +37,7 @@ fn fill(a: &mut App) {
         }
         let n = n / 5 * 2 + n % 5;
         let path = dir.join(format!("{n}.png"));
-        if !path.exists() {
+        if !all.exists(&path) {
             let (w, h) = (3840u32, 2160u32);
             let mut bgra = Vec::with_capacity((w * h * 4) as usize);
             for y in 0..h {
@@ -47,7 +48,7 @@ fn fill(a: &mut App) {
                     bgra.extend_from_slice(&[v, v.saturating_sub((y / 40) as u8), v.saturating_add((x / 90) as u8), 255]);
                 }
             }
-            save_png(&path, &Pixels { w, h, bgra }).unwrap();
+            all.write(&path, &png(&Pixels { w, h, bgra }).unwrap()).unwrap();
         }
         a.st.stash.push(StashKind::Image(path.to_string_lossy().into_owned()), utc - 89_900 + n as i64 * 1000, Some(Picture { w: 3840, h: 2160, bytes: 3_000_000, shot: true }));
     }
@@ -124,4 +125,48 @@ fn what_clips_cost() {
     // What is tidied up once nobody has opened anything for a while.
     a.run_for(4500);
     println!("and 6 s later: {:.0} MB private, pictures {:.1} MB", memory(), pictures(&a));
+}
+
+/// One screen with a photo in it, as large as such files are: from the open file as it was, and from the locked ones.
+#[test]
+#[ignore = "measures"]
+fn what_a_picture_costs() {
+    let Some(_) = std::env::var_os("SMOOTH_HOME") else { return };
+    let all = crate::pictures::ours();
+    let (w, h) = (3840u32, 2160u32);
+    let mut n = 7u32;
+    let mut noise = || {
+        n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (n >> 29) as u8
+    };
+    let bgra = (0..w * h).flat_map(|i| if i % w < w / 3 { [noise(), 80 + noise(), (i / w / 9) as u8, 255] } else { [30, 30, 30, 255] }).collect();
+    let png = png(&Pixels { w, h, bgra }).unwrap();
+    let path = all.folder().join("0a").join("Picture.png");
+    let open = file("Picture.png");
+    std::fs::write(&open, &png).unwrap();
+    let name = path.to_string_lossy();
+    let time = |what: &str, f: &dyn Fn()| {
+        let mut t: Vec<f64> = (0..9)
+            .map(|_| {
+                let t = Instant::now();
+                f();
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        t.sort_by(f64::total_cmp);
+        println!("{what}: median {:.1} ms, worst {:.1} ms", t[4], t[8]);
+    };
+    println!("{:.1} MB", png.len() as f64 / 1e6);
+    time("kept", &|| all.write(&path, &png).unwrap());
+    for max in [256, 640, 720, 1280] {
+        time(&format!("{max} from the open one"), &|| drop(smooth_platform::image::load(&open.to_string_lossy(), max).unwrap()));
+        time(&format!("{max} from the locked one"), &|| drop(all.show(&name, max).unwrap()));
+    }
+    time("read from the open one", &|| drop(std::fs::read(&open).unwrap()));
+    time("read from the locked one", &|| drop(all.read(&name).unwrap()));
+    time("lent again", &|| drop(all.lend(&name).unwrap()));
+    time("lent", &|| {
+        let _ = std::fs::remove_dir_all(file("lent"));
+        all.lend(&name).unwrap();
+    });
 }

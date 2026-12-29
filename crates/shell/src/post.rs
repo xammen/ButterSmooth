@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The mailboxes: what came in, what somebody does with it, and connecting one. Messages are only ever in memory, the last
 //! ones of each box, and nothing in a mailbox changes unless somebody clicked for it.
 use crate::app::{App, Tick};
@@ -582,7 +583,7 @@ impl App {
                 self.st.post.going = None;
             }
             Post::Copy(code) => {
-                if self.copy(&code) {
+                if self.copy_code(&code) {
                     if let Some(o) = &mut self.st.post.open {
                         o.copied = true;
                     }
@@ -591,7 +592,7 @@ impl App {
             }
             Post::Take(user, uid) => {
                 let Some(code) = self.st.post.code(&user, uid).map(String::from) else { return };
-                if self.copy(&code) {
+                if self.copy_code(&code) {
                     self.code_copied(&code);
                     self.st.post.taken_code = Some((user, uid));
                     crate::uia::announce(self, tr("Copied"));
@@ -768,14 +769,19 @@ impl App {
         }
     }
     /// While the page for it is open, a password for programs that was just copied is taken from the clipboard and tried. What
-    /// has any other shape is none of our business. True: it was one, and nobody else is to get it.
-    pub fn takes_password(&mut self) -> bool {
+    /// has any other shape is none of our business. `then` hears whether what is copied is for the list: no password, and nothing
+    /// that comes while one is typed.
+    pub fn whats_copied(&mut self, then: impl FnOnce(&mut App, bool) + Send + 'static) {
+        let list = |a: &App| a.st.cfg.feeds.clipboard && !a.st.field.is_some_and(Field::secret);
         let here = self.in_post() && self.st.guide.as_ref().is_some_and(|g| g.step == Step::AppPassword);
         if !here || self.run.hands_off {
-            return false;
+            let list = list(self);
+            return then(self, list);
         }
-        let Some(text) = clipboard::read_text(self.link_host()) else { return false };
-        self.take_password(&text)
+        self.ask_clipboard(clipboard::read_text, move |a, text| {
+            let list = !text.is_some_and(|t| a.take_password(&t)) && list(a);
+            then(a, list);
+        });
     }
     fn take_password(&mut self, text: &str) -> bool {
         let Some(provider) = self.st.guide.as_ref().filter(|g| g.step == Step::AppPassword).map(|g| g.provider) else { return false };
@@ -1111,6 +1117,7 @@ mod tests {
         until(&mut a, "the inbox", &|a| a.st.guide.is_none());
         assert!(a.panel() == Some(&What::Mail) && a.st.post.shown().len() == 4 && a.st.post.count() == 1);
         assert_eq!(a.st.draft(Field::MailPassword), "");
+        crate::disk::finish();
         let kept = std::fs::read_to_string(file("config.toml")).unwrap_or_default();
         assert!(kept.contains(user) && !kept.contains("mnop") && !kept.contains("dcba"));
 
@@ -1268,7 +1275,9 @@ mod tests {
         let said = server.lock().unwrap().said.len();
         println!("at rest with the widget: {:.2} ms of processor per second", rest(&mut a));
         assert_eq!((server.lock().unwrap().said.len() - said, a.beating), (0, false));
-        let kept = ["config.toml", "stash.json", "log.txt"].map(|f| std::fs::read_to_string(file(f)).unwrap_or_default());
+        crate::disk::finish();
+        let mut kept = ["config.toml", "stash.json", "log.txt"].map(|f| std::fs::read_to_string(file(f)).unwrap_or_default());
+        kept[1] += &format!("{:?}", crate::sealed::load().items);
         assert!(kept.iter().all(|f| !f.contains("482913")));
         assert!(!kept[2].contains("Perso") && !kept[2].contains("Travail") && !kept[2].contains("camille"));
         // The one that is looked at goes: the other is there again, and no filter is left.

@@ -230,7 +230,7 @@ fn steam_libs() -> Vec<PathBuf> {
     let Some(root) = reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") else { return vec![] };
     let mut libs = vec![PathBuf::from(&root)];
     if let Ok(t) = std::fs::read_to_string(PathBuf::from(&root).join("steamapps/libraryfolders.vdf")) {
-        libs.extend(vdf(&t, "path").into_iter().map(|p| PathBuf::from(p.replace("\\\\", "\\"))));
+        libs.extend(vdf(&t, "path").into_iter().map(PathBuf::from));
     }
     let mut seen = std::collections::HashSet::new();
     libs.retain(|p| seen.insert(p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()));
@@ -240,6 +240,7 @@ fn steam_libs() -> Vec<PathBuf> {
 pub fn steam() -> Vec<App> {
     use smooth_core::feeds::vdf;
     let mut out: Vec<App> = vec![];
+    let mut seen = std::collections::HashSet::new();
     for l in steam_libs() {
         for f in std::fs::read_dir(l.join("steamapps")).into_iter().flatten().flatten() {
             let n = f.file_name().to_string_lossy().into_owned();
@@ -248,12 +249,13 @@ pub fn steam() -> Vec<App> {
             }
             let Ok(t) = std::fs::read_to_string(f.path()) else { continue };
             if let (Some(id), Some(name)) = (vdf(&t, "appid").first(), vdf(&t, "name").first()) {
+                if name.starts_with("Steamworks") || !seen.insert(id.to_string()) {
+                    continue;
+                }
                 let place = vdf(&t, "installdir").first().map(|d| l.join("steamapps/common").join(d).to_string_lossy().replace('/', "\\")).unwrap_or_default();
                 let remove = Remove::Steam(id.to_string());
                 let id = format!("{STEAM}{id}");
-                if !name.starts_with("Steamworks") && !out.iter().any(|a| a.id == id) {
-                    out.push(App { id, name: name.to_string(), place, remove, ..Default::default() });
-                }
+                out.push(App { id, name: name.to_string(), place, remove, ..Default::default() });
             }
         }
     }
@@ -296,6 +298,20 @@ pub fn icon(id: &str, px: i32) -> Option<Pixels> {
         let b = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY).ok()?;
         let p = image::from_hbitmap(b);
         let _ = DeleteObject(b.into());
+        p.map(image::trim)
+    }
+}
+/// The icon files of this kind have, without looking at the file itself.
+pub fn kind_icon(path: &str) -> Option<Pixels> {
+    unsafe {
+        let mut i = SHFILEINFOW::default();
+        let name = HSTRING::from(path);
+        SHGetFileInfoW(&name, windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL, Some(&mut i), size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES);
+        if i.hIcon.is_invalid() {
+            return None;
+        }
+        let p = image::from_hicon(i.hIcon);
+        let _ = DestroyIcon(i.hIcon);
         p.map(image::trim)
     }
 }
@@ -454,20 +470,51 @@ fn pin(list: &[u8]) -> Option<Shortcut> {
         }
         at += n;
     }
-    unsafe {
-        let i: IShellItem2 = SHCreateItemFromIDList(list.as_ptr() as *const ITEMIDLIST).ok()?;
-        let target = prop(&i, &PKEY_Link_TargetParsingPath);
-        let mut id = prop(&i, &PKEY_AppUserModel_ID);
-        if id.is_empty() {
-            id = target.clone();
-        }
-        let file = i.GetDisplayName(SIGDN_FILESYSPATH).map(take).unwrap_or_default();
-        if id.is_empty() {
-            id = file.clone();
-        }
-        let plain = prop(&i, &PKEY_Link_Arguments).is_empty();
-        (!id.is_empty()).then_some(Shortcut { id, program: if plain { target } else { String::new() }, file })
+    shortcut(unsafe { &SHCreateItemFromIDList(list.as_ptr() as *const ITEMIDLIST).ok()? })
+}
+fn shortcut(i: &IShellItem2) -> Option<Shortcut> {
+    let target = prop(i, &PKEY_Link_TargetParsingPath);
+    let mut id = prop(i, &PKEY_AppUserModel_ID);
+    if id.is_empty() {
+        id = target.clone();
     }
+    let file = unsafe { i.GetDisplayName(SIGDN_FILESYSPATH).map(take).unwrap_or_default() };
+    if id.is_empty() {
+        id = file.clone();
+    }
+    let plain = prop(i, &PKEY_Link_Arguments).is_empty();
+    (!id.is_empty()).then_some(Shortcut { id, program: if plain { target } else { String::new() }, file })
+}
+/// What is pinned in the Start of Windows, in its order. The file Windows keeps that in is described nowhere, so Windows is asked
+/// to write it down: `Export-StartLayout` only reads, and wants no rights. `None`: it did not.
+pub fn start_pins() -> Option<Vec<Shortcut>> {
+    use smooth_core::folders::{exported, Pinned};
+    use std::os::windows::process::CommandExt;
+    let file = std::env::temp_dir().join(format!("ButterSmooth-start-{}.json", std::process::id()));
+    let shell = PathBuf::from(std::env::var_os("SystemRoot")?).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let done = std::process::Command::new(shell)
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-Command", "Export-StartLayout -Path $env:BUTTERSMOOTH_START"])
+        .env("BUTTERSMOOTH_START", &file)
+        .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+        .status();
+    let text = std::fs::read(&file).ok();
+    let _ = std::fs::remove_file(&file);
+    let text = text.filter(|_| done.is_ok_and(|s| s.success()))?;
+    let pins = exported(&String::from_utf8_lossy(&text));
+    let link = |path: &str| unsafe {
+        let mut full = [0u16; 1024];
+        let n = ExpandEnvironmentStringsW(&HSTRING::from(path), Some(&mut full)) as usize;
+        let full = full.get(..n.checked_sub(1)?)?;
+        shortcut(&SHCreateItemFromParsingName::<_, _, IShellItem2>(&HSTRING::from_wide(full), None).ok()?)
+    };
+    Some(
+        pins.into_iter()
+            .filter_map(|p| match p {
+                Pinned::App(id) => Some(Shortcut { id, program: String::new(), file: String::new() }),
+                Pinned::Link(path) => link(&path),
+            })
+            .collect(),
+    )
 }
 
 static LED: Mutex<BTreeMap<PathBuf, (SystemTime, String)>> = Mutex::new(BTreeMap::new());
@@ -505,7 +552,8 @@ pub fn recent(max: usize) -> Vec<(String, String)> {
     }
     out
 }
-fn link_target(lnk: &str) -> Option<String> {
+/// What a shortcut leads to. Needs COM.
+pub fn link_target(lnk: &str) -> Option<String> {
     unsafe {
         let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(lnk), None).ok()?;
         Some(prop(&i, &PKEY_Link_TargetParsingPath)).filter(|t| !t.is_empty())
@@ -578,8 +626,10 @@ impl Drop for Source {
 fn known_dir(id: &GUID) -> Option<PathBuf> {
     unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from) }
 }
+/// Whoever watches a folder holds on to its disk, and Windows would not let anybody remove that safely. Games on such a disk are
+/// found when the list is made the next time.
 fn steam_dirs() -> Vec<PathBuf> {
-    steam_libs().into_iter().map(|l| l.join("steamapps")).filter(|d| d.is_dir()).take(8).collect()
+    steam_libs().into_iter().map(|l| l.join("steamapps")).filter(|d| d.is_dir() && !crate::stats::comes_and_goes(d)).take(8).collect()
 }
 
 fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<()>) {
@@ -623,6 +673,16 @@ pub fn watch(post: Post<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "asks Windows for the pins of its Start"]
+    fn the_start_of_windows_can_be_read() {
+        unsafe { _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let t = std::time::Instant::now();
+        let v = start_pins().expect("Windows wrote nothing");
+        // How many, and nothing of what they are.
+        println!("{} pins in {:?}, {} of them shortcuts", v.len(), t.elapsed(), v.iter().filter(|s| !s.file.is_empty()).count());
+        assert!(v.iter().all(|s| !s.id.is_empty()));
+    }
     #[test]
     fn a_shortcut_with_arguments_does_not_own_the_program() {
         let a = |n: &str, t: &str| App { id: n.into(), name: n.into(), target: t.into(), ..Default::default() };
@@ -672,7 +732,7 @@ mod tests {
         use std::sync::mpsc::channel;
         use std::time::Duration;
         use windows::Win32::System::Threading::SetEvent;
-        let dir = std::env::temp_dir().join(format!("smooth-apps-watch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("buttersmooth-apps-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let stop = unsafe { CreateEventW(None, true, false, None) }.unwrap();
@@ -711,7 +771,7 @@ mod tests {
     fn a_shortcut_keeps_its_arguments() {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let windows = std::env::var("SystemRoot").unwrap();
-        let at = std::env::temp_dir().join(format!("smooth-arguments-{}.lnk", std::process::id()));
+        let at = std::env::temp_dir().join(format!("buttersmooth-arguments-{}.lnk", std::process::id()));
         write_link(&at, &format!(r"{windows}\System32\cmd.exe"), r#"/k dir "%SystemRoot%\Fonts""#, "").unwrap();
         let (target, args) = behind(&at.to_string_lossy());
         let _ = std::fs::remove_file(&at);

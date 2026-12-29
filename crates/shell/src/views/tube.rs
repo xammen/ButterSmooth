@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! YouTube Music: the guide to our extension, the row that offers it in the player, and what the settings say about it.
 //! The panel itself is that of Spotify, in `spotify.rs`; what it says differently here is in this file, too.
 //!

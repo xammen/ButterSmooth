@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What may stand in the place of the music for a while. The order of importance is here and nowhere else: whoever wants
 //! that place gets a line in `Guest`, and says in `State::guests` when it is there.
 

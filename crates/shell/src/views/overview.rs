@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Alt+Tab in the middle of the screen: the windows as pictures, the last used ones the largest, and one title at the foot that is always in
 //! the same place. The live pictures are the window manager's and lie on top of this; what is painted here can be seen until one is there,
 //! and where there is none. What changes with the choice is not on this page: see `overlay/switch.rs`.
@@ -59,7 +60,8 @@ pub fn pieces(st: &State, p: &Plan, at: Rect, k: f32) -> Vec<Piece> {
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     if st.switch.is_empty() {
-        return ui.center(tr("No windows"), ui.p.area(), 13.5, 400, c.dim);
+        let none = if st.switch_here() { tr("No windows on this screen") } else { tr("No windows") };
+        return ui.center(none, ui.p.area(), 13.5, 400, c.dim);
     }
     for (i, (h, r)) in st.switch.iter().zip(plan(st, ui.ctx).pictures).enumerate() {
         // A little smaller, or it would look out from under the live picture.
@@ -93,7 +95,7 @@ mod tests {
     use smooth_platform::wins::Win;
 
     fn state_with(n: usize) -> State {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 };
         let mut st = State::new(Default::default(), look);
         for i in 0..n as isize {
             let size = [(1920.0, 1040.0), (900.0, 1000.0), (400.0, 640.0), (0.0, 0.0), (2560.0, 700.0)][i as usize % 5];

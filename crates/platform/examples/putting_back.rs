@@ -17,7 +17,7 @@ windows_core::link!("user32.dll" "system" fn CreateDesktopW(name: PCWSTR, device
 windows_core::link!("user32.dll" "system" fn GetThreadDesktop(thread: u32) -> HANDLE);
 windows_core::link!("user32.dll" "system" fn GetUserObjectInformationW(object: HANDLE, what: i32, into: *mut u16, size: u32, needed: *mut u32) -> BOOL);
 
-const DESK: &str = "SmoothPuttingBack";
+const DESK: &str = "ButterSmoothPuttingBack";
 /// Each is a program of its own: a copy with that name.
 const HABITS: [&str; 8] = ["plain", "splash", "late", "hands", "large", "small", "pair", "refuses"];
 

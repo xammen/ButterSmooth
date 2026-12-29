@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What becomes of the parts of a page when it changes. A page is a tree of parts, each with a name of its own
 //! and a mark of what is painted in it. From the parts before and after, `plan` says which stay, which move,
 //! which come and go, and cuts both pictures into pieces accordingly. Who moves them is not known here.

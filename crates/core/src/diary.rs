@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What there is on each day, out of everything that knows about days: the calendars, what the user has written down, and
 //! what is to be done. Nothing is copied: an entry says where it comes from, and its words stay there.
 use crate::date::{Date, DAY};
@@ -309,7 +310,7 @@ mod tests {
         OwnEvent { repeat: Repeat::new(often, every), ..own("x", start, 60) }
     }
     fn feed(start: i64, end: i64, all_day: bool) -> Event {
-        Event { title: "f".into(), place: String::new(), start, end, all_day, feed: 0 }
+        Event { title: "f".into(), place: String::new(), link: None, start, end, all_day, feed: 0, ..Default::default() }
     }
     fn book<'a>(feed: &'a [Event], own: &'a [OwnEvent], todos: &'a [Todo]) -> Book<'a> {
         Book { feed, own, todos, colors: &[], today: d(12, 23) }

@@ -31,15 +31,15 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p smooth-shell
       - name: It says what it should
-        run: test "$(target/release/smooth.exe --version | tr -d '\r')" = "Smooth ${TAG#v}"
+        run: test "$(target/release/ButterSmooth.exe --version | tr -d '\r')" = "ButterSmooth ${TAG#v}"
       # .cargo/config.toml sees to that. Without it the program would not start on a fresh Windows.
       - name: It needs nothing beside it
-        run: "! grep -aiqE '(vcruntime|msvcp)[0-9]+' target/release/smooth.exe"
+        run: "! grep -aiqE '(vcruntime|msvcp)[0-9]+' target/release/ButterSmooth.exe"
       - name: It says what it is, and takes its libraries from Windows alone
-        run: node tools/exe.mjs target/release/smooth.exe "${TAG#v}"
+        run: node tools/exe.mjs target/release/ButterSmooth.exe "${TAG#v}"
       - name: The licences of others are all there
         run: node tools/licences.mjs --check
-      - run: mkdir out && cp target/release/smooth.exe notes.md LICENSE THIRD-PARTY-LICENSES.txt out && cd out && sha256sum -t smooth.exe > SHA256SUMS.txt
+      - run: mkdir out && cp target/release/ButterSmooth.exe notes.md LICENSE NOTICE.md THIRD-PARTY-LICENSES.txt out && cd out && sha256sum -t ButterSmooth.exe > SHA256SUMS.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release
@@ -70,6 +70,6 @@ jobs:
       - name: Attest build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          subject-path: out/smooth.exe
+          subject-path: out/ButterSmooth.exe
       # Running copies look for a file of this name, and compare it with the sum GitHub keeps.
-      - run: gh release create "$TAG" out/smooth.exe out/SHA256SUMS.txt out/LICENSE out/THIRD-PARTY-LICENSES.txt --verify-tag --title "ButterSmooth ${TAG#v}" --notes-file out/notes.md
+      - run: gh release create "$TAG" out/ButterSmooth.exe out/SHA256SUMS.txt out/LICENSE out/NOTICE.md out/THIRD-PARTY-LICENSES.txt --verify-tag --title "ButterSmooth ${TAG#v}" --notes-file out/notes.md

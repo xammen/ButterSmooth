@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Mute and deafen in Discord's desktop client, through the two switches of its own window that screen readers use. No keys
 //! are sent, it is never brought to the front, and the microphone and the volume of Windows stay as they are.
 //!
@@ -282,7 +283,7 @@ pub(crate) mod tests {
     pub fn on_replicas<T: Send + 'static>(kinds: &'static [&'static str], f: impl FnOnce(isize, &str, Vec<isize>) -> T + Send + 'static) -> Option<T> {
         let (Ok(program), Ok(page)) = (std::env::var("SMOOTH_BROWSER"), std::env::var("SMOOTH_PAGE")) else { return None };
         let on_desk = move || unsafe {
-            let name = format!("smooth-discord-{}", std::process::id());
+            let name = format!("buttersmooth-discord-{}", std::process::id());
             let mut on: Vec<u16> = format!("{name}\0").encode_utf16().collect();
             let desk = CreateDesktopW(PCWSTR(on.as_ptr()), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
             assert!(!desk.is_invalid());

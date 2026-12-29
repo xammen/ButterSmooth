@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The volume of one app: which of the sounds Windows knows belong to it, and how far a turn of the wheel goes.
 use std::time::{Duration, Instant};
 

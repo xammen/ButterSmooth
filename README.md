@@ -13,8 +13,6 @@ that's an update, btw. it turns up as a parcel at the end of the bar and waits u
 
 there's no browser hiding in here, it's native code drawn by the compositor Windows itself uses. quit it and your old taskbar is back.
 
-it's a fork of [Smooth](https://github.com/fursonek/smooth) by [fursonek](https://github.com/fursonek), who built the thing all of this stands on. thank you, seriously.
-
 > **it's young.** it's careful with your taskbar, but so far it has only been used on one build of Windows 11 (26300). expect rough edges.
 
 ## what's in it
@@ -24,7 +22,8 @@ it's a fork of [Smooth](https://github.com/fursonek/smooth) by [fursonek](https:
 - **the clock** opens a big dial, the month and what's next. type "dentist tomorrow 4 pm" and it's in there.
 - **the bar** has the widgets you pick, and every screen can have its own.
 - **start** finds apps, settings and files even if you typo, and does your sums.
-- **win+v** is everything you copied. it can undo a delete, and read the text out of a screenshot.
+- **win+v** is everything you copied, and emojis. it hides passwords behind dots, can undo a delete, and reads the text out of a screenshot.
+- **downloads** show up at the end of the bar with a pat of butter that melts its way to 100 %. then you drag the file wherever you need it.
 - **workspaces** put a bunch of windows back where they were.
 - **alt+tab** shows your windows live, right away, the ones you just used the biggest, and lines them up in the bar too. or keep the one from Windows if you'd rather.
 
@@ -50,7 +49,7 @@ it's a fork of [Smooth](https://github.com/fursonek/smooth) by [fursonek](https:
 
 <p><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/images/themes.jpg"><img src="docs/images/themes.webp" width="100%" alt="the quick settings, going through the themes"></picture></p>
 
-nine themes, from almost black to paper. it speaks english, french and polish, and works from the keyboard and with screen readers. any shortcut it takes can be handed back in
+nine themes, from almost black to paper. it speaks english, german, spanish, french, italian, polish, portuguese, russian and chinese (some of it could use a native, fixes welcome), and works from the keyboard and with screen readers. any shortcut it takes can be handed back in
 *Settings → Shortcuts*.
 
 ### what some of it needs
@@ -64,13 +63,13 @@ nine themes, from almost black to paper. it speaks english, french and polish, a
 
 you need **Windows 11 on a 64-bit pc (x64)**. no admin rights, nothing else to install.
 
-1. get `smooth.exe` from the [latest release](https://github.com/xammen/ButterSmooth/releases/latest). yes, it's still called smooth.exe. the project got a new name, the file didn't.
+1. get `ButterSmooth.exe` from the [latest release](https://github.com/xammen/ButterSmooth/releases/latest).
 2. open it.
 3. want to keep it? right-click the bar, open the settings, and under *General* click **Install**. you can delete the download after the next restart of the pc.
 
 <p><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/images/pour.jpg"><img src="docs/images/pour.webp" width="100%" alt="the first opening: a block of butter drops, melts across the screen and turns into the bar"></picture></p>
 
-just looking? `.\smooth.exe --try` puts the bar next to your taskbar. nothing gets hidden, no keys get taken.
+just looking? `.\ButterSmooth.exe --try` puts the bar next to your taskbar. nothing gets hidden, no keys get taken.
 
 ### "Windows protected your PC"
 
@@ -80,7 +79,7 @@ who made the file. *More info → Run anyway* opens it. if Smart App Control is 
 don't want to take my word for it? GitHub builds each release from the code in here, and this checks that your file is that one:
 
 ```
-gh attestation verify smooth.exe --repo xammen/ButterSmooth
+gh attestation verify ButterSmooth.exe --repo xammen/ButterSmooth
 ```
 
 there's a `SHA256SUMS.txt` in the release too, or you can [build it yourself](#build-it-yourself).
@@ -88,9 +87,9 @@ there's a `SHA256SUMS.txt` in the release too, or you can [build it yourself](#b
 ## getting your taskbar back
 
 - **for now:** right-click the bar, *Quit*.
-- **for good:** *Windows Settings → Apps → Installed apps → ButterSmooth → Uninstall*, or `smooth.exe --uninstall`. it asks if your settings and lists should go too, they are in `%LOCALAPPDATA%\Smooth`. never installed it? quit and delete the file.
+- **for good:** *Windows Settings → Apps → Installed apps → ButterSmooth → Uninstall*, or `ButterSmooth.exe --uninstall`. it asks if your settings and lists should go too, they are in `%LOCALAPPDATA%\ButterSmooth`. never installed it? quit and delete the file.
 - **if it crashes:** a second, tiny process has one job, waiting for the first one to die. then it brings the taskbar back.
-- **if even that fails:** `smooth.exe --restore`.
+- **if even that fails:** `ButterSmooth.exe --restore`.
 
 no system file is changed and nothing is injected into other programs.
 
@@ -136,7 +135,7 @@ passwords and keys are in Windows Credential Manager or encrypted for your Windo
 - **memory:** about 25 MB, plus 3 MB for the process that waits for the other one to die.
 - **processor, at rest:** 0.1 % of one core.
 
-that's 0.7.0, freshly set up on one 1920 × 1080 screen and left alone for 40 seconds, on one computer. open panels, more screens, mail and music take more.
+that's 0.1.0, freshly set up on one 1920 × 1080 screen and left alone for 40 seconds, on one computer. open panels, more screens, mail and music take more.
 
 ## what it can't do
 
@@ -162,7 +161,12 @@ cd ButterSmooth
 cargo build --release -p smooth-shell
 ```
 
-you get `target\release\smooth.exe`. [CONTRIBUTING.md](CONTRIBUTING.md) says how to change it, [docs/DESIGN.md](docs/DESIGN.md) says how it works, in about 35,000 words. for a taskbar lmao.
+you get `target\release\ButterSmooth.exe`. [CONTRIBUTING.md](CONTRIBUTING.md) says how to change it, [docs/DESIGN.md](docs/DESIGN.md) says how it works, in about 35,000 words. for a taskbar lmao.
+
+## where it comes from
+
+ButterSmooth started as a fork of [Smooth](https://github.com/fursonek/smooth) by [fursonek](https://github.com/fursonek), GPL-3.0 like this one. a good part of what's under the hood is still
+that work. thank you, seriously. coming from there? your settings get copied on the first start and Smooth stays whole. its old versions are in [the history](docs/HISTORY-OF-SMOOTH.md).
 
 ## thanks
 
@@ -175,6 +179,8 @@ you get `target\release\smooth.exe`. [CONTRIBUTING.md](CONTRIBUTING.md) says how
 - windows-rs, serde, toml, ruzstd and winresource, the crates it's built with.
 
 ## licence
+
+take the code, take the ideas, just say where it's from. and pick your own name, btw: the name and the block of butter are ours. the long version is in [NOTICE](NOTICE.md).
 
 [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under MIT or Apache 2.0. Departure Mono is under the
 [SIL Open Font License](crates/shell/res/pixel/DepartureMono-OFL.txt). the notices of everything by others in the program are in [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES.txt) and

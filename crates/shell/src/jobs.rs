@@ -21,8 +21,26 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-/// Everything that arrives from other threads.
+/// Which of several answers to the same question counts. A slow one may arrive after a newer one, or after what it is
+/// about was removed from the settings. Each answer carries the number of its question.
+pub struct Turn(AtomicU64);
+impl Turn {
+    /// Another question: answers to the ones before no longer count.
+    pub fn next(&self) -> u64 {
+        self.0.fetch_add(1, SeqCst) + 1
+    }
+    pub fn counts(&self, turn: u64) -> bool {
+        self.0.load(SeqCst) == turn
+    }
+}
+pub static WEATHER: Turn = Turn(AtomicU64::new(0));
+pub static TOWNS: Turn = Turn(AtomicU64::new(0));
+pub static CALENDARS: Turn = Turn(AtomicU64::new(0));
+pub static GITHUB: Turn = Turn(AtomicU64::new(0));
+
+/// Everything that arrives from other threads. A number in front is the turn it belongs to.
 pub enum Msg {
+    StartOfWindows(Option<Vec<smooth_core::tasks::Shortcut>>),
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
     /// The words of the song somebody asked about, by the number it was asked with.
@@ -42,6 +60,8 @@ pub enum Msg {
     Levels(os::audio::Levels),
     /// For picking up where somebody left off.
     Resume(crate::resume::News),
+    /// An answer that has kept us waiting is there.
+    Then(crate::later::Then),
     /// The next picture on the screens begins.
     Beat,
     Sound(os::audio::Sound),
@@ -51,6 +71,8 @@ pub enum Msg {
     Peaks(os::audio::Peaks),
     Trumpet(os::trumpet::Event),
     Net(os::net::Net),
+    /// VPNs, the shared connection, the radios.
+    Links(os::links::Event),
     Devices(Vec<os::devices::Device>),
     Mail((u64, os::mail::Event)),
     /// Who takes the mail of a domain, if anybody could be asked.
@@ -61,8 +83,16 @@ pub enum Msg {
     Screens(Vec<os::power::Screen>),
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
     InUse(os::privacy::InUse),
+    /// What is typed with now.
+    Keyboard(os::keyboard::Now),
     Notes(os::notify::Event),
+    /// The program behind a notification has not taken the click. The app it belongs to.
+    Unheard(String),
     Tray(os::tray::Event),
+    /// The tasks and files of an app whose menu was opened.
+    Jumps(String, Vec<os::jumps::Section>),
+    /// One of them led nowhere.
+    NotOpened(String),
     Windows(os::wins::Change),
     /// All open windows, and how many times the interface had looked itself when it asked.
     List(u64, Vec<os::wins::Win>),
@@ -78,6 +108,8 @@ pub enum Msg {
     Stats(os::stats::Stats, Option<(bool, Vec<Program>)>),
     Programs(crate::hungry::News),
     Copied(Copied),
+    /// The emojis, and for which opening of theirs.
+    Emoji(u64, crate::emoji::Drawn),
     /// The files of our extension for the browser are where they belong, or why not.
     TubeFiles(Result<(), String>),
     /// Why this copy could not be installed. If it could, another one is there instead.
@@ -88,6 +120,8 @@ pub enum Msg {
     Dragged,
     /// It has been let go; `true` when somebody took it.
     Taken(bool),
+    /// A download is finished, or something has happened to one.
+    Download(smooth_platform::downloads::News),
     Icon(String, Option<Pixels>),
     /// The id and the name of an app that is gone, or what went wrong.
     Uninstalled(String, String, Result<(), String>),
@@ -101,11 +135,11 @@ pub enum Msg {
     Settings(smooth_core::search::Catalog),
     Near(Vec<os::files::Near>),
     Files(os::files::Found),
-    Weather(Option<Weather>),
-    Towns(Vec<Town>),
+    Weather(u64, Option<Weather>),
+    Towns(u64, Vec<Town>),
     /// What is in the calendars, and what each of them is called.
-    Events(Vec<Event>, Vec<String>),
-    Github(Vec<(Date, u8, u32)>),
+    Events(u64, Vec<Event>, Vec<String>),
+    Github(u64, Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
     /// What is heard of the new version that is being fetched, and which attempt it was.
@@ -145,7 +179,7 @@ impl Msg {
             Msg::Apps(_) => "list of apps",
             Msg::Pins(_) => "pins",
             Msg::Room => "room for the bar",
-            Msg::Weather(_) => "weather",
+            Msg::Weather(..) => "weather",
             Msg::Limits(..) => "AI limits",
             Msg::Agents(_) => "agents",
             Msg::List(..) => "open windows",
@@ -237,8 +271,10 @@ pub fn clips(link: &Link) -> Sender<Copying> {
     let (tx, rx) = channel::<Copying>();
     let link = link.clone();
     thread("clipboard", move || {
-        let mut sequence = 0;
+        let (reader, mut sequence) = (os::clipboard::reader(), 0);
         let mut look = |link: &Link| {
+            // Some programs clear it first and open it again to fill it, and would find us in the way.
+            std::thread::sleep(Duration::from_millis(20));
             // What we copied ourselves is already where it belongs.
             if os::clipboard::owner() == link.host {
                 return;
@@ -246,7 +282,7 @@ pub fn clips(link: &Link) -> Sender<Copying> {
             // Asked first: the program may be gone once its picture has been read.
             let from = os::clipboard::owner_program().unwrap_or_default();
             let plain = |kind| Some(Copied { source: None, kind, picture: None, small: None });
-            let c = os::clipboard::read_changed(0, &mut sequence).and_then(|c| match c {
+            let c = os::clipboard::read_changed(reader, &mut sequence).and_then(|c| match c {
                 os::clipboard::Clip::Text(t) => plain(StashKind::Text(t)),
                 os::clipboard::Clip::Files(f) => plain(StashKind::Files(f)),
                 os::clipboard::Clip::Image(p) => keep_picture(&p, None, &from),
@@ -265,7 +301,7 @@ pub fn clips(link: &Link) -> Sender<Copying> {
                 look(&link);
             }
             if let Some(Copying::Put(text, _)) = all.into_iter().rfind(|c| matches!(c, Copying::Put(..))) {
-                let done = os::clipboard::write(link.host, &os::clipboard::Clip::Text(text.clone()));
+                let done = os::clipboard::write_secret(link.host, &text).wait();
                 link.send(Msg::CodeCopied(text, done));
             }
         }
@@ -278,30 +314,31 @@ pub const BIG: u32 = 720;
 /// folder of its own.
 fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     let shot = is_shot(from, os::keys::since_snip());
-    let dir = data_dir().join("stash");
+    let all = crate::pictures::ours();
     // The same picture gets the same name, so copying it twice keeps it once.
     let sum = p.bgra.as_chunks::<8>().0.iter().fold(p.w as u64 * 31 + p.h as u64, |h, c| (h.rotate_left(5) ^ u64::from_le_bytes(*c)).wrapping_mul(0x517c_c1b7_2722_0a95));
-    let own = dir.join(format!("{sum:016x}"));
-    // Versions before 0.4 had no folders.
-    let old = own.with_extension("png");
-    let there = || std::fs::read_dir(&own).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "png"));
-    let path = match Some(old).filter(|o| o.exists()).or_else(there) {
+    let own = all.folder().join(format!("{sum:016x}"));
+    let made;
+    let png = match png {
+        Some(b) => b,
+        None => {
+            made = os::image::png(p).ok()?;
+            &made
+        }
+    };
+    let path = match all.find(&own) {
         Some(p) => p,
         None => {
-            std::fs::create_dir_all(&own).ok()?;
             let what = if shot { tr("Screenshot") } else { tr("Picture") };
             let path = own.join(format!("{what} {}.png", date::stamp(os::util::local_now())));
-            match png {
-                Some(b) => smooth_core::store::write_atomic(&path, b).ok()?,
-                None => os::image::save_png(&path, p).ok()?,
-            }
+            all.write(&path, png).ok()?;
             path
         }
     };
     let k = (BIG as f32 / p.w.max(p.h) as f32).min(1.0);
     Some(Copied {
         source: None,
-        picture: Some(Picture { w: p.w, h: p.h, bytes: path.metadata().map_or(0, |m| m.len()), shot }),
+        picture: Some(Picture { w: p.w, h: p.h, bytes: png.len() as u64, shot }),
         small: shot.then(|| p.shrink((p.w as f32 * k) as u32, (p.h as f32 * k) as u32)),
         kind: StashKind::Image(path.to_string_lossy().into_owned()),
     })
@@ -357,11 +394,13 @@ static APPS: AtomicU64 = AtomicU64::new(0);
 #[derive(Default)]
 pub struct Lists {
     pub user: String,
+    pub portrait: Option<String>,
     pub todos: Vec<smooth_core::store::Todo>,
     pub own: Vec<smooth_core::store::OwnEvent>,
     pub stash: smooth_core::stash::Stash,
     pub screen: smooth_core::store::ScreenTime,
     pub habits: smooth_core::habits::Habits,
+    pub folders: smooth_core::folders::Folders,
     pub memory: smooth_core::release::Memory,
     pub claude_ready: bool,
     pub autostart: bool,
@@ -389,12 +428,19 @@ pub fn before() -> Before {
         let file = |name: &str| data_dir().join(name);
         let _ = lists.send(Lists {
             user: os::util::user_name(),
+            portrait: os::util::session::portrait(),
             todos: load(&file("todos.json")),
             own: load(&file("events.json")),
-            stash: load(&file("stash.json")),
+            // Here, so that nothing has to be looked at when the list opens.
+            stash: {
+                let mut s = crate::sealed::load();
+                s.judge(true);
+                s
+            },
             screen: load(&file("screen.json")),
             habits: load(&file("habits.json")),
-            memory: load(&crate::update::memory_file()),
+            folders: load(&file("folders.json")),
+            memory: load::<smooth_core::release::Memory>(&crate::update::memory_file()).renumbered(),
             claude_ready: crate::install::claude_ready(),
             autostart: crate::install::autostart(),
             backs: smooth_core::backdrop::sound(load(&crate::backs::list())),
@@ -425,9 +471,15 @@ pub fn apps(link: &Link) {
         // Quick to read, so the bar does not wait for the list of apps to have its pins.
         link.send(Msg::Pins(os::apps::taskbar_pins()));
         let mut v = os::apps::installed();
-        for g in os::apps::steam() {
+        let games = os::apps::steam();
+        fn key(a: &os::apps::App) -> (&str, &str) {
+            (&a.id, &a.name)
+        }
+        let shortcuts = smooth_core::tasks::steam_shortcuts(v.iter().map(key), games.iter().map(key));
+        for (g, shortcut) in games.into_iter().zip(shortcuts) {
             // Keep the Start shortcut and let the manifest supply the game folder.
-            if let Some(a) = v.iter_mut().find(|a| smooth_core::tasks::same_steam_game(&a.id, &a.name, &g.id, &g.name)) {
+            if let Some(i) = shortcut {
+                let a = &mut v[i];
                 if a.id == g.id && a.place.is_empty() {
                     a.place = g.place;
                 }
@@ -435,7 +487,7 @@ pub fn apps(link: &Link) {
                 v.push(g);
             }
         }
-        v.sort_by_key(|a| a.name.chars().flat_map(|c| smooth_core::search::fold(c).to_lowercase()).collect::<String>());
+        v.sort_by_cached_key(|a| a.name.chars().map(smooth_core::search::fold).collect::<String>());
         // A newer scan has started in the meantime.
         if APPS.load(SeqCst) == turn {
             link.send(Msg::Apps(v));
@@ -480,6 +532,11 @@ pub fn describe(link: &Link, exe: String) {
 pub fn recent(link: &Link) {
     let link = link.clone();
     thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
+}
+/// What is pinned in the Start of Windows. Windows writes that down itself when it is asked to.
+pub fn start_of_windows(link: &Link) {
+    let link = link.clone();
+    thread("start", move || link.send(Msg::StartOfWindows(os::apps::start_pins())));
 }
 /// What can be found without asking the index.
 pub fn near(link: &Link, recent: bool) {
@@ -552,44 +609,69 @@ pub fn weather(link: &Link, t: &Town) {
         "https://api.open-meteo.com/v1/forecast?latitude={:.3}&longitude={:.3}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7",
         t.lat, t.lon
     );
-    let link = link.clone();
-    thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
+    let (link, turn) = (link.clone(), WEATHER.next());
+    thread("weather", move || link.send(Msg::Weather(turn, os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
 }
 /// Somebody is waiting for it.
 pub fn read_picture(link: &Link, id: u64, path: String) {
     let link = link.clone();
-    os::util::urgent_thread("read", move || link.send(Msg::Read(id, os::ocr::read(&path))));
+    os::util::urgent_thread("read", move || {
+        let bytes = crate::pictures::ours().read(&path).map_err(|e| os::ocr::Failed::Unreadable(e.to_string()));
+        link.send(Msg::Read(id, bytes.and_then(|b| os::ocr::read(&b))));
+    });
 }
 pub fn towns(link: &Link, name: &str) {
     // It knows `zh`, but not `zh-tw`.
     let lang = smooth_core::i18n::language_code().split('-').next().unwrap_or("en");
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
-    let link = link.clone();
-    thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
+    let (link, turn) = (link.clone(), TOWNS.next());
+    thread("towns", move || link.send(Msg::Towns(turn, os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
 }
 /// Calendars from last year to next year; a calendar that cannot be fetched keeps its last copy.
 pub fn calendars(link: &Link, urls: Vec<String>) {
-    let link = link.clone();
+    ics::ZONES.get_or_init(|| os::zones::changes);
+    let (link, turn) = (link.clone(), CALENDARS.next());
     thread("calendars", move || {
         let today = Date::of(os::util::local_now());
         let dir = data_dir().join("calendars");
         let _ = std::fs::create_dir_all(&dir);
         let (mut all, mut names) = (vec![], vec![]);
         for (feed, u) in urls.iter().enumerate() {
-            let copy = dir.join(format!("{:016x}.ics", hash(u)));
-            let text = match os::web::get(u) {
-                Ok(t) if t.contains("BEGIN:VCALENDAR") => {
-                    let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
-                    t
-                }
-                _ => std::fs::read_to_string(&copy).unwrap_or_default(),
-            };
+            let text = calendar(&copy_of(&dir, u), os::web::fetch(u, CALENDAR, Duration::from_secs(180)).ok());
             all.extend(ics::events(&text, today.add(-60), today.add(370), &to_local).into_iter().map(|e| ics::Event { feed, ..e }));
             names.push(ics::name(&text).unwrap_or_default());
         }
         all.sort_by_key(|e| e.start);
-        link.send(Msg::Events(all, names));
+        link.send(Msg::Events(turn, all, names));
     });
+}
+/// Somebody's whole life may be in it, over many years.
+const CALENDAR: usize = 48 << 20;
+fn copy_of(dir: &std::path::Path, url: &str) -> PathBuf {
+    dir.join(format!("{:016x}.ics", hash(url)))
+}
+/// What to read: the calendar as it came, or the copy of the last time if this is none or has no end.
+fn calendar(copy: &std::path::Path, came: Option<Vec<u8>>) -> String {
+    let came = came.map(|b| ics::text(&b)).filter(|t| t.to_ascii_uppercase().contains("BEGIN:VCALENDAR"));
+    match came {
+        Some(t) if ics::whole(&t) => {
+            let _ = smooth_core::store::write_atomic(copy, t.as_bytes());
+            t
+        }
+        t => std::fs::read(copy).map(|b| ics::text(&b)).ok().or(t).unwrap_or_default(),
+    }
+}
+/// The copies of calendars that were removed go with them.
+pub fn forget_calendars(urls: &[String]) {
+    keep_only(&data_dir().join("calendars"), urls);
+}
+fn keep_only(dir: &std::path::Path, urls: &[String]) {
+    let kept: Vec<PathBuf> = urls.iter().map(|u| copy_of(dir, u)).collect();
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+        if f.extension().is_some_and(|e| e == "ics") && !kept.contains(&f) {
+            let _ = std::fs::remove_file(f);
+        }
+    }
 }
 fn hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
@@ -599,10 +681,12 @@ pub fn github(link: &Link, user: &str) {
         return;
     }
     let url = format!("https://github.com/users/{user}/contributions");
-    let link = link.clone();
+    let (link, turn) = (link.clone(), GITHUB.next());
     thread("github", move || {
-        if let Ok(t) = os::web::get(&url) {
-            link.send(Msg::Github(feeds::contributions(&t)));
+        // Every profile has a year of days, so a page without any is another page, such as the one of a hotel's network.
+        let days = os::web::get(&url).map(|t| feeds::contributions(&t)).unwrap_or_default();
+        if !days.is_empty() {
+            link.send(Msg::Github(turn, days));
         }
     });
 }
@@ -732,15 +816,26 @@ fn fetched(url: &str) -> Option<(String, i64)> {
     k.2.clone()
 }
 type Dated = (std::time::SystemTime, PathBuf);
-/// In the folder of the Claude app: there is one for each edition of it.
+/// In the folder of the Claude app: there is one for each edition of it, including MSIX packages.
 fn claude_app_file() -> Option<Dated> {
     if os::util::guest() {
         return None;
     }
-    const NAME: &str = "plan-usage-history.json";
     let dir = |v: &str| std::env::var_os(v).map(PathBuf::from);
-    let editions = std::fs::read_dir(dir("LOCALAPPDATA")?.join("Claude-Data")).into_iter().flatten().flatten().map(|e| e.path());
-    let files = editions.chain(dir("APPDATA").map(|d| d.join("Claude"))).map(|d| d.join(NAME));
+    claude_app_file_in(dir("LOCALAPPDATA").as_deref(), dir("APPDATA").as_deref())
+}
+fn claude_app_file_in(local: Option<&std::path::Path>, roaming: Option<&std::path::Path>) -> Option<Dated> {
+    const NAME: &str = "plan-usage-history.json";
+    let editions = local.into_iter().flat_map(|d| std::fs::read_dir(d.join("Claude-Data")).into_iter().flatten().flatten().map(|e| e.path()));
+    let msix = local.into_iter().flat_map(|d| {
+        std::fs::read_dir(d.join("Packages"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().to_ascii_lowercase().starts_with("claude_"))
+            .map(|e| e.path().join(r"LocalCache\Roaming\Claude"))
+    });
+    let files = editions.chain(msix).chain(roaming.map(|d| d.join("Claude"))).map(|d| d.join(NAME));
     files.filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f))).max_by_key(|f| f.0)
 }
 fn claude_app(f: Dated) -> Option<Plan> {
@@ -771,16 +866,26 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
     let days = newest(&root).into_iter().take(2).flat_map(|y| newest(&y).into_iter().take(2)).flat_map(|m| newest(&m).into_iter().take(4));
     let mut files: Vec<_> = days.take(6).flat_map(|d| newest(&d)).filter_map(|f| Some((age(&f)?, f))).collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    files.truncate(5);
-    usage::newest_codex(&files, since, |f| {
+    files.truncate(12);
+    // Nothing has to be read again while none of them has grown.
+    type Seen = (Option<i64>, Vec<(PathBuf, u64)>);
+    static KEPT: Mutex<Option<(Seen, Option<Plan>)>> = Mutex::new(None);
+    let seen = (since, files.iter().map(|(_, f)| (f.clone(), f.metadata().map_or(0, |m| m.len()))).collect());
+    let mut kept = KEPT.lock().unwrap();
+    if let Some((_, plan)) = kept.as_ref().filter(|k| k.0 == seen) {
+        return plan.clone();
+    }
+    let plan = usage::newest_codex(&files, since, |f| {
         // The limits are repeated all the time, so the end of the file is enough.
         let mut f = std::fs::File::open(f).ok()?;
         let len = f.metadata().ok()?.len();
         f.seek(SeekFrom::Start(len.saturating_sub(512 << 10))).ok()?;
         let mut b = vec![];
-        f.read_to_end(&mut b).ok()?;
+        f.take(512 << 10).read_to_end(&mut b).ok()?;
         Some(b)
-    })
+    });
+    *kept = Some((seen, plan.clone()));
+    plan
 }
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
@@ -839,4 +944,53 @@ pub fn certificate(link: &Link) {
             smooth_core::guide::certificate(&bytes).map(|c| os::util::sha256(&c)).filter(|sum| sum.len() == 64)
         })));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_calendar_keeps_its_last_whole_copy() {
+        let dir = std::env::temp_dir().join(format!("buttersmooth-ics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (one, two) = ("https://one/a.ics".to_string(), "https://two/b.ics".to_string());
+        let copy = copy_of(&dir, &one);
+        let whole = "BEGIN:VCALENDAR\nX-WR-CALNAME:Café\nEND:VCALENDAR\n";
+        // Broken, but better than nothing. It is not kept.
+        assert_eq!(calendar(&copy, Some(b"BEGIN:VCALENDAR\n".to_vec())), "BEGIN:VCALENDAR\n");
+        assert!(!copy.exists());
+        assert_eq!(calendar(&copy, Some(whole.into())), whole);
+        for worse in [None, Some(b"<html>Sign in to the hotel</html>".to_vec()), Some(b"BEGIN:VCALENDAR\nX-WR-CAL".to_vec())] {
+            assert_eq!(calendar(&copy, worse), whole);
+        }
+        calendar(&copy_of(&dir, &two), Some(whole.into()));
+        keep_only(&dir, std::slice::from_ref(&two));
+        assert!(!copy.exists() && copy_of(&dir, &two).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn claude_app_file_finds_msix_and_picks_newest() {
+        let base = std::env::temp_dir().join(format!("buttersmooth-claude-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let local = base.join("Local");
+        let roaming = base.join("Roaming");
+        let old = roaming.join("Claude");
+        let msix = local.join("Packages").join("Claude_pzs8sxrjxfjjc").join("LocalCache").join("Roaming").join("Claude");
+        let other = local.join("Packages").join("Other_abc").join("LocalCache").join("Roaming").join("Claude");
+        for d in [&old, &msix, &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(old.join("plan-usage-history.json"), "{}").unwrap();
+        // Ensure a distinct newer timestamp for the MSIX file.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let expected = msix.join("plan-usage-history.json");
+        std::fs::write(&expected, "{}").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(other.join("plan-usage-history.json"), "{}").unwrap();
+
+        let found = claude_app_file_in(Some(&local), Some(&roaming)).map(|(_, p)| p);
+        assert_eq!(found, Some(expected));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

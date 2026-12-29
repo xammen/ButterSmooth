@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The part that devices with a protocol of their own have in common: the vendor's collection is opened shared, a
 //! thread sleeps until something comes in on it, and another asks what there is to ask, when there is a reason to.
 use crate::devices::Device;

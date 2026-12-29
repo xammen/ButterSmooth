@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Where the browser comes back to after somebody has signed in: a door on this computer that only opens to programs on it, and
 //! only until somebody has answered.
 use std::io::{ErrorKind, Read, Write};

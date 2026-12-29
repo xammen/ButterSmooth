@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What it takes to paint a panel for the first time, and once more: only this thread by itself, and no window anywhere.
 //! `cargo test -p smooth-shell --profile fast what_a_page_costs -- --ignored --nocapture`.
 use super::*;

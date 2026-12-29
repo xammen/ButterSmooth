@@ -9,6 +9,7 @@ use smooth_core::centre::{Room, Thing};
 use smooth_core::color::{bent, Color, Palette};
 use smooth_core::config::{Island, Width};
 use smooth_core::flow::{Part, Strip};
+use smooth_core::progress::Load;
 use smooth_core::{inner, outer, rect, Rect};
 use smooth_motion::Stage;
 use std::collections::HashMap;
@@ -28,11 +29,17 @@ pub mod g {
     pub const ETHERNET: char = '\u{E839}';
     pub const OFFLINE: char = '\u{F384}';
     pub const BLUETOOTH: char = '\u{E702}';
+    pub const VPN: char = '\u{E705}';
+    pub const AIRPLANE: char = '\u{E709}';
+    pub const HOTSPOT: char = '\u{E88A}';
+    /// Waves with a line through them.
+    pub const SILENT: char = '\u{F384}';
     pub const VOLUME: [char; 4] = ['\u{E992}', '\u{E993}', '\u{E994}', '\u{E995}'];
     pub const MUTE: char = '\u{E74F}';
     pub const POWER: char = '\u{E7E8}';
     pub const LOCK: char = '\u{E72E}';
     pub const MOON: char = '\u{E708}';
+    pub const HIBERNATE: char = '\u{E917}';
     pub const RESTART: char = '\u{E777}';
     pub const SIGN_OUT: char = '\u{F3B1}';
     pub const PLAY: char = '\u{F5B0}';
@@ -54,6 +61,8 @@ pub mod g {
     pub const UNPIN: char = '\u{E77A}';
     pub const CLOSE: char = '\u{E711}';
     pub const MINIMIZE: char = '\u{E921}';
+    pub const MAXIMIZE: char = '\u{E922}';
+    pub const RESTORE: char = '\u{E923}';
     pub const CHECK: char = '\u{E73E}';
     pub const RIGHT: char = '\u{E76C}';
     pub const LEFT: char = '\u{E76B}';
@@ -98,6 +107,7 @@ pub mod g {
     pub const CHAT: char = '\u{E8BD}';
     pub const CODE: char = '\u{E943}';
     pub const HIDE: char = '\u{ED1A}';
+    pub const EYE: char = '\u{E7B3}';
     pub const WINDOW: char = '\u{E8A7}';
     pub const FOCUS: char = '\u{F272}';
     pub const STASH: char = '\u{F0E3}';
@@ -108,10 +118,13 @@ pub mod g {
     /// A screen on a desk, as the button that shows the desktop.
     pub const DESKTOP: char = '\u{E977}';
     pub const PLACE: char = '\u{E707}';
+    pub const VIDEO: char = '\u{E714}';
     pub const CAST: char = '\u{EC15}';
     pub const PICKER: char = '\u{EF3C}';
     pub const ACCESS: char = '\u{E776}';
     pub const EDIT: char = '\u{E70F}';
+    /// Whoever drinks coffee stays awake.
+    pub const CUP: char = '\u{EC32}';
     pub const KEY: char = '\u{E8D7}';
     pub const STOP: char = '\u{E71A}';
     pub const LIKE: char = '\u{E8E1}';
@@ -285,7 +298,8 @@ pub enum Drawn {
     Letter(String),
     /// An icon of the notification area, by its number there. Some are another one all the time.
     Small(Rc<Bitmap>, usize),
-    Dot(Color),
+    /// Whether an app is open, and the line it turns into while the app says how far it is.
+    Dot(Color, Option<Load>),
     /// The mark of Start.
     Mark,
     /// What stands for a new version.
@@ -338,7 +352,7 @@ impl PartialEq for Drawn {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Small(a, _), Drawn::Small(b, _)) => Rc::ptr_eq(a, b),
-            (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
+            (Drawn::Dot(a, x), Drawn::Dot(b, y)) => (a, x) == (b, y),
             (Drawn::Mark, Drawn::Mark) => true,
             (Drawn::Packet(a), Drawn::Packet(b)) => a == b,
             (Drawn::Cover(a), Drawn::Cover(b)) => a == b,
@@ -558,6 +572,8 @@ pub struct Plate {
     /// It is the light behind what is chosen, and this is what it goes about in.
     pub home: Option<Rect>,
     pub pour: Option<Pour>,
+    /// However far away it was, it is the same one and goes there.
+    pub roams: bool,
     /// How many milliseconds after the others it changes its colour, or comes.
     pub late: u16,
 }
@@ -583,6 +599,28 @@ pub struct Reveal {
     pub at: usize,
     pub glyph: char,
     pub look: Look,
+}
+/// What it lies in, how it moves (the `surge`-th time it has set out), whether somebody knows how far it is, whether nothing comes at the
+/// moment, and whether it is there and sinks. Another `nr` is another one.
+#[derive(Clone, Copy, Debug)]
+pub struct Butter {
+    pub r: Rect,
+    pub nr: u32,
+    pub way: smooth_motion::Animated,
+    pub surge: u32,
+    pub known: bool,
+    pub held: bool,
+    pub over: bool,
+}
+/// In `Yield::of`: a word that belongs to no place. It counts, and another word may take its place.
+pub const COUNT: usize = usize::MAX;
+/// A word at the end of a place, seen while nobody points at that.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Yield {
+    pub of: usize,
+    pub r: Rect,
+    pub text: String,
+    pub style: TextStyle,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
@@ -614,6 +652,8 @@ pub struct Out {
     /// How far it is scrolled when it takes the place of another list.
     pub begin: f32,
     pub caret: Option<Rect>,
+    /// How late the field comes that it stands in.
+    pub caret_late: u16,
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,
     /// What lies under the chosen window of Alt+Tab. It glides as well.
@@ -669,6 +709,10 @@ pub struct Out {
     /// Live pictures of windows: whose, where, and their corners.
     pub thumbs: Vec<(isize, Rect, f32)>,
     pub reveals: Vec<Reveal>,
+    /// What makes room for them while they are seen.
+    pub yields: Vec<Yield>,
+    /// Butter that says how far a download is.
+    pub butter: Option<Butter>,
     /// Blocks of butter that show what they do.
     pub tiles: Vec<crate::block::Tile>,
     /// Where the row of copied things passes by.
@@ -924,6 +968,13 @@ impl<'a, 'p> Ui<'a, 'p> {
     pub fn plate(&mut self, key: impl Hash, r: Rect, radius: f32, color: Color) {
         self.sheet(key, r, radius, color, false);
     }
+    /// The same for one that grows out of something small, wherever on the page that was, and goes back into it.
+    pub fn grown(&mut self, key: impl Hash, r: Rect, radius: f32, color: Color) {
+        self.plate(key, r, radius, color);
+        if let Some(p) = self.out.plates.last_mut().filter(|_| self.staged) {
+            p.roams = true;
+        }
+    }
     fn sheet(&mut self, key: impl Hash, r: Rect, radius: f32, color: Color, loose: bool) {
         if !self.staged {
             return self.p.fill(r, radius, color);
@@ -931,7 +982,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         let radius = bent(radius, self.p.bend, r.w, r.h);
         // A rehearsal and the painting after it say the same.
         let key = self.name(key);
-        self.out.plates.push(Plate { key, r, radius, color, loose, with: self.with, home: None, pour: None, late: self.late });
+        self.out.plates.push(Plate { key, r, radius, color, loose, with: self.with, home: None, pour: None, roams: false, late: self.late });
     }
     /// How much there is of something, 0–1, in `r`. What is there but not worth a dot is one all the same. `key` has to be
     /// the same wherever it shows. `full`: see `Pour`.
@@ -1154,6 +1205,11 @@ impl<'a, 'p> Ui<'a, 'p> {
         let s = self.spot(r, placeholder, CARD, Act::Field(f));
         s.role = Role::Field;
         s.glow = None;
+        // A plus adds what was typed, like Enter. An input method has to finish its word first.
+        if glyph == Some(g::ADD) && self.st.drafts.get(&f).is_some_and(|t| !t.text.trim().is_empty() && !t.composing()) {
+            let side = r.h - 8.0;
+            self.spot(rect(r.x + 23.0, r.cy(), 0.0, 0.0).center(side, side), placeholder, side / 2.0, Act::Submit(f));
+        }
         self.edit(a, f, placeholder, size);
         self.end();
     }
@@ -1197,6 +1253,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.p.unclip();
         if on {
             self.out.caret = Some(rect(a.x + caret - shift, a.cy() - size * 0.7, 1.6, size * 1.4));
+            self.out.caret_late = self.late;
         }
     }
     /// The words of a field with several lines, broken as they are in `r`. Beyond the height of the field the caret stays in view.
@@ -1321,7 +1378,8 @@ pub fn draw_sprite(p: &Painter, c: &Palette, s: &Sprite, r: Rect) {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Small(b, _) => p.image_fit(b, r, 1.0),
         Drawn::Letter(n) => letter(p, c, n, r),
-        Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Dot(col, None) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Dot(_, Some(l)) => crate::progress::paint(p, c, *l, r),
         Drawn::Mark => logo::mark(p, c, r),
         Drawn::Packet(s) => crate::packet::portrait(p, c, r, *s),
         Drawn::Cover(k) => {
@@ -1357,4 +1415,64 @@ pub fn bytes(n: u64) -> String {
     };
     let s = if v >= 100.0 || u == "KB" { format!("{v:.0}") } else { format!("{v:.1}") };
     format!("{} {}", if smooth_core::i18n::decimal_comma() { s.replace('.', ",") } else { s }, smooth_core::i18n::tr(u))
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use smooth_core::edit::{Preedit, TextBox};
+    use windows::System::DispatcherQueueController;
+    use windows::Win32::System::WinRT::*;
+
+    /// Draws views out of sight, to see what they record.
+    pub struct Easel {
+        gfx: Rc<smooth_compose::Gfx>,
+        _queue: DispatcherQueueController,
+    }
+    impl Easel {
+        pub fn new() -> Self {
+            // The compositor wants a queue on its thread.
+            let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
+            let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
+            Self { gfx: smooth_compose::Gfx::new().unwrap(), _queue }
+        }
+        pub fn draw(&self, st: &State, ctx: Ctx, (w, h): (f32, f32), view: impl FnOnce(&mut Ui)) -> Out {
+            let mut out = Out::default();
+            let paint = |p: &mut Painter| {
+                p.inner(rect(0.0, 0.0, w, h), |p| {
+                    let mut ui = Ui::new(p, st, ctx);
+                    view(&mut ui);
+                    out = ui.out;
+                })
+            };
+            self.gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, paint).unwrap();
+            out
+        }
+    }
+    pub fn state() -> State {
+        State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 })
+    }
+    pub fn screen(h: f32) -> Ctx {
+        Ctx { docked: false, apps: 0, monitor: 0, w: 1920.0, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true }
+    }
+
+    #[test]
+    fn the_plus_adds_what_was_typed() {
+        let easel = Easel::new();
+        let mut st = state();
+        // Whether a click on the sign adds, and one on the text beside it.
+        let adds = |st: &State, glyph| {
+            let out = easel.draw(st, screen(1080.0), (300.0, 40.0), |ui| ui.field(rect(0.0, 0.0, 300.0, 40.0), Field::Calendar, "Add", Some(glyph), 13.0));
+            [23.0, 60.0].map(|x| out.spots.iter().rfind(|s| s.r.contains(x, 20.0)).is_some_and(|s| matches!(s.act, Act::Submit(Field::Calendar))))
+        };
+        assert_eq!(adds(&st, g::ADD), [false, false], "nothing to add yet");
+        st.drafts.insert(Field::Calendar, TextBox::new("  "));
+        assert_eq!(adds(&st, g::ADD), [false, false]);
+        st.drafts.insert(Field::Calendar, TextBox::new("lunch 13:00"));
+        assert_eq!(adds(&st, g::ADD), [true, false]);
+        assert_eq!(adds(&st, g::SEARCH), [false, false], "only a plus adds");
+        // An input method is not done with the word.
+        st.drafts.get_mut(&Field::Calendar).unwrap().preedit = Some(Preedit { text: "に".into(), cursor: 1 });
+        assert_eq!(adds(&st, g::ADD), [false, false]);
+    }
 }

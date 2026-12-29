@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! A picture of the bar that stays while one copy of the program makes way for the next. The windows of the old one go with it,
 //! and those of the new one need a moment, so without this the desktop would be seen in between.
 //!
@@ -21,7 +22,7 @@ const MOST: i32 = 300;
 
 /// Each data folder has its own.
 fn class() -> HSTRING {
-    HSTRING::from(format!("SmoothHold-{:016x}", crate::guard::fingerprint()))
+    HSTRING::from(format!("ButterSmoothHold-{:016x}", crate::guard::fingerprint()))
 }
 fn windows() -> Vec<HWND> {
     let (mut all, mut after, class) = (vec![], None, class());

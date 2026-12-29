@@ -67,6 +67,8 @@ pub fn weather(json: &str) -> Option<Weather> {
     let v: Value = serde_json::from_str(json).ok()?;
     let c = v.get("current")?;
     let f = |x: &Value| x.as_f64().unwrap_or(0.0) as f32;
+    // Where nobody knows one there is a `null`, and that is not zero degrees.
+    let degrees = |x: &Value| x.as_f64().map(|t| t as f32);
     let now = c["time"].as_str()?;
     let h = &v["hourly"];
     let hours = h["time"]
@@ -75,25 +77,32 @@ pub fn weather(json: &str) -> Option<Weather> {
         .enumerate()
         .filter(|(_, t)| t.as_str().is_some_and(|t| t >= now.get(..13).unwrap_or(now)))
         .take(24)
-        .filter_map(|(i, t)| Some((t.as_str()?.get(11..13)?.parse().ok()?, f(&h["temperature_2m"][i]), sky(h["weather_code"][i].as_i64()?), f(&h["precipitation_probability"][i]))))
+        .filter_map(|(i, t)| Some((t.as_str()?.get(11..13)?.parse().ok()?, degrees(&h["temperature_2m"][i])?, sky(h["weather_code"][i].as_i64()?), f(&h["precipitation_probability"][i]))))
         .collect();
     let d = &v["daily"];
     let days = d["time"]
         .as_array()?
         .iter()
         .enumerate()
-        .filter_map(|(i, t)| Some((Date::parse(t.as_str()?)?, f(&d["temperature_2m_min"][i]), f(&d["temperature_2m_max"][i]), sky(d["weather_code"][i].as_i64()?))))
+        .filter_map(|(i, t)| Some((Date::parse(t.as_str()?)?, degrees(&d["temperature_2m_min"][i])?, degrees(&d["temperature_2m_max"][i])?, sky(d["weather_code"][i].as_i64()?))))
         .collect();
     Some(Weather {
-        temp: f(&c["temperature_2m"]),
-        feels: f(&c["apparent_temperature"]),
-        wind: f(&c["wind_speed_10m"]),
-        humidity: f(&c["relative_humidity_2m"]),
+        temp: c["temperature_2m"].as_f64()? as f32,
+        feels: c["apparent_temperature"].as_f64()? as f32,
+        wind: c["wind_speed_10m"].as_f64()? as f32,
+        humidity: c["relative_humidity_2m"].as_f64()? as f32,
         sky: sky(c["weather_code"].as_i64()?),
         day: c["is_day"].as_i64() != Some(0),
         hours,
         days,
     })
+}
+
+/// The address to fetch a calendar from. `webcal` is what links call it that are meant for a calendar program.
+pub fn calendar(typed: &str) -> Option<String> {
+    let (scheme, rest) = typed.trim().split_once("://")?;
+    let secure = ["https", "webcal", "webcals"].iter().any(|s| scheme.eq_ignore_ascii_case(s));
+    (secure && !rest.is_empty()).then(|| format!("https://{rest}"))
 }
 
 /// The public contributions calendar of a GitHub profile: `(date, level 0-4, count)`, oldest first.
@@ -122,15 +131,28 @@ pub fn contributions(html: &str) -> Vec<(Date, u8, u32)> {
     out
 }
 
-/// `"key" "value"` pairs anywhere in a Valve KeyValues file.
-pub fn vdf<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
+/// `"key" "value"` pairs anywhere in a Valve KeyValues file. Quotes and backslashes in them come with a backslash.
+pub fn vdf(text: &str, key: &str) -> Vec<String> {
     text.lines()
         .filter_map(|l| {
-            let mut q = l.split('"');
-            q.next()?;
-            let k = q.next()?;
-            q.next()?;
-            let v = q.next()?;
+            let mut rest = l.chars();
+            // The next thing in quotes, as it was meant.
+            let mut quoted = || {
+                rest.find(|c| *c == '"')?;
+                let mut s = String::new();
+                loop {
+                    match rest.next()? {
+                        '"' => return Some(s),
+                        '\\' => match rest.next()? {
+                            c @ ('"' | '\\') => s.push(c),
+                            c => s.extend(['\\', c]),
+                        },
+                        c => s.push(c),
+                    }
+                }
+            };
+            let k = quoted()?;
+            let v = quoted()?;
             k.eq_ignore_ascii_case(key).then_some(v)
         })
         .collect()
@@ -139,6 +161,16 @@ pub fn vdf<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn calendar_addresses() {
+        for t in ["https://a.example/B.ics?k=C", "webcal://a.example/B.ics?k=C", "webcals://a.example/B.ics?k=C", "Webcal://a.example/B.ics?k=C", " HTTPS://a.example/B.ics?k=C "] {
+            assert_eq!(calendar(t).as_deref(), Some("https://a.example/B.ics?k=C"), "{t}");
+        }
+        assert_eq!(calendar("https://a.example/?next=webcal://b").as_deref(), Some("https://a.example/?next=webcal://b"));
+        for t in ["", "http://a.example/b.ics", "a.example/b.ics", "https://", "webcal:// ", "ftp://a.example"] {
+            assert_eq!(calendar(t), None, "{t}");
+        }
+    }
     #[test]
     fn picks_a_london() {
         let t = towns(
@@ -159,10 +191,44 @@ mod tests {
         assert!(weather("{}").is_none());
     }
     #[test]
+    fn what_nobody_knows_is_not_zero_degrees() {
+        let of = |now: &str| {
+            weather(&format!(
+                r#"{{"current":{{"time":"2026-07-24T10:15","temperature_2m":{now},"apparent_temperature":30,"relative_humidity_2m":40,"wind_speed_10m":3,"weather_code":0,"is_day":1}},
+                "hourly":{{"time":["2026-07-24T10:00","2026-07-24T11:00","2026-07-24T12:00"],"temperature_2m":[28.5,null,30],"weather_code":[0,0,0],"precipitation_probability":[null,0,5]}},
+                "daily":{{"time":["2026-07-24","2026-07-25","2026-07-26"],"weather_code":[0,0,0],"temperature_2m_max":[31,null,33],"temperature_2m_min":[18,17]}}}}"#
+            ))
+        };
+        let w = of("29").unwrap();
+        assert_eq!((w.temp, w.feels), (29.0, 30.0));
+        assert_eq!(w.hours.iter().map(|h| (h.0, h.1)).collect::<Vec<_>>(), [(10, 28.5), (12, 30.0)]);
+        assert_eq!(w.days.iter().map(|d| (d.0.d, d.1, d.2)).collect::<Vec<_>>(), [(24, 18.0, 31.0)]);
+        assert!(of("null").is_none());
+    }
+    #[test]
+    fn a_missing_observation_is_not_a_zero_reading() {
+        let mut data = serde_json::json!({
+            "current": {"time": "2026-12-24T11:15", "weather_code": 0, "temperature_2m": 0, "apparent_temperature": 0, "wind_speed_10m": 0, "relative_humidity_2m": 80},
+            "hourly": {"time": []},
+            "daily": {"time": []}
+        });
+        assert_eq!(weather(&data.to_string()).unwrap().temp, 0.0);
+        for field in ["temperature_2m", "apparent_temperature", "wind_speed_10m", "relative_humidity_2m"] {
+            let old = data["current"][field].take();
+            assert!(weather(&data.to_string()).is_none(), "{field}");
+            data["current"][field] = old;
+        }
+    }
+    #[test]
     fn reads_contributions() {
         let h = r#"<td data-date="2026-12-24" id="d-0-1" data-level="3" role="x"></td><td data-date="2026-12-23" id="d-0-0" data-level="0"></td>
           <tool-tip id="t1" for="d-0-1" x>13 contributions on December 24th.</tool-tip><tool-tip for="d-0-0">No contributions on December 23rd.</tool-tip>"#;
         assert_eq!(contributions(h), [(Date::new(2026, 12, 23), 0, 0), (Date::new(2026, 12, 24), 3, 13)]);
+    }
+    #[test]
+    fn steam_names_may_have_quotes() {
+        assert_eq!(vdf(r#""name" "The \"Best\" Game""#, "name"), [r#"The "Best" Game"#]);
+        assert_eq!(vdf(r#""path" "D:\\Games""#, "path"), [r"D:\Games"]);
     }
     #[test]
     fn reads_steam() {

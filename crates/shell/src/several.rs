@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Several screens with different bars, from the first picture to the last. Nothing of the real screens is touched: these
 //! are far away from them.
 //! `SMOOTH_HOME=<new folder> cargo test -p smooth-shell each_screen -- --ignored --nocapture`.

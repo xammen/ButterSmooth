@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Who is in the voice channel: the line to the Discord on this computer, over the pipe it has for other programs, and the key
 //! to it. One thread does it, and sleeps while there is no call. What is said and what it means is in `core/company.rs`.
 //!
@@ -302,7 +303,7 @@ struct Line {
 }
 
 fn target(client: &str) -> String {
-    format!("Smooth/Discord/{client}")
+    format!("ButterSmooth/Discord/{client}")
 }
 
 impl Line {
@@ -956,7 +957,7 @@ mod tests {
             let f = Fake {
                 play: Arc::new(Mutex::new(Play { piece: play.piece.max(1 << 16) * (play.piece == 0) as usize + play.piece, ..play })),
                 lines: Default::default(),
-                hosts: (format!("http://127.0.0.1:{}/token", door.local_addr().unwrap().port()), format!(r"\\.\pipe\smooth-test-{client}-")),
+                hosts: (format!("http://127.0.0.1:{}/token", door.local_addr().unwrap().port()), format!(r"\\.\pipe\buttersmooth-test-{client}-")),
                 client,
             };
             let p = f.play.clone();

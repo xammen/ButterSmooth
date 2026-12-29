@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! ChatGPT through the helper of OpenAI, with the account of the user: for plans that cannot be used directly. It is the part of
 //! Codex that is made to be built into other programs (`codex app-server`): it takes a line of JSON and answers with others.
 //! Here is what is said and what is made of the answers; who fetches and starts it is in `platform/helper.rs`.

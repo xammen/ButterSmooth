@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! L'anneau: sixty lines around the time. Each second lights another one, and with the new minute all of them go out.
 use super::round::{corners, round, sun};
 use super::strip::{Digits, HOURS, HOURS_12, MINUTES, SECONDS};

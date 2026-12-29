@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The large calendar, which grows out of the small month under the clock: a month or a week, the chosen day beside it, and
 //! one field to add to it in plain words. What can be done in it is in `crate::calendar`.
 use crate::calendar::{Diary, Drop};
@@ -822,7 +823,11 @@ fn under(st: &State, it: &Item) -> String {
 }
 fn more(st: &State, it: &Item) -> String {
     match it.id {
-        Id::Feed(i) => st.events[i].place.clone(),
+        Id::Feed(i) => {
+            let e = &st.events[i];
+            let strange = if e.unknown_zone.is_some() { tr("Time zone unknown") } else { "" };
+            [strange, &e.place].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+        }
         Id::Own(i) => {
             let e = &st.own[i];
             let end = if e.minutes > 0 && !e.all_day { tr("until {}").replace("{}", &st.clock(minutes(it.end))) } else { String::new() };
@@ -975,6 +980,11 @@ fn removals(st: &State, id: Id, day: Date) -> Vec<Choice> {
         _ => vec![del(tr("Delete"), None)],
     }
 }
+/// The meeting somebody can still go into.
+fn meeting(st: &State, i: usize) -> Option<&String> {
+    st.events.get(i).filter(|e| e.end.max(e.start) >= st.now)?.link.as_ref()
+}
+const JOIN: f32 = 32.0;
 /// What is written about an entry that is not one's own.
 fn facts(st: &State, i: usize) -> Vec<(char, String)> {
     let Some(e) = st.events.get(i) else { return vec![] };
@@ -993,7 +1003,10 @@ fn facts(st: &State, i: usize) -> Vec<(char, String)> {
         None => tr("From a calendar you follow, where it can be changed").into(),
     };
     let mut v = vec![(g::CLOCK, time)];
-    if !e.place.is_empty() {
+    if let Some(zone) = &e.unknown_zone {
+        v.push((g::GLOBE, tr("The calendar names the time zone “{}”, which Windows does not know. The time is the one written there.").replace("{}", zone)));
+    }
+    if !e.place.is_empty() && meeting(st, i).is_none_or(|_| !e.place.contains("://")) {
         v.push((g::PLACE, e.place.clone()));
     }
     v.push((g::LINK, from));
@@ -1007,7 +1020,7 @@ fn entry_height(st: &State, sh: &Shared, w: f32, id: Id) -> f32 {
         Id::Feed(i) => {
             let tall = |t: &str, size, weight| sh.measure(t, size, weight, Some(a.w)).1;
             let facts: f32 = facts(st, i).iter().map(|f| sh.measure(&f.1, 13.0, 400, Some(a.w - 26.0)).1.max(18.0) + 10.0).sum();
-            st.events.get(i).map_or(0.0, |e| tall(&e.title, 16.0, 600)) + 14.0 + facts + 8.0
+            st.events.get(i).map_or(0.0, |e| tall(&e.title, 16.0, 600)) + 14.0 + facts + 8.0 + if meeting(st, i).is_some() { JOIN + 14.0 } else { 0.0 }
         }
         _ => FIELD + 36.0,
     };
@@ -1041,6 +1054,12 @@ fn entry(ui: &mut Ui, a: Rect, id: Id, day: Date) {
                 a.cut_top(10.0);
             }
             a.cut_top(8.0);
+            if let Some(to) = meeting(st, i) {
+                let r = a.cut_top(JOIN);
+                let w = ui.p.measure(tr("Join"), 13.0, 600).ceil() + 52.0;
+                ui.button(rect(r.x, r.y, w, r.h), Some(g::VIDEO), tr("Join"), Kind::Primary, Act::Url(to.clone()));
+                a.cut_top(14.0);
+            }
             diary::feed_color(&st.cfg.feeds.colors, e.feed)
         }
         _ => {

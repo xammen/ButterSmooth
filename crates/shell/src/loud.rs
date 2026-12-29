@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The wheel over an app in the dock turns its volume. Windows is asked and told on the thread of the sound; what comes back is
 //! shown in the place of the music, or above the app if this bar has no music. Shortly after the last turn all is as before.
 use crate::app::{App, Tick};
@@ -25,7 +26,8 @@ pub struct Turned {
 pub fn who(st: &State, id: &str) -> Who {
     let (own, others): (Vec<_>, Vec<_>) = st.wins.iter().partition(|w| st.owner.get(&w.hwnd).is_some_and(|o| o == id));
     let of = |v: Vec<&smooth_platform::wins::Win>| {
-        let mut all: Vec<_> = v.into_iter().map(|w| (w.pid, w.exe.clone())).collect();
+        // Not yet known whose it is, and 0 is what the sounds of Windows itself go by.
+        let mut all: Vec<_> = v.into_iter().filter(|w| w.pid != 0).map(|w| (w.pid, w.exe.clone())).collect();
         all.sort();
         all.dedup();
         all

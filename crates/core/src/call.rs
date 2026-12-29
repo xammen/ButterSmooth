@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Is there a call in Discord, and since when? The sound system of Windows says who holds a microphone and who plays
 //! something, at no cost. That alone cannot tell a call from a test of the microphone or a video, so Discord is asked too, but
 //! only while there is something to be heard of it, and it goes without an answer.

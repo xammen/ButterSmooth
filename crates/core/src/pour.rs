@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The very first opening, as pictures: the block has landed on the taskbar and melts, the butter runs to both sides, sets, and has
 //! the shape and the colour of the bar. All of it is a function of the time, on a grid as coarse as the block is.
 //!

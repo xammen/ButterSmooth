@@ -1,4 +1,5 @@
 //! Where pictures come from. A key is an app id, a path, or one of these prefixes.
+use smooth_core::stash::is_far;
 use smooth_platform::image::Pixels;
 use smooth_platform::{apps, image, wins};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,9 @@ pub static MADE_UP: AtomicBool = AtomicBool::new(false);
 
 /// Pictures that came with notifications.
 pub const FACE: &str = "face:";
+
+/// The icon for files with this ending. No file is touched for it.
+pub const KIND: &str = "kind:";
 
 /// Pictures to look at closely: only a few of them are kept.
 pub const BIG: &str = "big:";
@@ -39,8 +43,21 @@ pub const TUBE: &str = "mark:youtube-music";
 /// Something somebody has put over Start.
 pub const BACK: &str = "back:";
 pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
+    // Of a file on another computer there is only the icon of its kind: that needs no question over there.
+    let file = ["preview:", BIG, CARD_PICTURE, LARGE, FACE].iter().find_map(|p| key.strip_prefix(p));
+    if file.is_some_and(is_far) {
+        return None;
+    }
+    if window.is_none() && is_far(key) {
+        return apps::kind_icon(key);
+    }
     if let Some(p) = MADE_UP.load(Relaxed).then(|| crate::stand::of(key)).flatten() {
         return Some(p);
+    }
+    let ours = crate::pictures::ours();
+    if let Some(p) = file.filter(|p| ours.has(p)) {
+        let size = [("preview:", 256), (BIG, crate::jobs::BIG), (CARD_PICTURE, 640), (LARGE, 1280), (FACE, 128)];
+        return ours.show(p, size.iter().find(|s| key.starts_with(s.0))?.1);
     }
     if let Some(p) = key.strip_prefix("preview:") {
         return apps::preview(p, 256);
@@ -62,6 +79,9 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     }
     if let Some(p) = key.strip_prefix(FACE) {
         return image::load(p, 128).ok();
+    }
+    if let Some(k) = key.strip_prefix(KIND) {
+        return smooth_platform::downloads::icon(k, SIZE.load(Relaxed).max(48));
     }
     if let Some(url) = key.strip_prefix(COVER) {
         if smooth_core::tube::picture(url) {
@@ -104,7 +124,7 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     }
     // Without an icon in the program Windows would only give a blank one.
     let own = window.filter(|_| ext == "exe" && !apps::has_icon(key)).and_then(wins::icon);
-    own.or_else(|| apps::icon(key, SIZE.load(Relaxed))).or_else(|| apps::sender_icon(key))
+    own.or_else(|| apps::icon(key, SIZE.load(Relaxed))).or_else(|| apps::sender_icon(key)).or_else(|| window.and_then(wins::icon))
 }
 
 /// A star at dusk, in big pixels.
@@ -206,10 +226,21 @@ pub fn tidy(pins: &[smooth_core::config::Pin]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Nobody answers at that address, and Windows would try for many seconds.
+    #[test]
+    fn no_question_goes_to_another_computer() {
+        let far = r"\\192.0.2.1\share\holiday.png";
+        let begun = std::time::Instant::now();
+        for of in ["preview:", BIG, CARD_PICTURE, LARGE, FACE] {
+            assert!(load(&format!("{of}{far}"), None).is_none());
+        }
+        assert!(load(far, None).is_some(), "the icon of pictures");
+        assert!(begun.elapsed() < std::time::Duration::from_secs(2), "{:?}", begun.elapsed());
+    }
     #[test]
     fn the_picture_of_a_pinned_playlist_is_fetched_once() {
         unsafe { windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED).unwrap() };
-        let dir = std::env::temp_dir().join(format!("smooth-covers-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("buttersmooth-covers-{}", std::process::id()));
         let asked = std::cell::Cell::new(0);
         let png = |_: &str| {
             asked.set(asked.get() + 1);

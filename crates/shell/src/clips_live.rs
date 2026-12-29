@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The row of copied things in the whole program, on a desktop nobody sees, with the keys, the mouse and the wheel.
 //! `SMOOTH_HOME=<new folder> cargo test -p smooth-shell a_hand_and_the_keys_in_the_row -- --ignored --nocapture`.
 use crate::app::{file, App, Run, Tick};
@@ -45,12 +46,10 @@ fn open(a: &App) -> bool {
     a.panel() == Some(&What::Clips)
 }
 
-#[test]
-#[ignore = "needs a desktop"]
-fn a_hand_and_the_keys_in_the_row() {
-    let Some(_) = std::env::var_os("SMOOTH_HOME") else { return };
-    let _queue = unsafe {
-        let desk = CreateDesktopW(w!("SmoothClips"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+/// The whole program on a desktop of its own, as long as what comes with it is there.
+fn begin() -> (App, impl Sized) {
+    let queue = unsafe {
+        let desk = CreateDesktopW(w!("ButterSmoothClips"), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
         assert!(!desk.is_invalid() && SetThreadDesktop(desk).as_bool());
         RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
         CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
@@ -62,7 +61,69 @@ fn a_hand_and_the_keys_in_the_row() {
     (c.ai.t3, c.ai.codex, c.look.glass) = (false, false, Glass::Solid);
     c.bar.order = vec![Island::Apps, Island::Clips, Island::Status];
     c.save(&file("config.toml")).unwrap();
-    let mut a = App::new(Run { trial: true, hands_off: true, screens: 0, ..Default::default() }).unwrap();
+    (App::new(Run { trial: true, hands_off: true, screens: 0, ..Default::default() }).unwrap(), queue)
+}
+
+/// The clipboard itself is not touched: automatic checks leave it alone.
+/// `SMOOTH_HOME=<new folder> cargo test -p smooth-shell a_password_stays_behind -- --ignored --nocapture`
+#[test]
+#[ignore = "needs a desktop"]
+fn a_password_stays_behind_its_dots() {
+    let Some(_) = std::env::var_os("SMOOTH_HOME") else { return };
+    let (mut a, _queue) = begin();
+    a.run_for(1200);
+    a.st.cfg.feeds.clipboard = true;
+    for t in ["Bonjour", "kT7#wZ4&nBq9$Lx2"] {
+        a.copied(Copied { source: None, kind: StashKind::Text(t.into()), picture: None, small: None });
+    }
+    a.st.cfg.feeds.clipboard = false;
+    let id = a.st.stash.items[0].id;
+    let name = |a: &App| crate::views::clips::spots(&a.st)[0].label.clone();
+    a.open(What::Clips, None, None);
+    a.run_for(500);
+    assert!(name(&a).starts_with("kT7•") && !name(&a).contains("wZ4"), "{}", name(&a));
+    // The eye, and closed again.
+    assert!(a.clips_key(VK_E, true));
+    a.run_for(300);
+    assert!(name(&a).starts_with("kT7#wZ4&nBq9$Lx2"));
+    a.close(false);
+    a.run_for(300);
+    a.open(What::Clips, None, None);
+    a.run_for(500);
+    assert!(!name(&a).contains("wZ4"), "it is covered again");
+    // Typed letter by letter it does not give itself away.
+    write(&mut a, "wz4");
+    assert!(a.st.clips.is_empty());
+    a.close(false);
+    a.open(What::Clips, None, None);
+    a.run_for(300);
+    // Used with another one, both together are no less private.
+    a.st.picked = a.st.clips.clone();
+    a.copy_picked();
+    a.run_for(300);
+    assert!(a.st.stash.items.len() == 3 && a.st.stash.items[0].private() && !a.st.stash.items[0].line().contains("wZ4"));
+    // Somebody knows better, and later changes their mind.
+    a.say_secret(id, false);
+    assert!(a.st.stash.get(id).unwrap().line().contains("wZ4"));
+    a.say_secret(id, true);
+    // Nothing waits as long as they stay for good, and one timer does when they do not.
+    assert!(!a.waiting(Tick::Secrets));
+    a.set(|c| c.feeds.forget = smooth_core::config::Forget::Hour);
+    a.run_for(100);
+    assert!(a.waiting(Tick::Secrets) && a.st.stash.items.len() == 3);
+    a.st.stash.items.iter_mut().for_each(|i| i.at -= 3600);
+    a.st.stash.items[0].pinned = true;
+    a.after(Tick::Secrets, 0);
+    a.run_for(200);
+    assert!(a.st.stash.get(id).is_none() && a.st.stash.items.len() == 2, "what is pinned stays, and what is no password");
+    assert!(!a.waiting(Tick::Secrets));
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_hand_and_the_keys_in_the_row() {
+    let Some(_) = std::env::var_os("SMOOTH_HOME") else { return };
+    let (mut a, _queue) = begin();
     a.timers.retain(|t| matches!(t.0, Tick::Minute | Tick::Look));
     crate::render::messy(&mut a.st);
     a.run_for(1200);

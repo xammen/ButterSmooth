@@ -1,4 +1,5 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
+pub mod arrivals;
 pub mod band;
 pub mod bar;
 pub mod begin;
@@ -10,17 +11,20 @@ pub mod connect;
 pub mod controls;
 pub mod crop;
 pub mod desk;
+pub mod emoji;
 pub mod home;
 pub mod inbox;
 pub mod layouts;
 pub mod level;
 pub mod limits;
+pub mod links;
 pub mod lyrics;
 pub mod mail;
 pub mod menu;
 pub mod mixer;
 pub mod notes;
 pub mod overview;
+pub mod pins;
 pub mod player;
 pub mod programs;
 pub mod quick;
@@ -34,6 +38,7 @@ pub mod spotify;
 pub mod start;
 pub mod switcher;
 pub mod themes;
+pub mod tiles;
 pub mod timer;
 pub mod trumpet;
 pub mod tube;
@@ -66,6 +71,8 @@ pub mod topic {
     pub const LIMITS: u32 = 1 << 15;
     pub const GITHUB: u32 = 1 << 16;
     pub const SCREEN: u32 = 1 << 17;
+    /// The language of the keyboard. No bit is left for it, so the screen time is painted along with it.
+    pub const KEYBOARD: u32 = SCREEN;
     pub const WALL: u32 = 1 << 18;
     pub const EDIT: u32 = 1 << 19;
     pub const PRIVACY: u32 = 1 << 20;
@@ -114,10 +121,12 @@ pub fn title(st: &State, w: &What) -> String {
         What::Switch | What::Overview => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(Menu::Places(who)) => trumpet::list_name(st, who.as_deref()),
+        What::Menu(Menu::Keyboard) => tr("Keyboard language").into(),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
         What::Packet => st.update.tells().map_or(String::new(), |(a, b)| format!("{a}\n{b}")),
         What::Level => st.level.as_ref().map_or(String::new(), |l| st.app_name(&l.app)),
+        What::Arrival(id) => st.arrivals.shelf.get(*id).map_or(tr("Downloads").into(), |a| smooth_core::arrivals::plain(&a.name)),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
     }
 }
@@ -130,9 +139,11 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Status) => PILL | UPDATE | TIMER | NOTES | ICONS | VIEW | CLOCK | AGENDA | LISTS | PRIVACY,
         What::Island(I::System) => PILL | VIEW | NET | SOUND | POWER | WEATHER | PRIVACY,
         What::Island(I::Tray) => TRAY | ICONS,
+        What::Island(I::Parcel) => PLACES | ICONS,
         What::Island(I::Tools | I::Start) => VIEW,
         What::Island(I::Discord) => PLAYERS | CLOCK | APPS | VIEW,
         What::Island(I::ShowDesktop | I::Clips) => 0,
+        What::Island(I::Keyboard) => KEYBOARD,
         What::Island(I::Chat) => VIEW,
         What::Island(I::Spaces) => LISTS,
         What::Island(I::Mail) => PILL | VIEW | CLOCK | PRIVACY,
@@ -164,17 +175,19 @@ pub fn topics(w: &What) -> u32 {
         What::Shot => PILL | LISTS | ICONS | VIEW,
         What::Update => UPDATE | VIEW,
         What::Switch | What::Overview => VIEW | ICONS | APPS,
-        What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
+        What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER | CLOCK,
         What::Weather => WEATHER,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
         What::Menu(Menu::Places(_)) => VIEW | SOUND,
+        What::Menu(Menu::Keyboard) => VIEW | KEYBOARD,
         What::Menu(_) => VIEW | PLACES,
         What::Tip(_) => 0,
         What::Packet => UPDATE,
         What::Level => ICONS,
         What::Desk => VIEW | ICONS,
         What::Settings(_) => VIEW | PLACES | EDIT | ICONS | UPDATE | SONGS | WALL,
+        What::Arrival(_) => PLACES | ICONS,
         What::Welcome(_) => VIEW | PLACES | APPS | ICONS | WALL,
     }
 }
@@ -220,6 +233,7 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Timer => (format!("timer{}", st.timer.is_some()), String::new()),
         What::Chat => chat::key(st),
         What::Mail => ("mail".into(), inbox::key(st)),
+        What::Clips if st.emoji.on => ("clips".into(), "emojis".into()),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
@@ -257,7 +271,7 @@ pub fn key_on(st: &State, ctx: &Ctx, w: &What) -> Key {
         if *i == smooth_core::config::Island::Status {
             // What goes on beside the clock comes and goes, and with it every place there gets another number.
             let chips: Vec<_> = bar::shown(st, *ctx).into_iter().map(|t| bar::about(st, t)).collect();
-            k.content = format!("{chips:?}{:?}{}{}{:?}{}", ctx.room, st.volume_shown(), st.bell(), st.beside_clock(ctx.monitor), st.sign_on(ctx.monitor).is_some());
+            k.content = format!("{chips:?}{:?}{}{}{}{:?}{}", ctx.room, st.awake.is_some(), st.volume_shown(), st.bell(), st.beside_clock(ctx.monitor), st.sign_on(ctx.monitor).is_some());
         }
         if *i == smooth_core::config::Island::System {
             k.content = format!("{}{}", st.volume_shown(), st.weather.is_some());
@@ -289,7 +303,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home if st.cal.big => calendar::size(st, ctx),
         What::Home => home::size(st, ctx),
-        What::Notes => notes::size(st, ctx),
+        What::Notes => notes::size(st, sh, ctx),
         What::Timer => timer::size(st, ctx),
         What::Mail => inbox::size(st, sh, ctx),
         What::Player if st.web_guide.is_some() => tube::size(st, sh, ctx),
@@ -321,6 +335,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Settings(_) => (settings::W.min(ctx.w), settings::H.min(ctx.h)),
         What::Desk => desk::SIZE,
         What::Welcome(n) => welcome::size(st, sh, ctx, *n),
+        What::Arrival(_) => arrivals::HELD,
     }
 }
 
@@ -335,7 +350,7 @@ pub fn flows(a: &What, b: &What) -> bool {
 /// and what is shown while keys are held must be there at once.
 pub fn stages(w: &What) -> bool {
     use smooth_core::config::Island;
-    matches!(w, What::Island(Island::Status | Island::System | Island::Discord | Island::Spaces | Island::Mail | Island::Trumpet))
+    matches!(w, What::Island(Island::Status | Island::System | Island::Discord | Island::Spaces | Island::Mail | Island::Trumpet | Island::Keyboard | Island::Parcel))
         || !matches!(w, What::Island(_) | What::Tip(_) | What::Level | What::Switch | What::Overview | What::Carried(_))
 }
 /// The same as it is now on one screen: whoever stands in the place of the music moves part by part.
@@ -345,7 +360,8 @@ pub fn staged(st: &State, ctx: &Ctx, w: &What) -> bool {
 /// How a change on it shows. The settings are a window to read and work in, the others are small and come and go.
 pub fn manner(m: smooth_motion::Motion, w: &What) -> smooth_motion::Manner {
     use smooth_motion::Register;
-    if matches!(w, What::Island(_)) {
+    // Below a notification that unfolds the others make room first, as in the bar.
+    if matches!(w, What::Island(_) | What::Notes) {
         return m.row();
     }
     m.manner(if matches!(w, What::Settings(_)) { Register::Quiet } else { Register::Lively })
@@ -387,6 +403,7 @@ pub fn radius(c: &Palette, w: &What, h: f32) -> f32 {
         What::Carried(_) => smooth_core::previews::CARD,
         What::Tip(_) | What::Packet => 11.0,
         What::Level => h / 2.0,
+        What::Arrival(_) => arrivals::HELD_ROUND.min(h / 2.0) + bend,
         // Windows rounds the corners of its windows.
         What::Settings(_) => 1.0,
         w if *w == crate::trumpet::PANEL => trumpet::ROUND + bend,
@@ -448,6 +465,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Settings(p) => settings::draw(ui, *p),
         What::Desk => desk::alone(ui),
         What::Welcome(n) => welcome::draw(ui, *n),
+        What::Arrival(id) => arrivals::draw(ui, *id),
     }
 }
 
@@ -461,6 +479,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Mail => inbox::body(ui),
         What::Start => start::body(ui),
         What::Chat => chat::body(ui),
+        What::Clips if ui.st.emoji.on => emoji::body(ui),
         What::Player if ui.st.web_guide.is_some() => {}
         What::Player if ui.st.lyrics.open => lyrics::body(ui),
         What::Player => spotify::body(ui),
@@ -537,7 +556,7 @@ mod tests {
     }
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 };
         let mut st = State::new(Default::default(), look);
         let home = key(&st, &What::Home);
         (st.cal.chosen, st.day) = (true, st.day.add(3));
@@ -552,7 +571,7 @@ mod tests {
     }
     #[test]
     fn the_buttons_of_the_music_stay_where_they_are() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 };
         let mut st = State::new(Default::default(), look);
         let track = |title: &str, playing| smooth_platform::media::Track {
             key: 1,
@@ -592,7 +611,7 @@ mod tests {
     #[test]
     fn a_complaint_about_a_field_does_not_move_the_page() {
         use smooth_core::guide::{Guide, Provider, Step, Trouble};
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 };
         let mut st = State::new(Default::default(), look);
         let mut at = |step, trouble| {
             let mut g = Guide::new(Provider::Gmail);

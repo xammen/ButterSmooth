@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The timer: what is left of the one that runs, and what comes after it, or how long another one could be. It opens from the
 //! panel of the clock, and from its place beside the clock, where it can be seen for as long as it runs.
 use crate::state::*;

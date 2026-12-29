@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Signing in to ask somebody: with a ChatGPT account, directly or through the helper program of OpenAI, or with one at
 //! OpenRouter. Here is what is said to them and what their answers mean; who goes online is `platform/accounts.rs`.
 //!

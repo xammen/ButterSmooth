@@ -63,6 +63,18 @@ The shadow is a picture in nine parts, painted from two blurs: light from above 
 fifth, and has no end that could be seen. There is one picture for each corner (`glass::Shadows`), measured from the very outline of the glass,
 because the shadow of other corners is dark in these. What has joined the edge of the screen has none.
 
+How dark it is depends on three things (`Overlay::shadow`): the theme, which gives light glass little more than half of it, the choice in the settings (normal, soft, none), and the edge. At
+the top the shadow falls on the windows below it, often on a white page, where it was a dark band along the whole bar. There it has six tenths. Without any shadow light glass gets a dark
+hairline for a rim, for on a white window nothing else says where it ends.
+
+**How clear it is** is one slider from opaque to clear (`Look::clear`), which sets the kind of the background, its strength (`tint`) and whether the solid bar is of glass, too (`bar_clear`).
+The bar is opaque as it comes. Tint alone cannot go far: over a white window butter as it comes is at the very limit of what can be read. So below that a curve takes back what is behind the
+glass (`Veil`: `low + reach × v ^ bend` for each channel). How far is worked out from the colours of the theme (`theme::veil`), for the worst that can be there, so no wallpaper has to be looked at and
+nothing changes while windows move. It bends, because a straight line would be the same as more tint. For the live backdrop it is one more step in the effect that is there anyway, for the
+picture of the wallpaper a table when that is laid down. Where a theme needs none, the effect is the same as before; of all themes as they come only the dark Frost gets one.
+`clear_glass_can_be_read_over_anything` tries every theme, strength and side over 125 colours, and `reel::clear` shows that the compositor makes the same of it.
+Windows comes first: without its transparency effects, over a remote connection and on battery saver everything is opaque (`State::may_shine`), and the settings say so in place of the slider.
+
 The live backdrop shows what is behind the *window*, never the glass below in the same window. So a menu, which opens over panels, has a second
 blur between backdrop and tint that takes care of those (`Glass::over`).
 
@@ -163,7 +175,42 @@ it: one property holds the value, and the sweep of the ring, the clip of the bar
 **From one layout to the next** the panel takes its size and the tiles go along; all else fades in its place. Rows of a list that became
 the gauges would cross each other on their way: one thing moves. The names of the parts carry the layout for that.
 
+**The screen stays on** (`shell/awake.rs`) for an hour or until somebody has enough of it, by a line of its own under the switches of every layout: a ninth tile would have begun
+a new row, and could not say how long is left. Windows is asked with a power request (`power::Awake`), for the screens and against sleep. It belongs to the process, so it is gone
+with it, however that ends. There is one appointment, the end; the minutes that are left come along with those of the clock, and only while the panel is open. On the bar it
+is a quiet cup beside the network, or beside the clock where there is no such widget. The end is a time on the clock of the world, so sleep does not put it off. When a copy hands over it leaves
+`awake.json`, which only a copy that takes over believes: after a normal start nothing is kept on that nobody asked for that day.
+
 The ruler gives each line a letter. It is taken from the word in the language in use, and the first line that can have it gets it.
+
+### VPN, hotspot, wireless, headphones
+
+**The page does not grow.** There are at most eight small tiles, chosen in Settings › Appearance, and without a choice they are the eight that were
+always there. VPN, hotspot and the switch for the radios can be among them; on the page of the network they always are, so nobody has to choose
+one to find it. A tile is there only if the PC has the thing, and one that cannot show takes none of the eight places.
+
+**Windows asks for passwords, never we.** A VPN that needs a sign-in or a second step comes back with an error for that, and then the page of
+Windows opens, but only while somebody is still looking at ours. Programs like Proton or Tailscale are not named: Windows shows their adapters,
+and whether one of those is a VPN would be a guess.
+
+**What is called airplane mode is Windows' own.** There is no public way to switch it, only a private interface. Its state
+can be read and followed, so the key of a laptop shows here at once, and the tile then leads to the page of Windows. Our switch turns off every
+radio through `Windows.Devices.Radios` and says exactly that. Which ones were on is written down first, so a restart in between does not leave
+somebody without Wi-Fi. It does not turn on what was off before.
+
+**Energy saver is only told, not switched.** The one way without admin rights is to change the battery level at which the power plan begins to save,
+and that would be left behind in the plan.
+
+**The password of the hotspot** is read when somebody asks for it and forgotten when they leave the page, also if it arrives after that. Windows tells
+nobody when a guest comes or goes. The number is read when the page opens, after a change and with the button, never by a clock.
+
+**Connecting headphones is the driver's work.** Opening a link to a paired device, as is often advised, connects it for a moment and lets it go.
+The sound driver of the device has a call of its own for it (`KSPROPERTY_ONESHOT_RECONNECT`), the same that Windows uses. It answers before
+anything has happened, so the row counts what Windows says about the device in the following seconds, and says so if nothing came. A controller has no
+such driver: its link can be cut, and only its own button brings it back, so there is a switch only while it is connected. Mice, keyboards and
+phones have none, for switching off the mouse one is holding helps nobody.
+
+`links::System` has a stand-in in the tests, and a guest (`SMOOTH_GUEST`) switches nothing for real.
 
 ## Previews of windows
 
@@ -334,11 +381,15 @@ after the song in the wide widget lie inside the glass (`Drawn::inside`). Its co
 Every size of the music has these same parts, so another size is no other page. Players tell a song in
 pieces, so `core/songs.rs` holds the last one until title and picture are both there, 450 ms at most.
 
-**Which player is shown** is up to `core/players.rs`, not to the "current session" of Windows, which changes with every advert. Smooth looks at all
+A player that hangs, or that Windows has put to sleep, never answers. All of them are asked on one thread, so each question has four seconds
+(`media::within`), and the others go on. An output that comes back under the name it had is another object to Windows, and the old one says
+nothing any more: it is asked whether it still answers before it is taken for the same (`audio::anew`).
+
+**Which player is shown** is up to `core/players.rs`, not to the "current session" of Windows, which changes with every advert. ButterSmooth looks at all
 sessions and knows each by a key that stays. The rules, in this order:
 
 1. A player somebody chose stays until its session ends, whatever else plays. "Always the one that plays" in the menu undoes that. A song started from
-   Smooth is no such choice, but its player is taken at once.
+   ButterSmooth is no such choice, but its player is taken at once.
 2. The only one that plays is shown. If the shown one is paused, another that starts must play for 3 s and the pause be 5 s old; if the shown
    one still plays, another that starts later needs 8 s. So a preview, an advert and a short pause take nothing over.
 3. If nothing plays, what was shown stays. A gap of 2 s between songs is no new start, and a session that vanishes keeps its place for 1.2 s:
@@ -444,8 +495,9 @@ How it works, for those who change it:
   after, a strip at a time, then the tiles, the gallery and the clock that lie on it (`Body::rest`), one tile and one slide in each. The wait before they come to light counts from when the page set
   out, so they come together, however long they took to paint. A sheet that is still empty is nobody else's picture.
 - A strip with things on it that take long, such as the screens with their bars, says where they are (`Out::heavy`). It is painted in columns then, one of them in each turn.
-- Two things take the system far longer than they look. A symbol of several colours, such as the weather, takes as long as fifteen words, each time: `Painter::symbol` paints it once and
-  keeps it. And the smaller a picture is seen, the longer it takes: an icon two pixels wide takes longer than on the bar. `Bitmap::less` halves it first, once, and only what
+- Two things take the system far longer than they look. A symbol of several colours, such as the weather, takes as long as fifteen words, each time: `Painter::symbols` paints it once and
+  keeps it, and so any line that has some in it: fourteen subjects of letters with one each took 55 ms every time, and take 1.4 from the second on. What was not asked for the longest goes, so that
+  all of them together stay under 8 MB, and all go once nothing is open. And the smaller a picture is seen, the longer it takes: an icon two pixels wide takes longer than on the bar. `Bitmap::less` halves it first, once, and only what
   is seen at an eighth of its size or less. Everything else is painted as it always was.
 - The device paints on the processor with threads of its own, and even a small picture wakes them. It could do without them
   (`D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS`), which saves about 1 ms a second of an evening. But then the thread of the interface fills all pixels alone, and the pages
@@ -522,6 +574,16 @@ for screen readers → wait
 
 A window procedure only writes down what happened. Nothing re-enters the program halfway through a change, which is what makes one
 mutable `App` possible without locks.
+
+**Nothing here asks another process without an end.** Windows, Explorer, the clipboard, Credential Manager and other programs' windows may all hang. Whoever wants to know something at a click asks
+through `shell/later.rs`: the answer is there within 30 ms while a panel opens, or 100 ms at a click, as it nearly always is, and is used in the same picture. Otherwise the panel opens without it, and what comes
+later is taken up then (`platform/patience.rs`). What nobody waits for goes to a thread at once. What we copy is written by a thread too (`clipboard::write`), with one try after the other while somebody holds the clipboard.
+
+`platform/asks.rs` watches over that in debug builds and tests. It puts itself before the few doors in `ntdll` and `win32u` through which a thread waits for another process, in our own process only, and notes
+who was asked on the interface thread, by whom and for how long. `the_interface_asks_nobody` goes through all panels with it. Services of Windows itself are let through (fonts, the session, the text
+services): no window can be painted without them.
+
+What comes again at rest, the look around, the measuring and the files of the agents, comes at one beat (`App::on_beat`), so the interface wakes up once for all of it.
 
 Four things learned the hard way:
 
@@ -645,7 +707,7 @@ bar as always, and what is on its way goes on. What arrives late waits until the
 
 ### From one copy to the next
 
-A restart and an update never leave a moment without a bar. `smooth --take-over [--try]` starts the next copy beside the one that runs, and `update::take_over(exe, args)`
+A restart and an update never leave a moment without a bar. `ButterSmooth --take-over [--try]` starts the next copy beside the one that runs, and `update::take_over(exe, args)`
 does that from inside: **the one way to restart, whatever for**. It can be called from the running copy itself, returns at once, and needs no waiting for the old process.
 Without a running copy it is an ordinary start. In `shell/heir.rs` is who does what:
 
@@ -658,7 +720,7 @@ Without a running copy it is an ordinary start. In `shell/heir.rs` is who does w
 5. The one before fades away under it and ends with 102. If the settings were in front, they are again.
 
 Until the last step the one before still has everything it needs to go on, and does so if the next one ends, or is not ready 15 s after step 1: then it is ended. After an update
-`smooth.old.exe --handover` then puts the files back. The two may be of different versions, so the messages of `heir.rs` and `keeper.rs` keep their numbers and meaning for good. The
+`ButterSmooth.old.exe --handover` then puts the files back. The two may be of different versions, so the messages of `heir.rs` and `keeper.rs` keep their numbers and meaning for good. The
 list of icons has a number of its own, and who cannot read it asks all programs.
 
 The copy that goes gives way to all others from the moment it fades (`util::last_in_line`).
@@ -673,7 +735,7 @@ Beside a game or a program against cheating it says so, and leaves `hooks` out.
 windows Explorer knows are not those of the bar: the guard makes them, hidden, and passes on what Explorer says about them (`platform/keeper.rs`). It stays while copies come and go, and
 watches over whichever is there. The next copy finds a strip just where it wants one and only writes itself down as its owner. Nothing is asked of Explorer. That
 is so after a crash as well. If Explorer gives no room to such a window for two seconds, or there is no guard, the window of the bar stands for itself, as it always did before.
-As the guard may be older than the program, Windows keeps the file it was started from. An update moves that out of the way as `smooth.old1.exe` and so on, and it is deleted once it is free.
+As the guard may be older than the program, Windows keeps the file it was started from. An update moves that out of the way as `ButterSmooth.old1.exe` and so on, and it is deleted once it is free.
 
 A copy from before all this, and `--make-way`, go the old way: that copy ends with 102 and leaves the taskbar hidden, and the guard
 waits up to eight seconds for the next copy before it gives the taskbar back. After a crash it starts that copy itself. Its strips go
@@ -742,6 +804,9 @@ not return within the time Windows allows, it would be removed without notice, s
 its idea of the held keys with the real one, since key releases disappear behind the lock screen and administrator prompts. And a release always
 goes where its press went: if Windows saw Ctrl go down and not come up, it would stay down for every program.
 
+If Windows takes the hook away after all, nobody is told (`keys/doubt.rs`). So now and then, and after a sleep and an unlock, raw input listens until the next key: if the hook hears that one too, all is
+well, and nobody listens any more. No key is sent to find out. The new hook is set before the old one goes, and only while no key is down, or a release would be taken for something else.
+
 Whether windows are being switched is for the hook to say, not for the shell, which may be busy painting: two quick Alt+Tabs can be over before
 it has looked at the first. The windows follow `core/switch.rs`: by last use, and only shown when Alt is held for 80 ms or Tab
 comes twice. So a quick press shows nothing at all. With Alt+Tab left to Windows, the hook lets all of it through.
@@ -749,6 +814,11 @@ comes twice. So a quick press shows nothing at all. With Alt+Tab left to Windows
 **Alt+Tab is one choice in two places** (`overlay/switch.rs`): pictures in the middle of the screen (`views/overview.rs`, `overlay/centre.rs`) and a row in the
 bar (`views/switcher.rs`), on the screen with the window in front. Both are drawn from `State::switch` and `State::selected`, so they cannot disagree, and
 both have the same order: by last use, and the window in use at the end (`switch::away`). One Tab is one to the right in both. Up and down go by the rows of the pictures.
+
+**One screen only** (`general.alt_tab_of`): the screen is that of the window in front, or of the pointer if there is none, and is decided once, at the first Tab
+(`State::switch_at`), for the list and for the place. The windows are put in order before those of other screens are left out, since `Recent` forgets what it is
+not told of. A screen without windows says so instead of offering those of another one, and the bar makes no room. If the front window is on a screen without a bar there is nothing of
+ours to show them on: they are still its windows, but on the screen with the pointer. When the screens change while Alt is held the choice is dropped, and letting go leads nowhere.
 
 The pictures (`core/overview.rs`) keep the proportions of their windows, fill their rows from edge to edge, and get smaller from row to row. Nothing moves while Alt is
 held, except when a window is closed. The title stands once, at the foot of the panel and always at the same place; twice it was only noise. The others are a little darker than
@@ -773,9 +843,16 @@ and can be switched to (`wins::activate`).
 `shell/switching.rs` tries all of this with windows of its own on a desktop nobody sees, measures it from the key to the compositor, and films it.
 
 Windows opens its own Start when Win is released and no other key came in between, so a key without a meaning is slipped in. While some games
-run, even minimised, Windows takes no keys from other programs. That is tried out at every press of Win. If it fails, Windows never hears
-that Win is down, and what it would have done with Win+E and the like is done by the shell (`Key::Native`). In a game only Win on its own and Alt+Tab
-are taken, everything else stays with Windows.
+run, even minimised, Windows takes no keys from other programs. That is tried out when Win goes down in a game, and outside of one once Windows
+has refused a key, until it takes one again. Not at every press: other programs see that key too, and Telegram lost the next letter over it. Never with
+Ctrl, Alt or Shift, since Ctrl+Win is what one holds to dictate: in a game the answer of the last time counts then. If it fails, Windows never hears that Win is down, and what it would have done with Win+E and the like is done by the shell (`Key::Native`). In a game only
+Win on its own and Alt+Tab are taken, everything else stays with Windows.
+
+The hook hears nothing at all while a program that runs as administrator is in front, and some games have the same effect. There Windows opens its own
+Start, whatever we do. But it also tells everybody which window comes to the front. When that is its Start, and the key is ours, theirs is closed with the
+command its button has, and ours opens (`shell/theirs.rs`). While theirs is open, Windows gives the keyboard to nobody else, so it has to go first. If
+ours was open already, the key was meant to close it, and it stays closed. Whoever chooses the Start of Windows in our menu keeps it. Win+E and the like, and
+Alt+Tab, are left to Windows there.
 
 Not everything that changes the volume is a key. A gesture on the touchpad goes straight to Explorer, which shows its bubble. When that window
 appears and the volume changes at the same moment, the window is hidden and the volume shows beside the clock instead (`core/bubble.rs`). One without the
@@ -788,6 +865,44 @@ but takes that right back at the next key, and the release of Enter is one. A br
 lie on top without the keyboard. So whoever starts something says so (`App::expect`), and the first window that is new, or that flashes because it may
 not come forward, is brought to the front by us. If the keyboard has moved on in the meantime, nothing happens. If no window comes, the keyboard
 goes back to where it was before Start.
+
+## The language of the keyboard
+
+Windows has one for every thread, so the label tells about the thread that is typed into (`platform/keyboard.rs`). That is not always the one the window belongs to: an app
+from the Store sits in a frame of somebody else, and a console says it belongs to the program in it, which has none. For the console the window of its input method knows better.
+
+- Nothing tells other programs of a change, and nobody asks again and again. There are four reasons to look: another window is in front, keys were let go that may have changed it
+  (only told by the hook, never swallowed), `HSHELL_LANGUAGE`, and the window in which Windows itself shows its languages. Each time a thread of its own looks twice, 60 and 240 ms
+  later, and sleeps again. The hook is not started for this alone.
+- Win+Space and Alt+Shift stay with Windows. Its small list can do more than ours could (it knows the input methods), and with a second one of ours both would be on the screen.
+  Ours is only the label. Where the list of Windows would lie on the bar it is moved off it; it is never hidden.
+- The widget gets its place beside the clock once, the first time there is more than one language (`keyboard_came`). Whoever takes it off then has decided. With one language it is
+  zero wide and offered nowhere.
+- A window of a program that runs as administrator cannot be told to change. That is said, with the keys that do it.
+- How an input method writes (あ or A) has to be asked of the other window. That waits 100 ms at most, and only happens for languages that have such a thing.
+- Two input methods of one language, such as Pinyin and Wubi, have the same number for all programs but themselves, so they are one line in the list.
+
+## Leaving the computer
+
+`platform/session.rs` asks Windows what this computer can do whenever Start or the power menu opens, which takes no time and needs nobody to watch.
+
+- Sleep is there with Modern Standby as well. Such a computer refuses to be suspended without a word; switching its screens off is what puts it to sleep.
+- Hibernate is there if the computer can do it, its file is a whole one (the small one is only for a fast start), and nobody has taken it out of the menu of Windows.
+- With an update waiting (`RebootRequired`) there are two more lines, that install it first. The plain ones stay: whoever is in a hurry must be able to leave.
+- Nothing is ever forced to end. If a program refuses, Windows covers the screen, names it and lets one go back; the bar only gives the taskbar back once Windows says it is
+  really over, so after going back everything is as it was.
+- Shift with Restart leads to the recovery options, as in Windows.
+
+## The tools of Windows in the search
+
+- Device Manager, the console, the old pages of the Control Panel and the rest are a table in `shell/tools.rs`, and more pages of the settings of Windows beside it.
+  Windows lists only some of them among the apps, and where it does, it does so under its own names. Such an app is found by all the words of the tool, and there is no second line for it.
+- They are offered by what is there: the file has to exist. Home has the files of some tools that then only say they are not meant for it, so the edition is asked too.
+  This is looked at each time Start opens, on a thread of its own, because features of Windows come and go.
+- A tool counts a hundred less than an app that is as much alike. So the beginning of any word in the name of an app comes before it, and only who types the
+  name of the file gets the tool above everything.
+- `.cpl` files have no "open" in the registry, only a word of their own, so they go through `control.exe`.
+- Nothing that shows or changes passwords is in the table.
 
 ## The search in Start
 
@@ -826,6 +941,23 @@ is `Look::start`, and the themes other than Butter name it. A file that has a th
 - *Letters do not wait.* While somebody types, everything stands at its new place at once and only the size of the glass is on its way. Just the first letter, and taking the last one
   back, are a change of page (`Turn::edge`): there the old one dissolves, and the new one is readable from the first frame.
 - What can be done with a result stands under the chosen row and is named by its place, not by its row, so it goes along with the choice.
+
+### Its pins and folders
+
+`core/folders.rs` decides what becomes of the pins, `views/pins.rs` where they stand (`lay`, for the picture and for the hand alike),
+`shell/pins.rs` what hand and keys do, `shell/lifted.rs` moves what hangs on the pointer.
+
+- `start_pins` in the settings stays the flat list it always was, those of a folder side by side. What lies in which folder is in `folders.json`.
+  A version that knows no folders shows all pins and loses none, and whatever it changes is right: the list decides, the folders only group it.
+- **What the hand means depends on where it is, not on where it came from.** The middle of an app is the app, its edges are the gaps beside it.
+  Others make room only after 170 ms, or an app would flee from whoever wants to put something on it. Letting go does not wait for that.
+- The one in the hand is a layer of its own. The page is painted when a place changes, never for a step of the pointer.
+- An open folder is the ground of the closed one, grown: the same plate under the same key (`Ui::grown`, however far it has to go). A target gets the ground its folder will have, so
+  that it is there already when the hand opens.
+- A folder opens under its row and the list scrolls; the panel keeps its height unless the card would not fit.
+- What was done can be taken back until Start is closed, one step. Naming a folder does not count as one.
+- `start2.bin`, where Windows keeps its own pins, is described nowhere, so it is not read. `Export-StartLayout` writes the pins down and wants no
+  rights. What it says about a folder in the Start of Windows was not seen: there was none to try with. It is asked only after a click.
 
 ### A picture, a video or a GIF of one's own
 
@@ -926,6 +1058,34 @@ Pasting is a short wait rather than an action. The thing goes on the clipboard, 
 pressed once that window has had it for a moment and *every key is up*. An Enter still held down would repeat in the other window, and in a chat that
 sends the message. If the window does not come, or runs as administrator, it stays with copying, and a line beside the clock says so.
 
+A program may only promise what it copied and make it when somebody pastes, and Windows waits for that for ever. So Ctrl+V in one of our own fields
+asks on another thread and gives up after two seconds. `platform/tests/clipboard.rs` tries it with a program that hangs, on a clipboard of its own: every
+window station has one.
+
+The emojis are the other place of that panel (`shell/emoji.rs`, `views/emoji.rs`), because whoever takes Win+V from Windows takes its emojis with it. It keeps
+its size, so only what is in it changes: what was used lately, then kind by kind on one long page, and the kinds at the top go along with whatever is chosen.
+Ctrl+Tab changes the place, Tab goes to the next kind, letters search, in the language of the program and in English. The names, the words and the order are Unicode's (CLDR), made
+by `tools/emoji.mjs` into one file for each language, about 30 KB each, of which only two are unpacked; men and women are only found by looking for them, or every person would be there three times. The pictures are
+those of the typeface of Windows, and what that lacks is left out: the flags of countries, and what is newer than it. Painting one takes some 4 ms, each time anew, so
+a thread paints them once and puts them into a file, reads them from there after that, and lays them out on sheets of 64. It ends with the panel, and with it goes
+all of this but what was used and the skin tone. An emoji is pasted like everything else, but marked so that neither the history of Windows nor
+any other keeps it; it does take the place of what was on the clipboard.
+
+**Pages with passwords.** Chromium says which page something was copied from. Copies from the pages of the common password managers are kept nowhere, and so are those from
+the page where Google makes app passwords (`clipboard::from_passwords`). Only the host and the beginning of the path count, never a name somewhere in the address. A program that
+does not say where a copy comes from is only known by the marks Windows has for secrets.
+
+**Passwords from anywhere else** are kept, but covered. `core/secret.rs` guesses from the text alone: keys by how they begin, the password in `scheme://user:password@host`,
+and then one word without spaces. Names, addresses, numbers and code are let through first; what is left must look made up, or be a word, a number and a sign in the usual
+orders. Its tests hold two made-up lists and the words of all our own texts, and print how often it is wrong. What is seen instead is a `Veil` on the entry: up to three signs and
+always eight dots. Everything that shows a clip asks `StashItem::text()` and `look()`, never `kind`, which is only for pasting. The search sees the dots too, also while the eye is
+open, or a password could be found letter by letter. The veil is not written down but found when the list is read, on the thread that reads it; what somebody said about
+an entry (`secret`) is. Used from the list, such a text goes through `write_secret`, and several joined ones are as private as the most private of them. Forgetting them is one timer
+for the oldest, and none if there is nothing to forget.
+
+**Who uses the camera** is asked of the camera system itself (`privacy::Eyes`). The list Windows keeps in the registry can hold an entry for days that was never closed, and the
+icon stayed with it. The list is only used where the camera system does not answer.
+
 A picture counts as a screenshot if it comes from a program that takes them, or right after the keys for one. It then flies from
 the pointer to its place beside the clock. While the editor of the Snipping Tool is in front, each stroke copies the picture again;
 only the last version is worth keeping, so it replaces the one before.
@@ -943,7 +1103,7 @@ sign in. Words like "login" alone say nothing about a number. Length only
 decides how much proof a token needs: letters alone, small letters and hyphens need the most. For this, `core/mime.rs` begins a new line at
 each block of a page. Neither the mail nor the code is ever written to a log.
 
-A code is gone when the program ends: `stash.json` leaves it out, unless somebody keeps it for good. And notifications are only read while something needs them,
+A code is gone when the program ends: `stash.bin` leaves it out, unless somebody keeps it for good. And notifications are only read while something needs them,
 the panel of the clock, the notice on the bar or the codes (`Config::reads_notifications`). With all three off, nobody asks Windows for them.
 
 **Being early.** The phone was there about 20 seconds before the bar. Our own share, from the mail reaching a pretended server to the code being known, was a tenth of a second;
@@ -975,6 +1135,64 @@ A code that was sent earlier but arrives later does not replace a newer one. The
 To try it: `platform/examples/mailbox.rs` plays a server that tells late (`late`), is far away (`far`) or forgets a line (`forgets`); `shell/race.rs` runs the whole bar with it, and
 the views `mailbar-code`, `mailbar-code-itself`, `settings-alerts`, `settings-mail` and `mail-facts` show the rest.
 
+## Finished downloads
+
+A download that is complete waits at the end of the bar as a parcel, can be dragged into any program, and goes after a while. On the pointer
+the end of the bar grows over the parcel and shows the others. `core::arrivals` decides which files count and how long they stay; `platform/downloads.rs` listens
+to the folder; `shell/arrivals.rs` says when and in which bar; `overlay/arrivals.rs` moves the list.
+
+- **The parcel is a widget nobody arranges** (`Island::Parcel`, like `Tools`): so hiding, the edge, several screens and clicks at the very edge
+  of the screen are what they are for the others, and it is in no setting and no order. It always has the same width, whatever the name.
+- **It costs nobody a place.** It says its name only if every widget keeps its size and every app its place; otherwise it is only the picture. If even
+  that is too much, a widget gets smaller before an app goes (`layout::islands`). On a bar that is spread it comes in at the inner end of the
+  right group, where nothing moves aside for it (`Row::parcel_at`).
+- **Nothing moves away from under the pointer.** While that is in the bar, the parcel does not come in yet and none goes. While the list is
+  open the parcel stays where it is (`Arrivals::still`), even when a notification beside the clock ends and the bar gets narrower.
+- **A bar that hides itself looks out**, with the clock and the parcel only, for as long as a notification is shown. The bar stays for whoever is at it
+  or has one of them in the hand. If "do not disturb" keeps it from looking out, the time does not run until the parcel has been seen.
+- One screen has it: the one with the pointer when it came, or the main one if that has no bar. It does not follow the pointer.
+- **The list is the bar.** Its end grows by one line for each file, exactly as wide as the parcel, with one outline: `overlay/arrivals.rs` lays two cut copies of
+  the bar's own glass against each other and paints the small inverse corner between them. The newest is the parcel itself and not there twice, so with
+  one file nothing grows. About eight lines are seen, the wheel brings the others. Where the parcel is only a picture on a block of its own, the list is a column
+  of pictures, and the names are in the tip beside it. It does not open over a panel. Holding the parcel before dragging does
+  not start arranging.
+
+- **Only the names of the folder are listened to**, not sizes and not what is written, and nothing below it. A download of gigabytes wakes the thread twice,
+  and at rest it does nothing (`what_listening_costs` asserts that). The folder is asked from Windows and followed when it moves. Removable
+  drives are not listened to: that would keep them from being taken out.
+- **A file counts when it has the mark of the web, can be opened, and has stopped growing.** What a program or a sync client puts there has no mark. An
+  unpacked archive passes the mark on to a thousand files, so many at once count only if a browser renamed them at the end. Where the drive
+  cannot keep marks (FAT), renaming is the only sign, and files written straight there are not noticed: rather one too few than somebody else's file.
+- **Only the site is shown**, never the address, which may have secrets in it. Nothing about a download is written down.
+- **The time runs only while it can be seen and nobody is at it.** Afterwards at least four seconds are left, so that nothing goes from under a hand.
+  With a full-screen program, a game or a locked computer they are not put up at all, and come afterwards. With "do not disturb" there is only the picture.
+- **What does something when it is opened is shown in its folder by a click, never started**, no picture is made of it, and the mark stays on the file. The
+  list is Outlook's, and Windows is asked as well. Its icon goes by the ending, so an icon in an `.exe` cannot pretend to be a document.
+- The drag allows moving, with copying as what is preferred: without that, Explorer moves on the same drive without a word. `take::live` drags into a real
+  folder. Of the clipboard list only copies are given, as before.
+- The keyboard gets to them from the menu "More" in Start: what comes by itself must not take the focus.
+
+One that is still coming down is in the same parcel (`core::coming`), if it takes more than two seconds, and becomes the finished one in its place:
+
+- **No number is made up.** The part in the folder says how much is there. The whole is known only to the browser, which says one number for all it fetches to the
+  taskbar (`core::progress`). It is taken if one browser alone says one. For a single file it also has to fit: while a number holds, the file was between two sizes that were seen, and if no
+  whole fits all of them (`Whole`) the number is about something else. Without a number it is said how much has come. Several files are one parcel with one number.
+- **Butter says how far it is** (`compose::butter`): a pat glides along the lower edge, upright, and gets smaller by what it leaves behind as a trail. It keeps its own
+  colours with every accent, and goes cold when nothing comes. Name, number and arrow stand `LIFT` higher meanwhile, so it touches no letter. A few numbers move it in the
+  compositor, and rounded outlines follow them by expressions: a stretched picture would lose its round corners. Without a known whole it lies still, and with reduced motion
+  there is only the trail.
+- **It goes in surges** (`motion::glide`). A browser says small steps many times a second, and to follow each of them would be to creep. They are gathered (`GATHER`), a large one or
+  the end goes at once, and a surge that begins in another one keeps its speed. The number is read from the same movement, so it is never ahead of the butter, and only that word is
+  painted when it is another whole number.
+- **The end has an order** (`arrivals::Way`): the pat arrives and "100 %" with it, it sinks, a light runs back along the trail and takes it away, and when it is at the picture the file
+  takes its place. The file can be opened and dragged from the first moment on. Another file, or one that is taken away meanwhile, ends all of it. A browser that takes
+  its number away has a moment (`SILENT`) before nobody knows any more: most do so just before the file is there.
+- **It costs two looks a second at the size of the file**, only while one comes down, fewer once it stands still, and none at rest.
+- It calls no hidden bar out, makes no sound and opens nothing. Paused and failed are told only if the browser says so. One that is cancelled goes at once, and one that
+  has not grown for ten seconds goes until it grows again.
+
+`SMOOTH_DOWNLOADS=<folder>` listens to another folder, also in a guest. `arrivals_live.rs` goes the whole way with real files on a desktop nobody sees, and films it.
+
 ## What all panels share
 
 Many hands made the panels, so what they have in common is made once, in `ui.rs`, and none of them has one of its own:
@@ -993,9 +1211,14 @@ Something that goes from one face to another has the same size in both (`SIGN` i
 ## Languages
 
 A percent sign and the units of a time are written as the language does it. The narrow space of French belongs to the value in its file, which is why only usual spaces are cut from it.
+A row of the settings puts its choices below its title when they do not fit beside it whole, in as many lines as they need: names of languages cannot be shortened, and there are more of them each time.
 The English text is the key (`core/i18n.rs`), and each language is one file in `core/src/lang`. What is understood when somebody adds an appointment or a timer comes from the
 same files, for the language on the screen and for those of the keyboards. A language is offered, or chosen by itself, only when it is whole. The one Windows is shown in decides, not
 the region. A length of time is shown through `i18n::span`; the one in `date.rs` is for the crate alone, as it only knows English.
+
+How a day is put together is the language's own business, too: `@weekday_day` and `@full_date` exist because Chinese says the day before the weekday and the year before everything.
+Chinese has no spaces to tell words apart, so what is typed into the calendar is first cut into words, but only at its beginning: further on, `日` or `周` is more likely part of a name.
+`--render` names every text it had to cut off. That is the quickest way to find a label that is too long in a language nobody here reads.
 
 ## Connecting a mailbox
 
@@ -1018,8 +1241,8 @@ addresses are told so at once.
 
 Names of menus are the ones on the help pages of the provider, in the language of the reader. Links have no language in them.
 
-Bridge signs its own certificate, so Windows cannot vouch for it. The first time, Smooth stops before the password and asks. The user exports the certificate
-from Bridge and chooses the file, and Smooth compares its SHA-256 with that of the connection. Even if they match, only
+Bridge signs its own certificate, so Windows cannot vouch for it. The first time, ButterSmooth stops before the password and asks. The user exports the certificate
+from Bridge and chooses the file, and ButterSmooth compares its SHA-256 with that of the connection. Even if they match, only
 the button after that trusts it. A certificate that changes later stops everything and asks again.
 
 ## The inbox
@@ -1047,7 +1270,7 @@ last ten mails of each box that are younger than an hour are looked into as well
 for, and each mail is looked into once.
 - For a quarter of an hour the button has the colour of what matters. Until an hour has passed it is there in grey, as a few codes live that long. Then it is gone (`codes::worth`): a code that no longer works only
   costs a try.
-- "Copied" has the width of the code, so nothing moves. The code goes the way of the others: to the clipboard, not into `stash.json`, not into a log.
+- "Copied" has the width of the code, so nothing moves. The code goes the way of the others: to the clipboard, not into `stash.bin`, not into a log.
 - The button is a part of its row (`ui.part` inside `ui.begin`). Beside it, the row would cover its old digits at once and they would be gone for a moment.
 
 **Refresh** (the sign in the head, F5, Ctrl+R, the menu of the widget). A line in `IDLE` that has died looks like one on which nothing happens, so every box is sent a `NOOP`, and
@@ -1093,7 +1316,7 @@ Spotify never calls back about a wrong Client ID or redirect address; its page i
 the library when its tab is first opened (below), a search 400 ms after the last letter, a page when it is opened. `Retry-After` is honoured before anything else is sent.
 `QUOTA_EXCEEDED` is not an ordinary 429: nothing tries again by itself. Lists and covers are in memory only, as Spotify wants it, except the pictures of pinned playlists.
 
-**Going to a song in the queue** has no request of its own. Smooth reads the queue once more, finds the song nearest to where it was seen, and skips up to
+**Going to a song in the queue** has no request of its own. ButterSmooth reads the queue once more, finds the song nearest to where it was seen, and skips up to
 it, one after the other, twenty at most. What comes after it stays. Songs in between are passed over and may be heard for a moment, and those somebody
 had queued by hand are used up. If the song is gone, nothing is skipped. A failed skip is not repeated, since it may have worked. Starting the song
 in its playlist instead would throw away the queue.
@@ -1128,7 +1351,7 @@ A song from the search starts in its album, so that something follows; that repl
   [oEmbed](https://developer.spotify.com/documentation/embeds/reference/oembed) endpoint, which needs no key and gets none; every twelve hours at most.
 - Liked songs have no address `/me/player/play` [accepts](https://developer.spotify.com/personal/documentation/web-api/reference/start-a-users-playback): only albums, artists and playlists.
   `Ask::Mine` reads up to 100 of them, from the chosen one on or from two random places, and starts those as `uris`. The page says so if there are more. `spotify::LIKED` is their
-  address inside Smooth. While they play Spotify names no context, so `Music::place` keeps it until there is another one.
+  address inside ButterSmooth. While they play Spotify names no context, so `Music::place` keeps it until there is another one.
 - Their cover is ours, a star at dusk (`icons::mine`): Spotify's is not for others to use, and its guidelines do not want a heart.
 - Artists are not here: the ones somebody follows would take one more scope.
 - ↑ ↓ go by rows, ← → by tiles unless the caret has somewhere to go, and the rest is as in the search.
@@ -1142,8 +1365,8 @@ A song from the search starts in its album, so that something follows; that repl
 - Going back finds the words, the filter, the scroll position and the choice as they were.
 - ↑ ↓, Page and Ctrl+Home/End choose, Enter plays, Shift+Enter or Alt+→ opens (a song: its album), Ctrl+Enter adds to the queue, the menu key opens the
   menu, Alt+← or Esc goes back. A song page with nothing chosen plays from the top.
-- Shuffle switches Spotify to it and starts at a song picked from those that are loaded. The next thing played in order from Smooth switches it off again,
-  but only if Smooth had switched it on.
+- Shuffle switches Spotify to it and starts at a song picked from those that are loaded. The next thing played in order from ButterSmooth switches it off again,
+  but only if ButterSmooth had switched it on.
 - What a personal app does not get is not shown: the top songs of an artist (the page searches for songs by that name instead), the songs of Spotify's own
   playlists (they still play, and the page says why it is empty), and saving playlists or following artists, which would need more scopes.
 - Recent searches are the last six that led to something. They are never written down, like everything else about what somebody listens to, so
@@ -1219,15 +1442,24 @@ a sheet in the strongest colour of the cover, and a small one with a wave. All h
 
 1. `hide` writes the current state of the taskbar to `taskbar.txt`, then makes its windows see-through, sets it to hide itself and hides its windows. While the file
    exists there is something to put back. Hiding alone is not enough: Explorer shows them again while it learns to hide them, and after every
-   `TaskbarCreated`. The opacity stays whatever Explorer does (`veil`). A mark on the window says that it was us (`SmoothVeiled`), so whoever puts the taskbar back gives
+   `TaskbarCreated`. The opacity stays whatever Explorer does (`veil`). A mark on the window says that it was us (`ButterSmoothVeiled`), so whoever puts the taskbar back gives
    it exactly the style it had: this copy, the guard, `--restore`. A window somebody else has made see-through is left as it is. Versions before 0.5 do not know that mark.
    When the bar is closed, Explorer gets its old state back while its taskbars are still see-through. So windows move once, from our strip to its taskbar, and that comes to light
    where it is to stay. The note goes last: whatever happens before that, the guard finishes it.
 2. The guard process waits for the main one to end, for whatever reason, and puts it back, unless another copy follows at once. Then it goes on with that one. It is started by an intermediate process that ends at once,
-   so it does not belong to the process tree of the main one and “End process tree” does not reach it.
-   If Explorer is down at that moment, the guard keeps trying for ten minutes.
-3. If both die, the next start (or `smooth --restore`) finds the file.
-4. If Explorer restarts, it broadcasts `TaskbarCreated`. The new taskbar is hidden again.
+   so it does not belong to the process tree of the main one and “End process tree” does not reach it. It runs under a name of its own, `ButterSmooth guard.exe` in the data folder, the same
+   file twice: whoever ends all programs called `ButterSmooth.exe` would have ended it too.
+   If Explorer is down at that moment, the guard waits for it for ten minutes. The guard is watched as well: it looks like a second copy nobody needs, so people end it, and the next
+   crash would have left them without any taskbar. The program sleeps on its process and starts another, but not a fourth time in a row: then somebody means it.
+   Three crashes in a row, with less than an hour between them, and the taskbar stays with Windows until somebody starts the program again.
+3. If both die, the next start (or `ButterSmooth --restore`) finds the file.
+4. If Explorer restarts, it broadcasts `TaskbarCreated`. The new taskbar is hidden again. Whatever was decided while there was no Explorer is done then: a bar that was closed meanwhile
+   gives the taskbar back at once, and one that was started before Explorer asks it first how it was. Without that question the note would have said "never hides", whatever the user had chosen.
+
+One thread hears what becomes of Explorer (`platform/explorer.rs`) and tells the strips, the tray and the guard, which used to look every second or two, each by itself. It waits for the end of the
+process and for a new window `Shell_TrayWnd`. That something of Explorer's has come in front of our tray is an event of the *desktop*, which has another order of windows
+(`EVENT_OBJECT_REORDER`); the window that comes in front says nothing. Half a second lies between a new taskbar and the first word to it, because Explorer hears nothing before that. Whatever is
+not reported, or done by another program, is found by the one timer behind all this, every 30 seconds. `platform/tests/explorer.rs` plays Explorer on a desktop of its own.
 
 Whoever asks Explorer for something waits for its answer. That is what the thread `taskbar` is for: the interface only ever leaves a
 request there and goes on, even if Explorer never answers. On the way out it waits two seconds, and leaves the rest to the guard.
@@ -1254,7 +1486,7 @@ between two processes, and the first `Shell_TrayWnd` it finds is our own.
 
 When a window minimises or comes back, Windows asks for its button with `HSHELL_GETMINRECT`. The answer cannot wait for the event
 queue. After painting, `App::icon_targets` saves each window's icon rectangle in desktop pixels. The host registered with
-`RegisterShellHookWindow` answers from that table alone. No icon means no answer. Explorer keeps its role even if Smooth dies.
+`RegisterShellHookWindow` answers from that table alone. No icon means no answer. Explorer keeps its role even if ButterSmooth dies.
 
 Measured on Windows 11 build 26300 x64: the sent `SHELLHOOK` message points into the receiving thread's stack. After the window
 handle come four signed **16-bit** edges, despite the `RECT` in the SDK's `SHELLHOOKINFO`. Writing a full `RECT` would write
@@ -1272,10 +1504,10 @@ reaches it), whether the pointer called it back, whether something of it is open
 - The input window keeps a thread of two pixels along the edge. Touching it lights up the place at once, and 30 ms later the bar comes out
   from there. It leaves once the pointer is 80 units away.
 - What is full screen has the edge to itself, without the thread. A video has buttons down there, and in many games the pointer wanders about
-  unseen while the mouse turns the view.
+  unseen while the mouse turns the view. On the screens a game leaves free the bar still takes clicks.
 - The space between an island and the edge belongs to the island. The pointer that called the bar is right there, so it already points at something,
   and the edge is easy to hit.
-- To notice windows that come close, Smooth listens to the end of every move, and to changes of place only from the thread of the window in
+- To notice windows that come close, ButterSmooth listens to the end of every move, and to changes of place only from the thread of the window in
   front: listened to globally, they are reported for everything that moves, the pointer included. A look every two seconds catches the rest.
 
 ## The clock and the centre
@@ -1338,6 +1570,12 @@ place now: notifications a bell and a panel (`views/notes.rs`), the timer its ch
 - In `config.toml` the music is still called `pill`, and the switches `home` and `in_pill`: an old file means the same as before, and
   an older version can still read a new one.
 
+**Into the meeting** (`core/meet.rs`). If an event of a subscribed calendar leads to a meeting, its chip beside the clock says "Join" from two minutes before
+until five after it began, and a click opens the link in the browser instead of the centre. The word stands in the row of that day and in the event's page as well,
+as long as it is not over. Anybody can send an invitation, so a link counts only over https, only on the exact hosts of six services (no port, no name before it, nothing that only
+looks like one) and only if its path is one of a meeting there; everything else in the event stays words. `ics.rs` takes it from the fields made for it, then from `URL`,
+`LOCATION` and `DESCRIPTION`. Links wrapped by a mail filter are not unwrapped. When two events are near, the one that can be joined has the chip.
+
 ## The large calendar
 
 It is the panel of the clock grown large (`State::cal.big`), not a window of its own: the same glass, so the way there and back is one movement, and Esc, the clock
@@ -1352,7 +1590,7 @@ with it, and `views/calendar.rs` draws it.
 - The rows of a day scroll, and what they are is in `Out::list`. If that changes, the old ones fade where they were scrolled to, and the new ones appear at
   their own place. Otherwise both would travel by a distance that means nothing.
 - What comes from a subscribed calendar has a dot instead of a ring, cannot be picked up, and its page says where it is from. There is no error to
-  read, because there is nothing to press. Only its colour is ours, and that is a setting (`feeds.colors`).
+  read, because there is nothing to press but the way into its meeting. Only its colour is ours, and that is a setting (`feeds.colors`).
 - What can be moved starts after 6 units, so a click stays a click. Moving one day of a repetition takes that day out and leaves the others.
 - An entry is changed in the words it could have been added with (`Diary` writes them, `quickadd` reads them, a test goes there and back). So there is one
   language to learn and no form. What is read in it is shown before Enter, and what cannot be read stays a title.
@@ -1408,6 +1646,24 @@ everything that can be decided without Windows: where a dropped widget goes, whi
   list alike. A playlist has two, the way to its songs and its pin; the pin of a pinned one stays. At rest its name has the whole line.
 - The timeline (`compose::parts::Timeline`) moves a step a second without any painting. Every eight seconds light passes along it once, as an animation that ends: in between the
   compositor draws nothing. Neither runs while paused, hidden, locked or in a game, and the light not with reduced motion.
+
+### Left, centre, right
+
+`core/zones.rs` says for every widget in which third it stands. The middle is what nobody has to write down: a file without `zones` is the one row in the middle that there
+always was, laid out by the code that always did it, down to the pixel.
+
+- `Row::order` stays one list for the whole bar, sorted by group, so everything that asks who stands next to whom goes on as before. Neighbours, joining and the dividing line
+  end where a group ends.
+- The middle group is centred on the screen, not between the others. Only when one of those comes too near does it give way, by as much as is missing (`zones::spread`), and what does
+  not fit is made smaller by the same `arrange::fit` as ever. A widget that turns into a panel grows towards the side that has room (`zones::grow`).
+- **One solid bar comes apart into up to three pieces** (`overlay/wings.rs`), each only as long as what is on it. Over the whole width it was tried too: that is mostly an empty plank over
+  the wallpaper, with "Like Windows" the whole left half. So there is no setting for it. When a window comes down to the edge the pieces are one strip across the screen, as they were before.
+- The piece with the apps is the block the bar always had; the others are called wings. If the apps change sides, the glass is swapped and not the place, so nothing jumps. A new piece sets out from
+  where its widgets are at that moment, one that is not needed any more goes along with them.
+- Dragging decides by the place of the widget, not of the pointer: pushed over an edge it belongs there, otherwise to the group that is nearest (`Row::zone_at`). The one it is in now holds it a
+  little (`STAYS`), so nothing flutters between two. A frame in the accent stands where it will land.
+- Only a spread bar reaches into the corners: there the outermost widgets answer up to the edge and the corner of the screen, for a hand that throws the pointer there.
+- In the arrange mode the arrows of a widget go through the groups, too: from the last place of one to the first of the next.
 
 ### A bar for each screen
 
@@ -1483,6 +1739,8 @@ there, and it goes on with the list it has. So nothing is asked if Windows does 
 very first start with an older version before it. A program has crashed only if its exit code is one of an exception: closing a console or a
 program that answers -1 is no crash. `resume::tests::beginning_again` begins three times among open windows, and nothing may be asked, opened or moved.
 
+- One thread writes all files the interface has a hand in (`core/writer.rs`). Of one file only the newest state is written, what fails is tried again, and nobody who draws waits for a disk. The end of the program waits, and so does the
+  copy that hands over to the next one: from then on the files belong to that, and what is still waiting is dropped.
 - One write at a time, and an older state never replaces a newer one. A file that is only busy is tried again; one that cannot be read is kept as `.bad`.
 - Nothing is moved and nobody is asked in a game or over a film, also not by a screen that comes back meanwhile: that is done after it.
 - Programs with changing titles, terminals above all, do not have the list of documents read each time: at most once a minute, folders after 2 s.
@@ -1519,7 +1777,7 @@ The memory and processor panels can close what they list. `core/closing.rs` deci
 
 A row stands for all processes of one file. It has a cross only if each of them is known to run in our session, for our user, with no more
 rights than we have, neither critical nor protected, outside the folder of Windows, and may be ended. An answer Windows does not give counts
-as a no. Names only take away: Smooth, WebView2, which lives inside other programs, and the folders of security software.
+as a no. Names only take away: ButterSmooth, WebView2, which lives inside other programs, and the folders of security software.
 
 The cross posts to every window what its own cross would. As long as a dialog keeps a window waiting, the row says so and nothing else happens.
 After five seconds, or at once without a window, force is on offer. It takes its own click, and that is only heard 0.6 s later, so a double
@@ -1533,18 +1791,66 @@ What is being closed is looked after only while the panel is open.
 
 `cargo run -p smooth-platform --example closing` tries all of it on copies of itself, off the screen.
 
+### The bar without a mouse, and the menus of others
+
+- Win+T, Win+X, Win+number and Ctrl+Alt+Tab come through the same hook as our other keys. In a game over the whole screen none of them is taken, so nothing changes there.
+- The menu on Start takes its lines from the catalogue the search has (`tools.rs`): one list to keep, and what this Windows does not have is missing in both.
+- `frames.rs` asks a window what it can do when its menu opens, and not before. A line that would do nothing is not there. While the menu is open the pictures stay, or it would
+  hang in the air. A window that goes to another screen keeps its place in proportion, and a maximised one is maximised there as well.
+- "Quit" and "Restart Explorer" are only in the menu of the empty bar. In every menu, they stood closest to the pointer. A bar in islands keeps them everywhere: there is nothing empty to click.
+- Switching the user is offered where Windows would: more than one person has a folder here, and no policy is against it. Seen from another computer, closing the connection comes
+  first and sleep is missing: nobody over there could wake it up.
+- A Wi-Fi that asks who one is leads to Windows. A password alone is never right there, and a field for it would only teach people to type it in the wrong place. Joining by itself
+  is one word in the profile of the network; it is changed in the text Windows gives us, with the key in it encrypted as it was, and everything else letter for letter. What a company
+  has set cannot be changed, and is not offered.
+- "Text size" of Windows multiplies our own size, up to the largest one we have (1.3). Beyond that panels would no longer fit on a small screen.
+- No button for Task View and no "show on all desktops": Win+Tab goes on working, and there is no documented way for the second.
+
 ## Notification-area icons
 
-Programs send their icons to the window of class `Shell_TrayWnd`. Smooth has one of the same name in front of Explorer's, reads each request, and
-passes it on unchanged, so Explorer stays up to date and takes over without a gap when Smooth ends. The layout of those requests is
+Programs send their icons to the window of class `Shell_TrayWnd`. ButterSmooth has one of the same name in front of Explorer's, reads each request, and
+passes it on unchanged, so Explorer stays up to date and takes over without a gap when ButterSmooth ends. The layout of those requests is
 not documented by Microsoft; the notes of the [ManagedShell](https://github.com/cairoshell/ManagedShell) project (Apache-2.0) were the source.
 The parser accepts any bytes without panicking.
+
+An icon also hears when the pointer rests on it (`NIN_POPUPOPEN`) and leaves (`NIN_POPUPCLOSE`), if it is of version 4. Without `NIF_SHOWTIP` it then shows a card of its own, and our words
+stay away. Every way of closing our own words says that the pointer has left, so no card stays behind.
+
+What was running before ButterSmooth has sent its icon to Explorer already. Everybody is asked at the start, then those without an icon after 3, 12 and 40
+seconds, and again whenever Explorer's window was in front of ours for a moment. That includes windows that only take messages, which no broadcast reaches. No
+window is asked more than five times, so all of this comes to an end. After an update nobody is asked: the copy before hands its icons over. A change to an icon
+we never heard of, which Explorer accepts, brings the icon too if it says enough.
+A program that crashes leaves its icons. Windows tells when its process ends (`tray/ends.rs`), and nobody looks through all icons for that. If only the window of an icon goes, a new icon or the timer of
+`explorer.rs` has it found.
 
 The number on the button of a chat program comes another way. `ITaskbarList` asks the first `Shell_TrayWnd` for the window that keeps the list of
 tasks, in the property `TaskbandHWND`, and sends its requests there. Ours names a window of our own, which keeps the small picture of
 `SetOverlayIcon` and passes every request on to Explorer's. A program asks for that window once and holds on to it until it is gone. So one that
-was running before Smooth started may go on talking to Explorer directly, and shows its badge here after its own next start. When
-Smooth ends, programs find Explorer's by themselves, and ours again with the next change of their badge.
+was running before ButterSmooth started may go on talking to Explorer directly, and shows its badge here after its own next start. When
+ButterSmooth ends, programs find Explorer's by themselves, and ours again with the next change of their badge.
+
+How far a copy or a download is comes the same way: `SetProgressValue` and `SetProgressState` arrive as `WM_USER + 64` (the window, and 0 to
+0xfffe) and `WM_USER + 65` (the window, and a `TBPFLAG`). Neither is documented; `cargo run -p smooth-platform --example progress` shows them on a
+desktop nobody sees, tried on build 26300. Every one is passed on, and what looks odd is only not heard here. `core/progress.rs` decides: of several
+windows of an app the worst state counts and the smallest number, a window that is gone takes its progress along, also when its program died
+half way (looked at every two seconds), and a line that was full and then ends has ended well. Some programs report a hundred times a second. The thread of the
+tray tells the interface four times a second at most, and `App::progress` paints nothing for it: the dot under the icon grows into a line as wide
+as the icon, and `compose/progress.rs` moves a few numbers from which the compositor works out everything else. States differ in their shape and not
+only in their colour: a whole line while it runs, two halves when it is paused, a stroke and a point for an error, a light that passes along when nobody
+knows how long it takes. At the end the line is full for a moment and draws together into the dot. A copy that was already running when ButterSmooth
+started talks to Explorer and is not seen. `reel::far::how_far_apps_are` films it, `bench::what_progress_costs` measures it.
+
+## What apps offer in their menus
+
+The menu of an app also has the tasks and files that Windows shows there (jump lists). Windows keeps them in two folders under
+`%APPDATA%\Microsoft\Windows\Recent`, each file named after a CRC of the id of its program: `CustomDestinations` has what a program has registered,
+`AutomaticDestinations` what was opened with it. `core/jump.rs` reads both, and takes nothing in them for granted: every length is checked, a file has at most 8 MB,
+and a damaged one is an empty list. They are never written to. They are read when a menu opens, on a thread of their own; the menu does not wait, and
+what is found joins it on the side away from the bar, so that no line moves under the pointer. There are at most six files, which make way first on
+a small screen, and eight tasks. Files need both "recent files" in our search settings and the one of Windows. What lies on another computer is neither looked for nor asked for its icon before
+somebody clicks it. A task is started with the target, folder and arguments of its shortcut, each handed over by itself and not as a line for a shell, and a file with the program in whose menu it was
+if that one can open it. `SMOOTH_JUMPS` names another folder to read, for tests. `cargo run -p smooth-platform --example jumps` reads those of this computer and prints
+nothing but how many there are.
 
 ## Limits and faces
 
@@ -1569,7 +1875,7 @@ there is neither. Orange and red are for warnings only, on the bar as well (`bar
 Judge colours in here over a wall that is nearly black (`wall=`), not over the one of the demo. `limits-real` is the case to try first.
 
 How old numbers are is said once, at the foot, for all that were written down together, and only after half an hour. Such numbers make no claims about
-pace. Smooth reads the files of T3 Code every minute while the widget is on the bar, and when the panel opens. T3 Code itself renews them when
+pace. ButterSmooth reads the files of T3 Code every minute while the widget is on the bar, and when the panel opens. T3 Code itself renews them when
 somebody uses it or looks at its limits, so they can be older than that.
 
 The marks of the services are in `crates/shell/res/makers`, with their sources and licences, and `marks.rs` knows their names. Outlines are read from
@@ -1585,13 +1891,43 @@ titles and states, never for messages. `core/agents.rs` decides what they mean, 
 understand is the same as none.
 
 Windows gives other programs the words of a notification but not its picture. That is in the original text, which Windows keeps in
-`wpndatabase.db`; it is opened read-only, with the SQLite that comes with Windows, and only when there is a new notification. That there is one shows in the size and
-the time of that file and its write-ahead log: asking Windows for the list takes several calls into another process for every notification in it, which with
-50 of them was all the work an idle Smooth did (`core/looks.rs`). If reading ever stops working, the icon of the app
-is shown instead.
+`wpndatabase.db`. Everything is read from there: it is opened read-only, with the SQLite that comes with Windows, and only when its size or time, or that
+of its write-ahead log, has changed (`core/looks.rs`), or once a minute for those that run out. That is looked at every 1.5 seconds. Windows can tell of changes in
+a folder instead, but not before the writer has everything put on the disk, which was tried: a notification could be a minute late.
 
-The same text can say where a click leads. An address that anybody can open is opened; what only the sender understands is not guessed at, and the app
-comes forward instead. A message never puts a window away, as a click on the icon does.
+Asking Windows for the list has it write all of it anew, 280 MB each time with 30 notifications, which a program that looks for changes takes for one: some lost
+gigabytes to that. So it is only done when reading has not worked for a minute. Whatever is written from then on until five seconds of quiet is the doing of the
+question, however slow the disk, and leads to no other. If others go on writing, and there was nothing new in the answer, the time between two questions
+doubles, up to an hour. The tests in `looks.rs` let a day go by with all of this. Then the icon of the app is shown instead of the picture.
+
+The same text can say where a click leads. An address that anybody can open is opened. What only the sender understands (`launch`) is handed to the sender
+word for word, by the way Windows itself takes (`platform/answer.rs`): the class the app has registered for clicks on its notifications,
+`INotificationActivationCallback`, found under `AppUserModelId` in the registry, in its shortcut or in its package. COM starts the app if need be, by what the app has
+registered, and never by anything the message says. On a thread of its own, with six seconds of patience; if nobody answers, the app comes forward as before.
+A message never puts a window away, as a click on the icon does.
+
+- **Who cannot be told**: apps from the Store without such a class, since only Windows can give them the activation of a toast, and what is left
+  (`ActivateApplication` with arguments) reaches a UWP app as another kind of start and a full-trust one as a command line; and programs that only listen
+  inside their own process, as many made with Electron do. They come forward. On the computer this was written on, 46 of 79 ordinary senders have the class, but
+  only 2 of 107 installed packages.
+- **No buttons and no replies.** They would take the same way and end at the same border, which is where most chats are. Nobody says whether an answer has arrived, so one could be
+  lost without a trace. A click that opens the app does no harm in that case, a lost reply does.
+
+**Once and not twice.** Windows shows its own beside ours. It has no documented way to stop that for somebody else's apps: `ShowBanner` in the registry is
+nobody's promise, and `ToastEnabled` or a policy lose the notifications altogether. "Do not disturb" of Windows does the right thing, as they still go to its notification
+centre and we read them there. But it can only be read by a program (`NotificationMode`, from 22H2), not set. So the first opening and the settings say so and open the page of
+Windows, nothing is changed by us, and nothing has to be given back when ButterSmooth ends or crashes.
+
+- `alerts.follow_windows` is on: when Windows is quiet, so are we, and the bell counts. "Each notification only once" switches it off, since Windows is then meant to keep only its own to itself.
+- The mode is asked (about 1 ms) when something new comes, when Windows tells of a change, and once a minute; each second only while the page that waits for it is open.
+
+**The list** (`shell/notes.rs`, `views/notes.rs`). Two or more of one app stand together under its name, three of them at first; an app with one looks as it always did.
+Muting is by app: nothing of it is shown beside the clock or counted, but all of it is still in the list. The way back stands at the foot of the panel, beside the clock and under Ctrl+Z, and later in the settings.
+The menu of one opens with a right click, the menu key or Shift+F10; Delete dismisses.
+
+`cargo run -p smooth-platform --example sending` sends one from a sender of its own, clicks it and cleans up. `--example resting` measures what reading costs while nothing comes.
+`SMOOTH_HOME=<folder> cargo test -p smooth-shell notes_live:: -- --ignored` goes through all of it on a desktop of its own, and `SMOOTH_FILM=<folder>` films it.
+`--render` knows `notes-apps`, `-apart`, `-whole`, `-mute`, `menu-note`, `welcome3-once`, `-twice`, `settings-alerts-once` and `-twice`.
 
 ## Uninstalling
 
@@ -1599,19 +1935,43 @@ Windows has a list of apps and a list of uninstallers, and nothing that ties one
 version, the program the entry shows as its icon, and the folder. A folder that holds several entries proves nothing, and two entries that fit equally
 well are none. Then, and for everything without an entry, the menu leads to *Installed apps* in the settings of Windows.
 
-Packages are removed by Windows directly, games by Steam, and the rest by their own uninstaller. Quite a few of those ask nothing, so Smooth does, and
+Packages are removed by Windows directly, games by Steam, and the rest by their own uninstaller. Quite a few of those ask nothing, so ButterSmooth does, and
 names what the entry says: “Git”, not the “Git Bash” that was clicked. As uninstallers copy themselves elsewhere and end at once, the end of the
 process means nothing. An app counts as gone when its entry is, and only then do its pins go.
 
+**Our own** (`shell/install.rs`). A program that runs cannot delete itself. The usual way out is a line for `cmd.exe` that waits and deletes, and that looks for its tools in the current folder
+first and reads percent signs in a path as its own. A running file may be renamed, though: it moves itself to the temporary folder, and Windows clears that away.
+
 ## The name, the butter and the colours
 
-`core::NAME` is what somebody reads, ButterSmooth. `core::APP` is still `Smooth`: the data folder, the registry, the answer to `--version`. Changing that would cut
-off every installed copy from its settings and its updates.
+`core::NAME` is the name for people and for Windows alike: the file, the data folder, the registry, the keys in the Credential Manager, the windows, pipes and locks, and the answer to
+`--version`. Until 0.1.0 all of that but the first was still called Smooth, like the program this one was made from, so the two could not be told apart in Task Manager and shared their settings.
 
-The program has had its name since December 2026. The one before is left where only machines look and a change would cost somebody something: the name the
-browser knows us by (`core::tube::HOST`), the pipe behind it, the word that locks the conversations with an assistant (`platform/chat.rs`), and the old
-shortcut in Start, which is found and renamed. `crates/core/tests/name.rs` holds the list and fails for any other place. The apps somebody has made at
-Spotify or Discord are known by their Client ID, so what they are called there does not matter.
+Left as they were, because nobody sees them and a change would cost something: the names of the crates and of the variables for developers (`SMOOTH_HOME` and so on), the name browsers know us by
+(`core::tube::HOST`), which every extension asks for that is already added, the word that locks the conversations with an assistant (`platform/chat.rs`), the mark at the head of `bar.bin`, and
+the name the settings have in the order of the bar. `crates/core/tests/name.rs` holds the list for the name in between and fails for any other place. The apps somebody has made at Spotify or Discord
+are known by their Client ID, so what they are called there does not matter.
+
+### Coming from before 0.1.0
+
+**The data are copied, never moved** (`platform/before.rs`). Whoever wants to go back finds the old folder as it was. All of it is made ready in `ButterSmooth.moving`, compared byte by byte, and gets
+its name in one step. `update.json` is written last and says that all is there, so whatever interrupts it, the next start begins again. The copy that runs waits only 15 s after it has written
+everything down, so most is copied before it is asked, and afterwards only what is different. If something cannot be copied, this program says so and ends, and the one before goes on: to start without
+the settings would look like having lost them. The keys are copied before the folder gets its name, for the same reason.
+
+**The two speak to each other in the old words.** Windows of a copy, its messages, its lock and its guard are known to `before.rs` by their old names, and whoever talks to one of them looks at its class first.
+The guard of the version before stays when the program goes, as ever, with the names it has, so `keeper.rs` and `taskbar.rs` use those until the next start of Windows. Both locks are held, so a copy of
+before and one of today are never there at once.
+
+**The program this was made from has the very same names.** So nothing outside our own folder is changed before the file it leads to has the address of our repository inside
+(`before::ours`): not its entry for the start with Windows, its shortcut, its place in Installed apps, nor its file (`shell/moving.rs`). If it runs when ButterSmooth is opened, its settings come up and
+ButterSmooth steps back; only `--take-over` and Install take its place.
+
+**A version of ours that was installed** is followed there: the file that was opened puts itself into `Programs\ButterSmooth` and goes on from there. The old file is still held by its guard, so it is deleted
+at the first start after that has gone.
+
+**The numbers began anew**, and 0.1.0 is less than 0.7.0. `Memory::anew` says that the ones in `update.json` are ours; without it all of them are dropped (`Memory::renumbered`), or no version of ours would be
+new or offered for a long time.
 
 `shell/logo.rs` draws the butter: a closed block, half of it still in its checked paper, with a torn white edge between the two. It is the same drawing on the
 bar, in the icon of the program, and wherever the program speaks of itself; where there is nothing to show it lies on its dish. Never in lists or beside text.
@@ -1679,7 +2039,7 @@ A touchpad goes on sending after the fingers have left it, so one swipe is one t
 
 ## Updating
 
-`shell/update.rs` does it, `core/release.rs` reads what GitHub says. Smooth looks for a new version 40 seconds after it starts and every six hours, and tells about each
+`shell/update.rs` does it, `core/release.rs` reads what GitHub says. ButterSmooth looks for a new version 40 seconds after it starts and every six hours, and tells about each
 version once. It never installs anything by itself.
 
 **The packet** (`shell/packet.rs`, pictures in `core/butter.rs`) stands at the end of the bar while there is something to say about a version. `Update::sign` is all of what it
@@ -1722,32 +2082,35 @@ it can be clicked. There is only ever one, besides the one that fades out. What 
 the list, and after 6.2 s the next scene comes, up to the last page, which is only to be read. The first touch, key or pointer on the panel ends that for good, and with animations off it never begins.
 The scene of the screens (`views/desk.rs`) is the drawing from the settings with the wallpaper of whoever looks: the bars on the side screens lose one widget after the other.
 A single novelty has no list: its words are there instead. Notes without scenes, and screens with less than 780 by 350 units above the bar, have one column.
-`smooth --render showcase-real-p0-offer out.png fr` paints a page without a window, `reel::news::the_showcase` films it.
+`ButterSmooth --render showcase-real-p0-offer out.png fr` paints a page without a window, `reel::news::the_showcase` films it.
 
-A release counts if it is neither a draft nor a preview, its number is higher, and it has a file `smooth.exe` in this repository with a
+A release counts if it is neither a draft nor a preview, its number is higher, and it has a file `ButterSmooth.exe` in this repository with a
 SHA-256 sum. The sum is the one GitHub works out for every uploaded file, and nothing is run before it matches. It guards against a broken download, not
 against somebody who can publish releases here; that would take a signature.
 
 A running program cannot be overwritten, but it can be renamed. So:
 
-1. The download goes next to the program as `smooth.new.exe`, and has to answer `--version` with `Smooth x.y.z`, the version it was announced as.
+1. The download goes next to the program as `ButterSmooth.new.exe`, and has to answer `--version` with `ButterSmooth x.y.z`, the version it was announced as.
    A file for another processor, or one that a virus scanner took away, fails here, while nothing has changed yet.
-2. The program is renamed to `smooth.old.exe`, the new one to `smooth.exe`.
-3. `smooth.old.exe --handover` starts the new one, which takes over from the running copy (see [From one copy to the next](#from-one-copy-to-the-next)), and watches it for
+2. The program is renamed to `ButterSmooth.old.exe`, the new one to `ButterSmooth.exe`. A computer that goes off between two renames would have no program, so there are none (`platform/swap.rs`): the old
+   file gets its second name first, and the new one then takes its place in one step.
+3. `ButterSmooth.old.exe --handover` starts the new one, which takes over from the running copy (see [From one copy to the next](#from-one-copy-to-the-next)), and watches it for
    20 seconds. If it does not get there, or ends badly, the names are changed back and `update.json` says so. The running copy has never ended then and reads that within a second, or the old version starts
    again. Either way it says what happened, and does not offer that version again by itself.
-4. The new copy deletes `smooth.old.exe` once that is over.
+4. The new copy deletes `ButterSmooth.old.exe` once that is over.
 
-The program that arrives must also have the address of this repository inside (`release::ours`). The original answers `--version` in the same way, so without
-that a file published by mistake could put it in the place of this one.
+The program that arrives must also have the address of this repository inside (`release::ours`), so that no other file published by mistake takes the place of this one.
 
 To try all of this, a build with debug assertions asks `SMOOTH_UPDATES=http://127.0.0.1:…` instead of GitHub. `update/tests.rs` has such a server, and `examples/stand_in.rs` is
 the program that is updated there; `newer/live.rs` does it with a real bar on a desktop of its own.
 
 So two things have to stay as they are, because older versions rely on them: the name of the file in a release, and the answer to `--version`.
 
-GitHub answers “not found” for a repository that is not public. In that case Smooth asks `gh`, GitHub's own command line tool, if it is installed;
-it signs in by itself, and Smooth never sees a token.
+GitHub answers “not found” for a repository that is not public. In that case ButterSmooth asks `gh`, GitHub's own command line tool, if it is installed;
+it signs in by itself, and ButterSmooth never sees a token.
+
+Copies of different versions start each other, as guard, as helper and in an update. `--speaks=<n>` says in which wording (`platform/contract.rs`, which also has the rules for whoever changes one); without the number it is
+the first. A strip that is described in a later wording than a copy knows is not placed at all: numbers taken for others would move all windows, and without the strip only its room is missing.
 
 ### What lies next to the program
 
@@ -1779,15 +2142,19 @@ never again for the same place in the same version (`report.json`), which is wri
 
 ## Files
 
-In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
+In `%LOCALAPPDATA%\ButterSmooth` (or the folder in `SMOOTH_HOME`):
 
 | | |
 |---|---|
 | `config.toml` | settings; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
-| `todos.json`, `events.json`, `stash.json`, `screen.json` | your data |
+| `todos.json`, `events.json`, `screen.json` | your data |
+| `stash.bin` | the list of what was copied: encrypted for this account |
+| `folders.json` | the folders in Start: names and which pins lie in them. The pins are in `config.toml` |
 | `habits.json` | what was chosen in Start for what was typed: apps and settings only, at most 400 lines |
 | `windows-settings.json` | the settings of Windows and their words. Windows takes seconds to list them, so they are read again only when its list or language changes |
-| `stash` | the pictures that were copied |
+| `stash` | the pictures that were copied, each with a small one for the list: encrypted for this account |
+| `lent` | copies of them that another program was given by dragging, drawing or showing in the folder. They go after a day |
+| `emoji.json`, `emoji` | the emojis used last and the skin tone, and pictures of all of them, 4 MB for each scale of a screen. The folder can be deleted at any time |
 | `resume.bin`, `spaces.bin` | what was open and where, and the workspaces: encrypted for this account |
 | `chat` | the conversations with the assistants and their pictures: encrypted for this account; `models.json` says which models there were, `account` is the sign-in to ChatGPT |
 | `helper` | there only if somebody fetched the program of OpenAI: that program, its home and its sign-in. Signing out deletes all of it |
@@ -1796,7 +2163,7 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | `taskbar.txt`, `strips.txt` | there only while the taskbar is hidden |
 | `bar.bin` | what the bar looked like, for the next start; can be deleted at any time |
 | `start.log` | only if you make it: how long every start takes, and what happens to the room for the bar |
-| `timer.json` | there only during an update: the timer that was running |
+| `timer.json`, `awake.json` | there only during an update: the timer that was running, and how long the screen is still kept on |
 | `update.json` | which version ran last, and which one you have been told about |
 | `claude.json` | the last plan limits Claude Code reported |
 | `crash.txt` | the last panic, if there was one; a report of a bug takes its place and its kind from it, and only you can send that |
@@ -1804,15 +2171,59 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 
 Every file is written next to the old one and then swapped in, so a power cut leaves either the old or the new version.
 
+**What cannot be read is not replaced.** A file that is busy, on a disk that hiccups or in a folder that is being synced looks empty to a program that takes every error for "not there",
+and the next save makes that true. So `core/store.rs` tells "there is none" from "I could not read it", and moves the second out of the way as `.bad` before anything is written in its place.
+If it cannot be moved either, nothing is saved. A second broken one becomes `.2.bad`: the first may have been all there was, and this one only what was begun after it. The half written file has a name of its own each time: two threads, or the old and the new copy during an update, once wrote into the same one.
+Leftovers of that kind go after a day (`store::sweep`).
+
+**From `stash.json` to `stash.bin`** (`shell/sealed.rs`) in two steps, since a version that fails can put the old program back. First the sealed list is written, read again and
+compared; only after three minutes of good running does the open one go. Until then an older version finds its own file. A list that this account cannot open is set aside and not
+written over.
+
+**The pictures of that list** (`shell/pictures.rs`) keep their name in it, so an older version still reads the list; the locked file lies beside that name. They go the same two steps:
+locked, and the open one gone once the locked one was read again and is the same. Another program can only take a file by its path, so it is lent one. If it is changed there, as Paint does,
+the change is taken in the next time the picture is needed.
+
+**Locked by us, the key locked by Windows** (`platform/secret.rs`). `CryptProtectData` took 160 ms for a screenshot of 3.7 MB, which a drag would have waited for. It now locks only a key made
+for that one file, and AES-256-GCM the rest: 2.5 ms. With the small picture beside it one is ready for the list in 2 ms, where the open file took 34 (`what_a_picture_costs`).
+
+**A list that is broken says nothing about its files.** The pictures behind the time in Start are cleaned up by what the list does not name. While there is a `.bad` one beside it, nothing is.
+
+**A key that could not be kept is still good.** OpenAI and Discord give a new key with every use and the old one ends. When the disk is full the new one is kept in memory and tried again
+(`accounts::hold`), or a full disk would sign people out.
+
+## What comes from outside
+
+- **A line that has gone quiet ends** (`platform/web.rs`). A limit for each read is not enough: a server that sends a byte every few seconds held the thread for good. There is one for the whole answer
+  too, and half a document is an error, not a short document.
+- **Answers may come late** (`shell/jobs.rs`). Whoever asks for the weather of one town and then of another gets both answers, in any order. Each has the number of its question, and only the answer to the last one counts.
+  A calendar that is not there today does not take away the copy of yesterday.
+- **A file on another computer is not looked into** (`stash::is_far`). To open `\\host\share\x.png` for its preview, Windows signs in over there with a hash of the password, and a copied path or
+  a notification would be enough to have it do that. Such files have the icon of their kind.
+- **Old letters are read by Windows.** Mail in KOI8-R, GB18030, ISO-2022-JP and the like came out as noise. `core` has no tables for them and asks through `letter::READER`, which `platform` sets to the
+  tables Windows has. A subject may be cut in the middle of a letter, so its pieces are put together before they are read.
+  For GB18030 and ISO-2022-JP Windows loads a library while it holds its lock of all languages. The driver of a graphics card, being loaded, asks for the languages, and both wait for ever: seen with
+  NVIDIA's, about once in six runs of the tests, and possible whenever such a mail comes as a graphics device is made. So we load the two before (`util::library_for`), and a test reads all pages under the lock.
+- **A calendar may name a time zone and not describe it.** Then Windows is asked (`platform/zones.rs`): its registry knows only names of its own, but its `icu.dll` knows those of the world too, with every change of every clock.
+  What even that does not know stays as it is written, and the entry says so. A guess would look like any other time.
+- **What repeats** (`core/ics/rules.rs`) follows RFC 5545, down to hours, minutes, and weeks and days of the year; only seconds are left out. Weeks of the year belong to the year the week does, so
+  its first may begin in December. "This and all following" moves each later one by as much as the one that was moved, and one that was moved by itself stays where it was put.
+- **A server that is in trouble has not refused a password.** Only an answer that says so ends in the question for a new one; everything else is tried again.
+- **A percent is a share of what stands before it.** `200+10%` is 220 in the search, as on every calculator, and `100+(10%)` is 100.1. `1.500` is fifteen hundred where Windows writes thousands that way.
+- **Of a line without an end only the beginning is painted** (`Shared::reach`). Direct2D paints symbols of several colours also beyond the edge, some milliseconds each, and one title of a page with a thousand of them held up
+  the bar for seconds. A title wider than 1500 does not go by either: all of it would have to be painted beforehand.
+- **Whoever waits for a code during a pause of the line is not forgotten** (`platform/mail.rs`). The mailbox knows until when the code was expected, and asks every second once the line is back.
+- `render/odd.rs` paints every view with names without an end, numbers that are none and times of another age.
+
 ## Trying things
 
-- `smooth --try` starts beside the taskbar and takes no keys.
-- `smooth --render <view> out.png [light] [pl] [scale=1.5] [wall=picture.jpg] [icons=22]` paints one view with made-up data and no window: `bar`, `home`,
-  `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `clips-many` (also `picked`, `deleted`, `search`, `pictures`, `pointing`, `closer`, `at30`, `w960-h1600`), `clips-widget`, `switch` (also `switch-15` with that many windows, `islands`, `hidden`, `small`, `far`, `at7`), `shot`, `quick`, `wifi`, `sound`, `level` (also `quiet`, `silent`), `dock-some-loud`, `trumpet-panel` (also `outputs`, `route`, `back`, `rest`, `save`, `taken`, `first`, `many`, `fifteen`, `full`, `one`, `same`, `long`, `ask`, `presets`, `quiet`, `silent`, `muted`, `starting`, `away`, `none`, joined with `-`), `trumpet-sound` (also `mixer`, `menu`, `output`, `silent`, `settings`, `search:mode`; and all of them as `trumpet-away-…` and `trumpet-none-…`), `weather`, `switcher`, `switcher-fast-25`, `settings-look`, `widget-ai`, `limits-usual` (also `critical`, `many`, `one`, `pace`, `out`, `stale`, `lost`, `long`, `renewed`, `loading`, `empty`), `widgets-limits.critical-ai.wide`, `windows-one`, `windows-three-0` (with the pointer on the first place), `windows-minimised`, `windows-odd`, `windows-many`, `clock-timer`, `dock-timer-code`, `dock-small-message`, `centre-count`, `centre-timer-code`, `music-50`, `music-100-paused`, `music-100-dock`, `update`, `updating`, `settings-mail`, `mail`, `mail-address`, `mail-to-gmail`, `mail-orange-wrong`, `mail-google-connecting`, `mail-proton-2`, `mail-check`, `mail-inbox` (also `one`, `unread`, `trouble`, `undo`, `failed`, `empty`, `waiting`, `codes`, `taken`, `asking`, `silent`, `lost`, `widget`, `offer`), `mailbar` (also `compact`, `wide`, `islands`, `read`, `many`, `long`, `offline`, `refused`, `connecting`, `none`, `code`, `copied`, `watched`, and several of them), `mail-letter` (also `code`, `lies`, `loading`), `spotify-queue`, `spotify-search-loading`, `spotify-search-albums`, `spotify-search-recent-blank`, `spotify-album-discs`, `spotify-artist`, `spotify-list-closed`, `spotify-menu`, `spotify-queue-offline`, `connect-3`, `connect-denied`, `resume-offer` (also `many`, `crash`, `hint`, `words`, `back`, `opening`, `done`, `failed`, `stopped`), `spaces` (also `name`, `change`, `gone`, `empty`, `widget`, `search`), `widgets-music.wide-memory-film-second` (also `live`, `start`, `listed`)…
+- `ButterSmooth --try` starts beside the taskbar and takes no keys.
+- `ButterSmooth --render <view> out.png [light] [pl] [scale=1.5] [wall=picture.jpg] [icons=22]` paints one view with made-up data and no window: `bar`, `home`,
+  `month`, `notes`, `start`, `day-folder` (also `card`, `name`, `onto`, `into`, `gap`, `offer`, after `many`; `day-plain-folder` in the plain Start), `search`, `clips`, `clips-pictures`, `secrets` (made-up passwords; also `at2`, `pointing`, `closer`, `seen`, `search`, `menu`), `clips-many` (also `picked`, `deleted`, `search`, `pictures`, `pointing`, `closer`, `at30`, `w960-h1600`), `clips-widget`, `emojis` (also `new`, `search`, `nothing`, `tone`; for `scale=1.5`), `switch` (also `switch-15` with that many windows, `islands`, `hidden`, `small`, `far`, `at7`), `shot`, `quick`, `awake-quick`, `awake-stay-quick`, `awake-bar`, `wifi`, `sound`, `level` (also `quiet`, `silent`), `dock-some-loud`, `dock-some-loads`, `menu-jumps` (also `top`), `trumpet-panel` (also `outputs`, `route`, `back`, `rest`, `save`, `taken`, `first`, `many`, `fifteen`, `full`, `one`, `same`, `long`, `ask`, `presets`, `quiet`, `silent`, `muted`, `starting`, `away`, `none`, joined with `-`), `trumpet-sound` (also `mixer`, `menu`, `output`, `silent`, `settings`, `search:mode`; and all of them as `trumpet-away-…` and `trumpet-none-…`), `weather`, `switcher`, `switcher-fast-25`, `settings-look`, `widget-ai`, `limits-usual` (also `critical`, `many`, `one`, `pace`, `out`, `stale`, `lost`, `long`, `renewed`, `loading`, `empty`), `widgets-limits.critical-ai.wide`, `windows-one`, `windows-three-0` (with the pointer on the first place), `windows-minimised`, `windows-odd`, `windows-many`, `clock-timer`, `clock-join`, `dock-timer-code`, `dock-small-message`, `centre-count`, `centre-timer-code`, `music-50`, `music-100-paused`, `music-100-dock`, `update`, `updating`, `settings-mail`, `mail`, `mail-address`, `mail-to-gmail`, `mail-orange-wrong`, `mail-google-connecting`, `mail-proton-2`, `mail-check`, `mail-inbox` (also `one`, `unread`, `trouble`, `undo`, `failed`, `empty`, `waiting`, `codes`, `taken`, `asking`, `silent`, `lost`, `widget`, `offer`), `mailbar` (also `compact`, `wide`, `islands`, `read`, `many`, `long`, `offline`, `refused`, `connecting`, `none`, `code`, `copied`, `watched`, and several of them), `mail-letter` (also `code`, `lies`, `loading`), `spotify-queue`, `spotify-search-loading`, `spotify-search-albums`, `spotify-search-recent-blank`, `spotify-album-discs`, `spotify-artist`, `spotify-list-closed`, `spotify-menu`, `spotify-queue-offline`, `connect-3`, `connect-denied`, `resume-offer` (also `many`, `crash`, `hint`, `words`, `back`, `opening`, `done`, `failed`, `stopped`), `spaces` (also `name`, `change`, `gone`, `empty`, `widget`, `search`), `widgets-music.wide-memory-film-second` (also `live`, `start`, `listed`)…
 - The icons and wallpapers of Windows in what `--render` paints, and in the films of the clipboard and of how the bar comes, are stand-ins drawn by `shell/stand.rs`,
   so that the pictures can be shown to anybody. `real` has the true ones. With `layers` it is the other way round: there `made-up` asks for the stand-ins.
-- `node docs/pictures.mjs <smooth.exe> <empty folder>` paints the pictures of the bar and of some panels in `docs/` again.
-- `smooth --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
+- `node docs/pictures.mjs <ButterSmooth.exe> <empty folder>` paints the pictures of the bar and of some panels in `docs/` again.
+- `ButterSmooth --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `clock-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
 - `SMOOTH_FILM=<folder> cargo test -p smooth-shell film::film -- --ignored` takes pictures of panels opening and closing, as the compositor really moves
   them, in windows far off the desktop. `SMOOTH_FILM_ONLY=dock-bottom:memory` takes one set of them. `steps::limits` films the limits as they change. `film::playlists` points at playlists, pins one and uses the keyboard. Live pictures of windows do not show there.
@@ -1848,6 +2259,13 @@ Every file is written next to the old one and then swapped in, so a power cut le
   hangs together counts as one thing.
 - `SMOOTH_HOME=<new folder> cargo test -p smooth-shell --profile fast nothing_holds_up -- --ignored --nocapture` opens every panel, turns every page and types, and holds each
   time the interface was busy against the pictures of a screen at 120 to 480 Hz. What glides goes on in the compositor whatever we do; this is about what begins.
+- `SMOOTH_HOME=<new folder> cargo test -p smooth-shell the_interface_asks_nobody -- --ignored --nocapture` opens every panel and fails if the interface asked another program. `SMOOTH_ASKS=1` before any
+  debug build prints each such question once, with the place in our code. `the_store_hangs_and_the_panel_opens` has Credential Manager never answer.
+- `SMOOTH_HOME=<new folder> SMOOTH_GUEST=1 SMOOTH_STAGE="2560x1440 1920x1080" cargo run -p smooth-platform --example at_rest -- <ButterSmooth.exe> 60` starts the program on a desktop nobody sees and says which of its threads
+  begin to run how often while nothing happens. On the pretended screens there is no tray.
+- A test with a clipboard needs a window station of its own, and one without a name is not: all of a session with the same rights share it. `tests/clipboard.rs` takes turns for that.
+- `SMOOTH_HOME=<new folder> cargo test -p smooth-shell --profile fast emoji_live -- --ignored --nocapture --test-threads 1` goes through the emojis with keys, mouse and wheel in
+  the whole program, on a desktop nobody sees, and measures what they cost.
 - `SMOOTH_HOME` is the data folder. Two copies with different folders can run at once. A test that has none gets one of its own (`util::data_dir`), and never that of
   the bar somebody uses.
 - `SMOOTH_SCREEN=1` uses that monitor only, counted from 0; `1,2` uses both. `SMOOTH_TEST=1` is for automatic checks: the program takes neither the focus nor the clipboard.

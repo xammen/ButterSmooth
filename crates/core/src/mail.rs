@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What is said to a mail server, without a connection: which server an address belongs to, and the conversation itself.
 //! The inbox is opened for reading only. Nothing in it can change before somebody has asked for that with a click.
 use crate::letter::{self, Head, Letter};
@@ -360,6 +361,9 @@ fn meant(name: &str, separator: &str) -> Option<Place> {
     }
 }
 
+/// How servers say that they cannot tell right now whether a password is good.
+const LATER: [&str; 11] =
+    ["[UNAVAILABLE]", "[INUSE]", "[LIMIT]", "[SERVERBUG]", "[OVERQUOTA]", "TOO MANY SIMULTANEOUS", "TEMPORAR", "SERVER UNAVAILABLE", "INTERNAL SERVER ERROR", "AGAIN LATER", "BANDWIDTH LIMITS"];
 impl Session {
     pub fn bridge() -> Self {
         Self { phase: Phase::BridgeGreeting, ..Self::default() }
@@ -867,7 +871,9 @@ impl Session {
                     return Err(match () {
                         _ if says("APPLICATION-SPECIFIC PASSWORD") || says("APP PASSWORD") || says("APP-SPECIFIC PASSWORD") => AppPassword,
                         _ if says("IMAP") && (says("NOT ENABLED") || says("DISABLED") || says("NOT ACTIVATED") || says("DEACTIVATED")) => ImapOff,
-                        _ if says("[UNAVAILABLE]") || says("[INUSE]") || says("[LIMIT]") || says("TOO MANY SIMULTANEOUS") => Closed,
+                        // Nothing about the password. Only with "later": some say "try again" to a wrong one, and trying that again
+                        // and again would lock the account, or keep it locked.
+                        _ if LATER.iter().any(|w| line.contains(w)) && !says("LOCKED") => Closed,
                         _ => Rejected,
                     });
                 }
@@ -1216,6 +1222,20 @@ mod tests {
         assert_eq!(no("[ALERT] Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)"), Err(Error::AppPassword));
         assert_eq!(no("[ALERT] Your account is not enabled for IMAP use. Please visit your Gmail settings page. (Failure)"), Err(Error::ImapOff));
         assert_eq!(no("[UNAVAILABLE] Temporary problem"), Err(Error::Closed));
+        // None of these says anything about the password.
+        for later in [
+            "[SERVERBUG] Internal error occurred",
+            "Temporary authentication failure",
+            "[OVERQUOTA] slow down",
+            "Server Unavailable. 15",
+            "Please try again later",
+            "[ALERT] Account exceeded command or bandwidth limits. (Failure)",
+        ] {
+            assert_eq!(no(later), Err(Error::Closed), "{later}");
+        }
+        for wrong in ["Wrong password, please try again", "Account temporarily locked"] {
+            assert_eq!(no(wrong), Err(Error::Rejected), "asked again and again it would lock the account");
+        }
         assert_eq!(Session::default().receive(b"* BYE\r\n"), Err(Error::Closed));
         assert_eq!(Session::default().receive(&[b'a'; 17000]), Err(Error::Protocol));
     }

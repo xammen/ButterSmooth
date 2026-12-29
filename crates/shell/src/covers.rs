@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The row of covers in the bar: the song that plays, and in the wide widget what else could be played. A cover keeps its
 //! identity as long as it is there, so when a song is over the next one really travels to its place, and the others move
 //! up behind it. All of it on one spring that sets out at one moment (`Cx::now`), so it also comes to rest as one.

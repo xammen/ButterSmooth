@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Mute and deafen in Discord: which program it is, which of its switches they are, and what may be said about them.
 //! When in doubt nothing is found, for a wrong guess would open a microphone.
 

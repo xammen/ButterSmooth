@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What somebody has chosen to stand over Start: their own pictures and films, cut to the shape of the band by hand. How the
 //! cut is worked out is here, which part of a film goes round, what makes the words on it readable, and what is kept of all that.
 use crate::color::Color;
@@ -360,6 +361,10 @@ pub fn sound(mut all: Vec<Own>) -> Vec<Own> {
 }
 /// Which files in the folder belong to none of these any more.
 pub fn stray(all: &[Own], dir: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
+    // The list was broken once and lies there as `.bad`: whatever it named looks as if it were nobody's, and there is no other copy.
+    if dir.join("list.bad").exists() {
+        return vec![];
+    }
     let mine: std::collections::HashSet<PathBuf> = all.iter().flat_map(|o| [o.still(dir), o.film(dir)]).collect();
     let ours = |p: &PathBuf| p.extension().is_some_and(|e| e == "jpg" || e == "mp4") && p.file_name().is_some_and(|n| n.to_string_lossy().contains('-'));
     files.into_iter().filter(|f| ours(f) && !mine.contains(f)).collect()
@@ -530,6 +535,16 @@ mod tests {
         let dir = Path::new("d");
         let files = ["d/abcd12-0.jpg", "d/abcd12-1.jpg", "d/ef01-0.mp4", "d/list.json", "d/notes.jpg"].map(|f| dir.join(&f[2..])).to_vec();
         assert_eq!(stray(&all, dir, files), [dir.join("abcd12-1.jpg")]);
+    }
+    #[test]
+    fn a_broken_list_does_not_cost_anybody_their_pictures() {
+        let dir = std::env::temp_dir().join(format!("buttersmooth-stray-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("list.json"), "[{\"id\": \"abcd12").unwrap();
+        let all: Vec<Own> = crate::store::load(&dir.join("list.json"));
+        let left = stray(&all, &dir, vec![dir.join("abcd12-1.jpg")]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(all.is_empty() && left.is_empty(), "{left:?}");
     }
     #[test]
     fn every_day_another_one() {

@@ -1,7 +1,8 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The themes: each a set of colours for dark and one for light, and what goes with it.
 //!
 //! One of them is not written down here: butter, the look the program has always had, still comes from `Palette::new`.
-use crate::color::{against, ink_on, rgb, sober, Color, Palette, BUTTER};
+use crate::color::{against, ink_on, rgb, sober, Color, Palette, Veil, BUTTER};
 use crate::config::{self, Controls, Glass, Look, Player, Start, Wear};
 
 /// A ground and what is read on it.
@@ -419,7 +420,7 @@ impl Theme {
     /// What it brings with it when it is chosen.
     pub fn wear(&self) -> Wear {
         let accent = if self.coats.is_none() { config::BUTTER } else { config::THEME };
-        Wear { theme: self.side, glass: self.glass, tint: self.tint, accent: accent.into(), controls: self.controls, start: self.start, player: self.player }
+        Wear { theme: self.side, glass: self.glass, tint: self.tint, bar_clear: false, accent: accent.into(), controls: self.controls, start: self.start, player: self.player }
     }
     /// Its colours on one side. `wall`: the accent of the wallpaper. `other`: one that was chosen in place of its own.
     pub fn palette(&self, dark: bool, wall: Color, other: Option<Color>, strength: f32) -> Palette {
@@ -461,6 +462,7 @@ impl Theme {
         let ((lit, on_lit), (badge, on_badge)) = (fill(c.lit), fill(c.badge));
         Palette {
             dark,
+            veil: Veil::NONE,
             text: c.text,
             on_text: ink_on(c.text),
             dim: c.dim,
@@ -504,7 +506,37 @@ pub fn palette(look: &Look, dark: bool, wall: Color, windows: Option<Color>) -> 
         config::WINDOWS => Some(windows.unwrap_or(wall)),
         c => Some(Color::parse(c).unwrap_or(wall)),
     };
-    theme.palette(dark, wall, other, look.tint)
+    let mut p = theme.palette(dark, wall, other, look.tint);
+    p.veil = veil(&p);
+    if look.shadow == config::Shadow::None && !dark {
+        // A white rim on a white window is no edge at all, and nothing else says any more where the glass ends.
+        p.rim = K.alpha(0.13);
+    }
+    p
+}
+/// Whether everything on glass of these colours can be read over `behind`: as well as in butter as it comes, over a white window.
+fn reads(p: &Palette, behind: Color) -> bool {
+    [p.tint.0, p.tint.1].into_iter().all(|t| {
+        let ground = over(t, behind);
+        let on = |c: Color, g: Color, least: f32| over(c, g).contrast(g) >= least;
+        let card = over(p.card, ground);
+        on(p.text, ground, 4.5) && on(p.dim, ground, 3.0) && on(p.accent, ground, 2.4) && on(p.text, card, 4.0) && on(p.dim, card, 2.8)
+    })
+}
+/// How much of what is behind the glass has to give way. Nothing at all if the glass is dense enough by itself.
+fn veil(p: &Palette) -> Veil {
+    // The end that is nearest to the words.
+    let end = |reach: f32| if p.dark { reach } else { 1.0 - reach };
+    let fine = |reach: f32| reads(p, K.mix(W, end(reach)));
+    if fine(1.0) {
+        return Veil::NONE;
+    }
+    let (mut a, mut b) = (0.0, 1.0);
+    for _ in 0..12 {
+        let m = (a + b) / 2.0;
+        *(if fine(m) { &mut a } else { &mut b }) = m;
+    }
+    Veil::new(p.dark, a)
 }
 /// Whether these settings are dark, where `windows` says what Windows is.
 pub fn dark(look: &Look, windows: bool) -> bool {
@@ -573,6 +605,54 @@ mod tests {
             }
         }
     }
+    /// What the compositor makes of it on the way to the glass: the curve, and then more colour than there is.
+    fn shines(p: &Palette, c: Color) -> Color {
+        let v = [c.r, c.g, c.b].map(|v| p.veil.at(v));
+        let grey = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+        let k = if p.dark { 1.55 } else { 1.35 };
+        let [r, g, b] = v.map(|v| (grey + (v - grey) * k).clamp(0.0, 1.0));
+        Color { r, g, b, a: 1.0 }
+    }
+    #[test]
+    fn clear_glass_can_be_read_over_anything() {
+        const STEPS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+        let all: Vec<Color> = STEPS.iter().flat_map(|r| STEPS.iter().flat_map(move |g| STEPS.iter().map(move |b| Color { r: *r, g: *g, b: *b, a: 1.0 }))).collect();
+        for (t, dark, tint) in ALL.iter().flat_map(|t| [true, false].into_iter().flat_map(move |d| (0..=13).map(move |i| (t, d, 0.3 + 0.05 * i as f32)))) {
+            for accent in [config::THEME, config::BUTTER, "#2060ff", "#a0203c", "#1f7a4a"] {
+                let look = Look { scheme: t.id.into(), tint, accent: accent.into(), ..Look::default() };
+                let p = palette(&look, dark, SEA, None);
+                for behind in all.iter().map(|c| shines(&p, *c)) {
+                    for ground in [over(p.tint.0, behind), over(p.tint.1, behind)] {
+                        let card = over(p.card, ground);
+                        let seen = |c: Color, g: Color| over(c, g).contrast(g);
+                        let (a, b, c, d) = (seen(p.text, ground), seen(p.dim, ground), seen(p.text, card), seen(p.dim, card));
+                        assert!(a >= 4.3 && b >= 2.9 && c >= 3.8 && d >= 2.7, "{} dark {dark} {tint:.2} {accent} over {}: {a:.2} {b:.2} {c:.2} {d:.2}", t.id, behind.hex());
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn as_they_come_nearly_all_need_no_help() {
+        let helped = |dark: bool| -> Vec<&str> {
+            let worn = |t: &Theme| palette(&Look { scheme: t.id.into(), tint: t.tint, accent: t.wear().accent, ..Look::default() }, dark, SEA, None);
+            ALL.iter().filter(|t| !worn(t).veil.is_none()).map(|t| t.id).collect()
+        };
+        assert_eq!((helped(true), helped(false)), (vec!["frost"], vec![]));
+    }
+    /// The slider goes one way: the clearer the glass, the more of a usual wallpaper is seen.
+    #[test]
+    fn clearer_is_clearer() {
+        for (t, dark) in ALL.iter().flat_map(|t| [(t, true), (t, false)]) {
+            let through = |tint: f32| {
+                let p = palette(&Look { scheme: t.id.into(), tint, accent: t.wear().accent, ..Look::default() }, dark, SEA, None);
+                let at = |v: f32| over(p.tint.0, K.mix(W, p.veil.at(v))).luminance().sqrt();
+                (at(if dark { 0.35 } else { 0.65 }) - at(if dark { 0.05 } else { 0.95 })).abs()
+            };
+            let all: Vec<f32> = (0..=13).map(|i| through(0.95 - 0.05 * i as f32)).collect();
+            assert!(all.windows(2).all(|w| w[1] >= w[0] - 0.002) && all[13] > all[7] * 1.1, "{} dark {dark}: {all:.3?}", t.id);
+        }
+    }
     #[test]
     fn what_a_colour_tells_apart_can_be_seen() {
         for t in ALL.iter().filter(|t| t.coats.is_some()) {
@@ -612,12 +692,14 @@ mod tests {
     fn butter_is_what_it_always_was() {
         for (dark, a) in [true, false].into_iter().flat_map(|d| walls().map(move |w| (d, w))) {
             for tint in [0.3, 0.62, 0.95] {
+                // How much shines through very clear glass is another matter.
+                let bare = |l: &Look, dark, wall, windows| Palette { veil: Veil::NONE, ..palette(l, dark, wall, windows) };
                 let look = |accent: &str| Look { tint, accent: accent.into(), ..Look::default() };
-                assert_eq!(palette(&look("butter"), dark, a, Some(SEA)), Palette::new(dark, BUTTER, tint));
-                assert_eq!(palette(&look("wallpaper"), dark, a, Some(SEA)), Palette::new(dark, a, tint));
-                assert_eq!(palette(&look("windows"), dark, a, Some(SEA)), Palette::new(dark, SEA, tint));
-                assert_eq!(palette(&look("windows"), dark, a, None), Palette::new(dark, a, tint));
-                assert_eq!(palette(&look(&a.hex()), dark, SEA, None), Palette::new(dark, Color::parse(&a.hex()).unwrap(), tint));
+                assert_eq!(bare(&look("butter"), dark, a, Some(SEA)), Palette::new(dark, BUTTER, tint));
+                assert_eq!(bare(&look("wallpaper"), dark, a, Some(SEA)), Palette::new(dark, a, tint));
+                assert_eq!(bare(&look("windows"), dark, a, Some(SEA)), Palette::new(dark, SEA, tint));
+                assert_eq!(bare(&look("windows"), dark, a, None), Palette::new(dark, a, tint));
+                assert_eq!(bare(&look(&a.hex()), dark, SEA, None), Palette::new(dark, Color::parse(&a.hex()).unwrap(), tint));
             }
         }
         assert_eq!(find("nothing").id, config::BUTTER);

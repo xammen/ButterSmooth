@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Alt+Tab in the bar. The row of windows is painted before anybody asks for it, and kept out of sight: to show it, a few
 //! things in the compositor change, all of them with one picture of the screen. See `views::switcher`.
 use super::*;
@@ -35,7 +36,18 @@ impl Overlay {
     }
     fn room_for_windows(&self, st: &State) -> switcher::Place {
         let least = self.sheet.as_ref().map_or(0.0, |s| s.rect.w);
-        switcher::place(st, &self.gfx.shared, self.ctx, &self.units(), true, least)
+        let units = self.units();
+        let bar = st.bar(self.m.id);
+        if bar.spread() && !(st.cfg.bar.dock() && self.ctx.docked) {
+            // It fits on what the apps lie on, or all of the bar makes room.
+            let near: Vec<_> = units.iter().filter(|u| bar.zone(u.0[0]) == self.main).cloned().collect();
+            let mut p = switcher::place(st, &self.gfx.shared, self.ctx, &near, true, least);
+            if p.whole {
+                p.covers = units.into_iter().flat_map(|u| u.0).collect();
+            }
+            return p;
+        }
+        switcher::place(st, &self.gfx.shared, self.ctx, &units, true, least)
     }
     /// The row for these windows, painted at its place and out of sight.
     fn row_of(&self, st: &State, motion: Motion, p: &switcher::Place, was: Option<Box<Surface>>) -> Result<Box<Surface>> {
@@ -61,7 +73,7 @@ impl Overlay {
     /// Alt is down: have the row ready, in case Tab follows.
     pub fn ready(&mut self, st: &State, motion: Motion) -> Result<()> {
         if !self.centre.as_ref().is_some_and(|c| c.on) {
-            if self.side == Side::Here {
+            if self.side == Side::Here && !st.switch.is_empty() {
                 let p = self.room_for_windows(st);
                 let was = self.kept.take();
                 self.kept = Some(self.row_of(st, motion, &p, was)?);
@@ -81,9 +93,10 @@ impl Overlay {
             return Ok(());
         }
         self.centre(st, motion, dirty)?;
-        if self.side == Side::Here {
+        if self.side == Side::Here && !st.switch.is_empty() {
             self.row(st, motion, dirty)?;
         } else {
+            // Without windows the bar has nothing to make room for: the panel says so, and once is enough.
             // Whoever has hidden the bar does not want a piece of it back for this. The pictures are enough.
             self.end_row()?;
         }

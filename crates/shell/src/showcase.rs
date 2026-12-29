@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The scenes in the notes of a version. Each one is a real panel of this program with made-up things on it, as sharp and as alive as
 //! the real one, only a little smaller. There is never more than one, and what it does by itself is done step by step while
 //! somebody looks. With animations off it stands still.

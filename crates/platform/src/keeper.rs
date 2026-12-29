@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! The strips outlive the copy of the program they belong to.
 //!
 //! Explorer drops a strip as soon as its window is gone, and lays out every maximised window anew, twice: once without the
@@ -6,6 +7,7 @@
 //! nothing to do at all. What Explorer says about a strip is passed on to whichever copy has it now.
 //!
 //! That process may be older than the copy that asks, so the messages here have to stay as they are.
+use crate::before;
 use crate::taskbar::Place;
 use crate::util::{hwnd, id};
 use std::cell::RefCell;
@@ -19,27 +21,31 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Each data folder has its own instance, and its own keeper.
 pub fn fingerprint() -> u64 {
+    fingerprint_of(&crate::util::data_dir())
+}
+pub(crate) fn fingerprint_of(dir: &std::path::Path) -> u64 {
     if cfg!(test) {
         // The real keeper of whoever works on this computer is none of a test's business, nor is another test's.
         return std::process::id() as u64;
     }
-    crate::util::data_dir().to_string_lossy().to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+    dir.to_string_lossy().to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 fn keepers() -> HSTRING {
-    HSTRING::from(format!("SmoothKeeper-{:016x}", fingerprint()))
+    HSTRING::from(format!("ButterSmoothKeeper-{:016x}", fingerprint()))
 }
 fn strips() -> HSTRING {
-    HSTRING::from(format!("SmoothStrip-{:016x}", fingerprint()))
+    HSTRING::from(format!("ButterSmoothStrip-{:016x}", fingerprint()))
 }
-fn message() -> u32 {
-    unsafe { RegisterWindowMessageW(w!("SmoothKeeper")) }
+/// `old`: as the keeper of a version before 0.1.0 hears it.
+fn message(old: bool) -> u32 {
+    unsafe { RegisterWindowMessageW(if old { before::KEEPER } else { w!("ButterSmoothKeeper") }) }
 }
 /// Watch over the process with this number. Answered with 1.
 const WATCH: usize = 1;
 /// Make a window for a strip. Answered with it.
 const MAKE: usize = 2;
 /// The window that hears what Explorer has to say about the strip, on the window of the strip.
-const OWNER: PCWSTR = w!("SmoothOwner");
+const OWNER: PCWSTR = w!("ButterSmoothOwner");
 
 // What the program does.
 
@@ -48,18 +54,29 @@ static EXPECTED: AtomicBool = AtomicBool::new(false);
 /// The windows of our bars and those that stand for them at Explorer.
 static KEPT: Mutex<Vec<(isize, isize)>> = Mutex::new(vec![]);
 
-fn find() -> Option<HWND> {
-    unsafe { FindWindowExW(Some(HWND_MESSAGE), None, &keepers(), None) }.ok()
+/// The one there is, and whether it comes from a version before 0.1.0. That one stays for as long as copies follow each other, and does
+/// all this one does, if it is asked in its own words.
+fn find() -> Option<(HWND, bool)> {
+    let look = |class: HSTRING| unsafe { FindWindowExW(Some(HWND_MESSAGE), None, &class, None) }.ok();
+    look(keepers()).map(|h| (h, false)).or_else(|| look(before::keepers().into()).map(|h| (h, true)))
+}
+/// Whether an earlier version looks after our strips, and after the taskbar should this copy fall over.
+pub(crate) fn is_old() -> bool {
+    find().is_some_and(|k| k.1)
 }
 fn tell(what: usize, n: isize) -> isize {
-    let Some(k) = find() else { return 0 };
+    let Some((k, old)) = find() else { return 0 };
     let mut said = 0;
-    unsafe { SendMessageTimeoutW(k, message(), WPARAM(what), LPARAM(n), SMTO_ABORTIFHUNG, 1000, Some(&mut said)) };
+    unsafe { SendMessageTimeoutW(k, message(old), WPARAM(what), LPARAM(n), SMTO_ABORTIFHUNG, 1000, Some(&mut said)) };
     said as isize
 }
 /// Have the keeper that is there watch over this process too. `false`: there is none.
 pub fn watch(pid: u32) -> bool {
     tell(WATCH, pid as isize) == 1
+}
+/// The process of the keeper that is there.
+pub fn process() -> Option<u32> {
+    find().map(|k| crate::wins::pid(k.0)).filter(|p| *p != 0)
 }
 /// One is there or on its way, so it is worth waiting for.
 pub fn expect() {
@@ -91,14 +108,18 @@ fn note(ours: isize, kept: Option<isize>) {
     all.extend(kept.map(|k| (ours, k)));
 }
 fn own(kept: isize, ours: isize) {
-    let _ = unsafe { SetPropW(hwnd(kept), OWNER, Some(HANDLE(ours as _))) };
+    let owner = if crate::wins::class(hwnd(kept)) == before::strips() { before::OWNER } else { OWNER };
+    let _ = unsafe { SetPropW(hwnd(kept), owner, Some(HANDLE(ours as _))) };
 }
 /// All that are kept now, whoever they belong to.
 fn all() -> Vec<isize> {
-    let (mut out, mut after, class) = (vec![], None, strips());
-    while let Ok(h) = unsafe { FindWindowExW(None, after, &class, None) } {
-        out.push(id(h));
-        after = Some(h);
+    let mut out = vec![];
+    for class in [strips(), before::strips().into()] {
+        let mut after = None;
+        while let Ok(h) = unsafe { FindWindowExW(None, after, &class, None) } {
+            out.push(id(h));
+            after = Some(h);
+        }
     }
     out
 }
@@ -168,7 +189,7 @@ thread_local!(static ASKED: RefCell<Vec<u32>> = const { RefCell::new(vec![]) });
 
 unsafe extern "system" fn keeper(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
-        if m != message() {
+        if m != message(false) {
             return DefWindowProcW(h, m, w, l);
         }
         match w.0 {
@@ -292,7 +313,7 @@ mod tests {
             assert!(already(&p));
         }
         let was = [1000, 1001].map(stands_for);
-        assert!(was.iter().all(|k| crate::wins::class(hwnd(*k)).starts_with("SmoothStrip-")) && was[0] != was[1]);
+        assert!(was.iter().all(|k| crate::wins::class(hwnd(*k)).starts_with("ButterSmoothStrip-")) && was[0] != was[1]);
         // The next copy has other windows, and the same places.
         let next = |n: i64| -> Place { [2000 + n, ours(n)[1], ours(n)[2], ours(n)[3], ours(n)[4], ours(n)[5]] };
         assert!(adopt(&next(1)));

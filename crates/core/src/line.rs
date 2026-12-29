@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What the panel of a call says about its sound: how loud both ends are, and which devices it goes through. Whoever reads the
 //! devices is in `platform/line.rs`; here is what may be said of what was read.
 //!

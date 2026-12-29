@@ -1,3 +1,4 @@
+// ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! What stands beside the clock while it matters, and what one line of text adds to the day.
 use crate::date::Date;
 use crate::quickadd;
@@ -67,6 +68,11 @@ const INTO: i64 = 5 * 60;
 pub fn soon(start: i64, now: i64) -> Option<i64> {
     let left = start - now;
     (-INTO..=BEFORE).contains(&left).then(|| ((left + 59).div_euclid(60)).max(0))
+}
+
+/// Whether somebody who has a meeting then wants to go in: from two minutes before until it is no longer beside the clock.
+pub fn joins(start: i64, now: i64) -> bool {
+    (-INTO..=2 * 60).contains(&(start - now))
 }
 
 /// A number that never gets wide.
@@ -159,6 +165,8 @@ mod tests {
     }
     #[test]
     fn an_event_has_its_place_only_when_it_is_near() {
+        let goes = |left: i64| joins(100_000 + left, 100_000);
+        assert_eq!([121, 120, 0, -300, -301].map(goes), [false, true, true, true, false]);
         let at = |left: i64| soon(100_000 + left, 100_000);
         assert_eq!((at(901), at(900), at(61), at(60), at(1)), (None, Some(15), Some(2), Some(1), Some(1)));
         assert_eq!((at(0), at(-300), at(-301)), (Some(0), Some(0), None));
