@@ -78,7 +78,11 @@ impl Pixels {
     }
 }
 
+/// A thread that has not set up COM shares that of another one. When that one ends, Windows unloads what decodes pictures, even in
+/// the middle of one, and the program falls over. So it is kept for good.
 pub(crate) fn wic() -> Result<IWICImagingFactory> {
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| _ = unsafe { CoIncrementMTAUsage() });
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
 }
 pub(crate) fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<Pixels> {
