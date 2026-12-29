@@ -192,6 +192,12 @@ impl Machine {
             self.down[VK_RCONTROL.0 as usize] = false;
         }
     }
+    /// Is this the press of Win at which it has to be known whether Windows refuses our keys? Finding out sends a key that other
+    /// programs see too. So only once and not each time the held key repeats, and never with Ctrl: Ctrl+Win is what one holds to
+    /// dictate, and for such a program any other key means that it was meant as a shortcut.
+    fn may_be_deaf(&self, vk: u16, down: bool, ctrl: bool) -> bool {
+        down && !ctrl && !self.win && !self.down[vk as usize & 255] && matches!(VIRTUAL_KEY(vk), VK_LWIN | VK_RWIN)
+    }
     /// Is this Alt going down, so that Tab may be next? Not in a game, where Alt is one more key to play with, and the right one
     /// writes letters on many keyboards.
     fn may_switch(&self, vk: u16, down: bool, on: &On) -> bool {
@@ -364,10 +370,15 @@ thread_local! {
 
 const OURS: usize = 0x534d_4f4f;
 
-/// False if Windows did not take it.
-fn mask_key() -> bool {
-    const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
-    unsafe { SendInput(&[press(NOTHING, false), press(NOTHING, true)], size_of::<INPUT>() as i32) == 2 }
+/// A key that means nothing to anybody.
+const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+
+fn mask_key() {
+    unsafe { SendInput(&[press(NOTHING, false), press(NOTHING, true)], size_of::<INPUT>() as i32) };
+}
+/// Does Windows refuse our keys? A release without a press is enough to find out, and is no key press for whoever listens.
+fn refused() -> bool {
+    unsafe { SendInput(&[press(NOTHING, true)], size_of::<INPUT>() as i32) == 0 }
 }
 
 fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
@@ -406,7 +417,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     notes: NOTES.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                     // Tried out before it matters: once Windows has seen Win it is too late.
-                    deaf: down && matches!(VIRTUAL_KEY(k.vkCode as u16), VK_LWIN | VK_RWIN) && !mask_key(),
+                    deaf: STATE.with_borrow(|(m, _)| m.may_be_deaf(k.vkCode as u16, down, GetAsyncKeyState(VK_CONTROL.0 as i32) < 0)) && refused(),
                 };
                 let v = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
@@ -512,6 +523,29 @@ mod tests {
         let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (LWIN, true), (LWIN, false)]);
         assert_eq!(v[2], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
         assert!(v.iter().all(|v| !v.swallow));
+    }
+    #[test]
+    fn nothing_is_slipped_in_while_somebody_dictates_with_ctrl_and_win() {
+        const CTRL: u16 = VK_LCONTROL.0;
+        // The finger rests on both, and Windows repeats the last one. Nothing is sent before one of them is let go of.
+        for first in [CTRL, LWIN] {
+            let mut m = Machine::default();
+            let second = if first == CTRL { LWIN } else { CTRL };
+            let mut asked = 0;
+            for vk in [first, second, second, second, second] {
+                asked += m.may_be_deaf(vk, true, m.down[CTRL as usize]) as u32;
+                assert_eq!(m.step(vk, true, &ALL, 0, false), Verdict::default());
+            }
+            // Win alone may still become anything, so there it is asked, once and before Ctrl comes.
+            assert_eq!(asked, (first == LWIN) as u32);
+        }
+        // However long Win is held, one question is enough, and a release needs none.
+        let mut m = Machine::default();
+        assert!(m.may_be_deaf(LWIN, true, false) && !m.may_be_deaf(LWIN, false, false) && !m.may_be_deaf(VK_A.0, true, false));
+        m.step(LWIN, true, &ALL, 0, false);
+        assert!(!m.may_be_deaf(LWIN, true, false));
+        m.step(LWIN, false, &ALL, 0, false);
+        assert!(m.may_be_deaf(LWIN, true, false));
     }
     #[test]
     fn windows_shortcuts_stay_with_windows() {

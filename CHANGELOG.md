@@ -137,6 +137,7 @@ The program has a new name: **ButterSmooth**. It was called BetterSmooth before.
 
 ### Fixed
 
+- Programs that listen while you hold Ctrl+Win, such as Wispr Flow for dictation, work beside ButterSmooth. It slipped in a key of its own at that moment, and they took it for another shortcut and stopped.
 - The program runs on a Windows without the Visual C++ runtime: everything it needs is in its one file.
 - Every click on an icon in the background reaches its program. Some, such as EarTrumpet, only answered every other click.
 - The menu of a program that reaches over the bar is no longer hidden behind it.
