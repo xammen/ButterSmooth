@@ -18,17 +18,17 @@ fn picture(gfx: &std::rc::Rc<Gfx>, name: &str, w: u32, h: u32, draw: impl FnOnce
     path
 }
 
-/// Without accents and case, so that one missed dot does not fail the whole line.
+/// Without accents and case, so that one missed dot does not fail the whole line. A Windows that reads English alone sees "å" in "â".
 fn plain(s: &str) -> String {
     s.to_lowercase()
         .chars()
         .map(|c| match c {
-            'é' | 'è' | 'ê' => 'e',
-            'à' | 'â' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'à' | 'â' | 'ä' | 'å' => 'a',
             'ç' => 'c',
-            'î' => 'i',
-            'ô' => 'o',
-            'ù' | 'û' => 'u',
+            'î' | 'ï' => 'i',
+            'ô' | 'ö' => 'o',
+            'ù' | 'û' | 'ü' => 'u',
             c => c,
         })
         .collect()
