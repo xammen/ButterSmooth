@@ -28,7 +28,6 @@ jobs:
           awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
           grep -q '[^[:space:]]' notes.md
       - run: rustup update stable --no-self-update && rustup default stable
-      - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p smooth-shell
       - name: It says what it should
         run: test "$(target/release/ButterSmooth.exe --version | tr -d '\r')" = "ButterSmooth ${TAG#v}"
@@ -46,9 +45,22 @@ jobs:
           path: out
           if-no-files-found: error
 
+  # Beside the build and not before it: each takes about five minutes.
+  test:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable
+        shell: bash
+      - run: cargo test --workspace --locked
+
   # Only this may write, and it runs nothing but the steps below.
   publish:
-    needs: build
+    needs: [build, test]
     runs-on: ubuntu-latest
     permissions:
       contents: write

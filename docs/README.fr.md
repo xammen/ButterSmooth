@@ -3,7 +3,7 @@
 <p><picture><source media="(prefers-reduced-motion: reduce)" srcset="images/hero.jpg"><img src="images/hero.webp" width="100%" alt="le bouton démarrer vu de très près : une plaquette de beurre en pixels, à moitié sortie de son papier bleu"></picture></p>
 
 une nouvelle barre pour Windows 11, avec le menu démarrer, alt+tab, ta musique, tes mails et ta journée.
-un seul fichier de 15 Mo, écrit en rust. le bouton démarrer est une plaquette de beurre.
+un seul fichier de 18 Mo, écrit en rust. le bouton démarrer est une plaquette de beurre.
 
 <p><picture><source media="(prefers-reduced-motion: reduce)" srcset="images/update.jpg"><img src="images/update.webp" width="100%" alt="une mise à jour est arrivée : une plaquette encore emballée attend au bout de la barre"></picture></p>
 
