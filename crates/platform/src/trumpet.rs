@@ -249,9 +249,8 @@ mod tests {
             let (tx, ready) = channel();
             std::thread::spawn(move || {
                 while !over.load(SeqCst) {
-                    let h = unsafe { CreateNamedPipeW(&HSTRING::from(&name), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE, 1, 4096, 4096, 0, None) };
-                    assert!(!h.is_invalid());
-                    let end = End(h);
+                    let make = |how: &_| unsafe { CreateNamedPipeW(&HSTRING::from(&name), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE, 1, 4096, 4096, 0, Some(how)) };
+                    let end = crate::tube::owned_by(&me().unwrap(), make).unwrap();
                     let _ = tx.send(());
                     let soon = || Some(Instant::now() + Duration::from_secs(8));
                     if end.wait_until(soon(), |o| unsafe { ConnectNamedPipe(end.0, Some(o)) }).is_err() || over.load(SeqCst) {

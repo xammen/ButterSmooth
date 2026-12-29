@@ -288,18 +288,23 @@ const BUFFER: u32 = 64 << 10;
 
 /// An end that waits for somebody. Only this user gets in, and nobody over the network.
 fn door(sid: &str, first: bool) -> Result<Arc<End>> {
+    let once = if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { FILE_FLAGS_AND_ATTRIBUTES(0) };
+    let (open, mode) = (PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | once, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS);
+    owned_by(sid, |how| unsafe { CreateNamedPipeW(&name(sid), open, mode, LINES as u32 + 1, BUFFER, BUFFER, 0, Some(how)) }).map(Arc::new)
+}
+/// A pipe that belongs to this user and is for nobody else. It has to be said: what an administrator's program makes belongs to all
+/// administrators otherwise.
+pub(crate) fn owned_by(sid: &str, make: impl FnOnce(&SECURITY_ATTRIBUTES) -> HANDLE) -> Result<End> {
     unsafe {
         let mut d = PSECURITY_DESCRIPTOR::default();
         ConvertStringSecurityDescriptorToSecurityDescriptorW(&HSTRING::from(format!("O:{sid}D:P(A;;GA;;;{sid})")), SDDL_REVISION_1, &mut d, None)?;
-        let how = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: d.0, bInheritHandle: false.into() };
-        let once = if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { FILE_FLAGS_AND_ATTRIBUTES(0) };
-        let h = CreateNamedPipeW(&name(sid), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | once, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, LINES as u32 + 1, BUFFER, BUFFER, 0, Some(&how));
+        let h = make(&SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: d.0, bInheritHandle: false.into() });
         let e = windows::core::Error::from_thread();
         LocalFree(Some(HLOCAL(d.0)));
         if h.is_invalid() {
             return Err(e);
         }
-        Ok(Arc::new(End(h)))
+        Ok(End(h))
     }
 }
 /// Everything that comes over a line, until it ends or something comes that makes no sense.
