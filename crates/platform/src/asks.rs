@@ -243,8 +243,9 @@ mod tests {
         let all = found();
         let of = |what: &str| all.iter().filter(|a| a.way.contains(what)).cloned().collect::<Vec<_>>();
         assert_eq!(of("a_question_to_the_desktop").iter().map(|a| (a.door, a.times)).collect::<Vec<_>>(), [("message", 1)], "{all:#?}");
-        // One call takes several messages to and fro.
-        assert!(matches!(&of("a_question_to_a_service")[..], [a] if a.door == "port" && a.times >= 2), "{all:#?}");
+        // One call takes several messages to and fro. Opening and closing are two ways where Windows tells their names apart.
+        let service = of("a_question_to_a_service");
+        assert!(service.iter().all(|a| a.door == "port") && service.iter().map(|a| a.times).sum::<u32>() >= 2, "{all:#?}");
         assert!(of("of_another_thread").is_empty(), "{all:#?}");
     }
 }
