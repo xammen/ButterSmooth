@@ -2,86 +2,137 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # A rehearsal: everything but publishing.
+  workflow_dispatch:
+    inputs:
+      build:
+        type: boolean
+        default: false
+        description: Build again even if ci has built this commit
 
 permissions: {}
 
-env:
-  TAG: ${{ github.ref_name }}
+concurrency: release-${{ github.ref }}
 
 jobs:
-  # Everything that runs code of others, such as the build scripts of libraries, happens here and may only read.
-  build:
-    runs-on: windows-latest
+  # ci has built and tested every commit of main already. This finds that run, or waits for it.
+  find:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
-    defaults:
-      run:
-        shell: bash
+      actions: read
+    outputs:
+      tag: ${{ steps.agree.outputs.tag }}
+      sha: ${{ steps.agree.outputs.sha }}
+      run: ${{ steps.run.outputs.run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: The tag, the program and the changelog agree
+        id: agree
         run: |
-          v="${TAG#v}"
-          grep -qx "version = \"$v\"" Cargo.toml
-          awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
-          grep -q '[^[:space:]]' notes.md
-      - run: rustup update stable --no-self-update && rustup default stable
-      - run: cargo build --release --locked -p smooth-shell
-      - name: It says what it should
-        run: test "$(target/release/ButterSmooth.exe --version | tr -d '\r')" = "ButterSmooth ${TAG#v}"
-      # .cargo/config.toml sees to that. Without it the program would not start on a fresh Windows.
-      - name: It needs nothing beside it
-        run: "! grep -aiqE '(vcruntime|msvcp)[0-9]+' target/release/ButterSmooth.exe"
-      - name: It says what it is, and takes its libraries from Windows alone
-        run: node tools/exe.mjs target/release/ButterSmooth.exe "${TAG#v}"
-      - name: The licences of others are all there
-        run: node tools/licences.mjs --check
-      - run: mkdir out && cp target/release/ButterSmooth.exe notes.md LICENSE NOTICE.md THIRD-PARTY-LICENSES.txt out && cd out && sha256sum -t ButterSmooth.exe > SHA256SUMS.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: release
-          path: out
-          if-no-files-found: error
+          v="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          test -n "$v"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then test "$GITHUB_REF_NAME" = "v$v"; fi
+          test -n "$(awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md | tr -d '[:space:]')"
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: The run of ci that built this commit
+        id: run
+        if: ${{ !inputs.build }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.agree.outputs.sha }}
+        run: |
+          # Only what was pushed to main here, never a pull request.
+          ask() {
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&branch=main" --jq '[.workflow_runs[]
+              | select(.head_repository.full_name == env.GITHUB_REPOSITORY and .head_sha == env.SHA and .event == "push" and .head_branch == "main")]
+              | sort_by(.conclusion != "success") | first // empty | "\(.id) \(.status) \(.conclusion)"'
+          }
+          none=0
+          for _ in $(seq 300); do
+            if ! said="$(ask)"; then sleep 10; continue; fi
+            read -r id status conclusion <<< "$said" || true
+            case "$status $conclusion" in
+              " ")
+                # The tag may have been pushed together with main.
+                none=$((none + 1))
+                if [ $none -gt 6 ]; then echo "ci has not run for this commit: it is built now"; exit 0; fi ;;
+              "completed success")
+                there="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts?name=ButterSmooth-x64" --jq '[.artifacts[] | select(.expired | not)] | length')"
+                if [ "$there" = 0 ]; then echo "the program of run $id is gone: it is built again"; exit 0; fi
+                echo "run $id has built and tested it"
+                echo "run=$id" >> "$GITHUB_OUTPUT"
+                exit 0 ;;
+              "completed cancelled" | "completed skipped" | "completed stale")
+                echo "run $id was stopped: it is built now"; exit 0 ;;
+              completed*)
+                echo "::error::ci is red for this commit (run $id: $conclusion). If it was bad luck, run its failed jobs again, and then this."; exit 1 ;;
+              *) echo "run $id: $status" ;;
+            esac
+            sleep 10
+          done
+          echo "::error::ci did not finish"; exit 1
 
-  # Beside the build and not before it: each takes about five minutes.
-  test:
-    runs-on: windows-latest
+  # Only without such a run. The same steps, and the same signature.
+  build:
+    needs: find
+    if: needs.find.outputs.run == ''
+    uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - run: rustup update stable --no-self-update && rustup default stable
-        shell: bash
-      - run: cargo test --workspace --locked
-
-  # Only this may write, and it runs nothing but the steps below.
-  publish:
-    needs: [build, test]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
       id-token: write
       attestations: write
       artifact-metadata: write
+
+  # Only this may write to the repository, and it runs nothing but the steps below.
+  publish:
+    needs: [find, build]
+    if: ${{ !cancelled() && needs.find.result == 'success' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.find.outputs.run != '')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+      attestations: read
     env:
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.find.outputs.tag }}
+      SHA: ${{ needs.find.outputs.sha }}
+      RUN: ${{ needs.find.outputs.run || github.run_id }}
+      # Where the run that built it stood.
+      REF: ${{ needs.find.outputs.run && 'refs/heads/main' || github.ref }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: release
-          path: out
-      - run: sha256sum --check --strict SHA256SUMS.txt
-        working-directory: out
-      - name: Attest build provenance
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
-        with:
-          subject-path: out/ButterSmooth.exe
+      - run: gh run download "$RUN" --name ButterSmooth-x64 --dir out
+      # The signature decides, not the place it was fetched from: ci.yml of this repository, on this commit, on a computer of GitHub.
+      - name: ci has built exactly this file from exactly this commit
+        run: |
+          for wait in 5 10 20 40 0; do
+            if gh attestation verify out/ButterSmooth.exe --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" \
+              --source-digest "$SHA" --source-ref "$REF" --deny-self-hosted-runners; then exit 0; fi
+            sleep $wait
+          done
+          exit 1
+      - name: What goes with it
+        run: |
+          test "$(git rev-parse HEAD)" = "$SHA"
+          awk -v v="${TAG#v}" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
+          cp LICENSE NOTICE.md THIRD-PARTY-LICENSES.txt out
+          cd out
+          sha256sum -t ButterSmooth.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -l
       # Running copies look for a file of this name, and compare it with the sum GitHub keeps.
-      - run: gh release create "$TAG" out/ButterSmooth.exe out/SHA256SUMS.txt out/LICENSE out/NOTICE.md out/THIRD-PARTY-LICENSES.txt --verify-tag --title "ButterSmooth ${TAG#v}" --notes-file out/notes.md
+      - name: Publish
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$SHA"
+          gh release create "$TAG" out/ButterSmooth.exe out/SHA256SUMS.txt out/LICENSE out/NOTICE.md out/THIRD-PARTY-LICENSES.txt --verify-tag --title "ButterSmooth ${TAG#v}" --notes-file notes.md
+      - if: github.event_name != 'push'
+        run: echo "A rehearsal. $TAG would have been published now."
