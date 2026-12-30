@@ -75,8 +75,6 @@ just looking? `.\ButterSmooth.exe --try` puts the bar next to your taskbar. noth
 
 you'll probably see this, because the file is **not signed yet**. that's SmartScreen, and it isn't saying it found something, it's saying it doesn't know who made the file. *More info → Run anyway* opens it. if Smart App Control is on, Windows blocks the file and gives you no such button.
 
-signing is in the works. it's far along for [BetterTrumpet](https://bettertrumpet.com), my other open source app, and ButterSmooth is next in line.
-
 don't want to take my word for it? GitHub builds each release from the code in here, and this checks that your file is that one:
 
 ```
@@ -103,14 +101,10 @@ the parcel can also talk. three times per version at most, then it shuts up.
 
 ## is it safe?
 
-fair question, it's an exe from a stranger on the internet. so:
-
-- **it downloads nothing behind your back.** an update, or the small OpenAI program some ChatGPT plans need: you click first, or it doesn't happen.
-- **i don't collect your data.** there's no server of mine it could even go to. and honestly, i really couldn't care less about your data lmao.
-- **you know before you switch something on.** Spotify, Discord, mail, the YouTube Music extension: all of it is off until you set it up, and you can read who it talks to first.
-- **ChatGPT and the others wait for your yes too.** nothing is connected until you connect it, and an assistant only gets what you send it.
-
-and the risks, since you asked: it's young, there will be bugs, and the file [isn't signed yet](#windows-protected-your-pc). all the code is right here if you want to check.
+- it never downloads a program or an update without asking you first. that includes the OpenAI program some ChatGPT plans need.
+- i don't collect any data. there's no server to send it to, and honestly i don't care about your data.
+- mail, Spotify, Discord, the YouTube Music extension, ChatGPT and the other assistants are all off until you turn them on. before you do, you can read what each one does and who it talks to.
+- the exe isn't signed yet, so SmartScreen will [warn you](#windows-protected-your-pc). i'm working on getting it signed, together with [BetterTrumpet](https://bettertrumpet.com), my other open source app, which is further along.
 
 ## privacy
 
