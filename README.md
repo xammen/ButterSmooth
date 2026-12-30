@@ -5,7 +5,7 @@ one 18 MB file, written in rust. the start button is a block of butter.</p>
 <!-- the film goes here, once it has an address:
 <p align="center"><a href="ADDRESS-OF-THE-FILM"><b>watch the film</b></a></p>
 -->
-<p align="center"><a href="https://github.com/xammen/ButterSmooth/releases/latest"><b>download</b></a> · <a href="CHANGELOG.md">what's new</a> · <a href="#privacy">privacy</a> · <a href="docs/README.fr.md">en français</a></p>
+<p align="center"><a href="https://github.com/xammen/ButterSmooth/releases/latest"><b>download</b></a> · <a href="CHANGELOG.md">what's new</a> · <a href="#is-it-safe">is it safe?</a> · <a href="#privacy">privacy</a> · <a href="docs/README.fr.md">en français</a></p>
 
 <p><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/images/update.jpg"><img src="docs/images/update.webp" width="100%" alt="an update has arrived: a wrapped block of butter waits at the end of the bar"></picture></p>
 
@@ -73,8 +73,9 @@ just looking? `.\ButterSmooth.exe --try` puts the bar next to your taskbar. noth
 
 ### "Windows protected your PC"
 
-you'll probably see this, because the file is **not signed**: a certificate costs money every year and this is free. Windows isn't saying it found something, it's saying it doesn't know
-who made the file. *More info → Run anyway* opens it. if Smart App Control is on, Windows blocks the file and gives you no such button.
+you'll probably see this, because the file is **not signed yet**. that's SmartScreen, and it isn't saying it found something, it's saying it doesn't know who made the file. *More info → Run anyway* opens it. if Smart App Control is on, Windows blocks the file and gives you no such button.
+
+signing is in the works. it's far along for [BetterTrumpet](https://bettertrumpet.com), my other open source app, and ButterSmooth is next in line.
 
 don't want to take my word for it? GitHub builds each release from the code in here, and this checks that your file is that one:
 
@@ -99,6 +100,17 @@ a few times a day it asks GitHub if there's a new version. one click on the parc
 the checksum GitHub keeps for it, and if the new version doesn't start, the old one takes its place again. the off switch is in *Settings → About*.
 
 the parcel can also talk. three times per version at most, then it shuts up.
+
+## is it safe?
+
+fair question, it's an exe from a stranger on the internet. so:
+
+- **it downloads nothing behind your back.** an update, or the small OpenAI program some ChatGPT plans need: you click first, or it doesn't happen.
+- **i don't collect your data.** there's no server of mine it could even go to. and honestly, i really couldn't care less about your data lmao.
+- **you know before you switch something on.** Spotify, Discord, mail, the YouTube Music extension: all of it is off until you set it up, and you can read who it talks to first.
+- **ChatGPT and the others wait for your yes too.** nothing is connected until you connect it, and an assistant only gets what you send it.
+
+and the risks, since you asked: it's young, there will be bugs, and the file [isn't signed yet](#windows-protected-your-pc). all the code is right here if you want to check.
 
 ## privacy
 

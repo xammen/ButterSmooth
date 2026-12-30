@@ -22,7 +22,7 @@ l'appli est entièrement en français. ici t'as l'essentiel, [la page en anglais
 il te faut Windows 11 sur un pc 64 bits (x64). pas besoin d'être admin.
 
 1. prends `ButterSmooth.exe` dans la [dernière version](https://github.com/xammen/ButterSmooth/releases/latest) et ouvre-le.
-2. Windows va sûrement afficher « Windows a protégé votre ordinateur ». clique sur *Informations complémentaires*, puis *Exécuter quand même*. le fichier n'est pas signé, parce qu'un certificat se paie tous les ans et que le projet est gratuit. Windows ne dit pas qu'il a trouvé un problème, il dit qu'il ne sait pas qui a fait le fichier. si Smart App Control est activé, il bloque sans te laisser le choix.
+2. Windows va sûrement afficher « Windows a protégé votre ordinateur ». clique sur *Informations complémentaires*, puis *Exécuter quand même*. ça, c'est SmartScreen, et c'est parce que le fichier n'est pas encore signé. c'est en cours : c'est bien avancé pour [BetterTrumpet](https://bettertrumpet.com), mon autre logiciel open source, et ButterSmooth est le prochain. Windows ne dit pas qu'il a trouvé un problème, il dit qu'il ne sait pas qui a fait le fichier. si Smart App Control est activé, il bloque sans te laisser le choix.
 3. tu veux le garder ? clic droit sur la barre, ouvre les réglages, puis **Installer** dans *Général*. tu pourras supprimer le téléchargement une fois le pc redémarré.
 
 juste pour voir : `.\ButterSmooth.exe --try` met la barre à côté de celle de Windows, sans rien cacher et sans te prendre un seul raccourci.
@@ -38,6 +38,17 @@ juste pour voir : `.\ButterSmooth.exe --try` met la barre à côté de celle de 
 - **Spotify** : la recherche et les playlists demandent un compte Premium et une appli gratuite à créer chez Spotify, c'est guidé. sans ça, lecture, pause et suivant marchent quand même.
 - **YouTube Music** : une petite extension à ajouter toi-même à ton navigateur, là aussi avec un guide.
 - **mails** : un mot de passe d'application pour Gmail, iCloud et Yahoo. pour Proton, il faut une offre payante et Proton Mail Bridge. Outlook.com et Microsoft 365, ça ne marche pas.
+
+## est-ce que c'est risqué ?
+
+bonne question, c'est un .exe fait par un inconnu sur internet. donc :
+
+- **il ne télécharge rien dans ton dos.** une mise à jour, ou le petit programme d'OpenAI qu'il faut pour certains abonnements ChatGPT : c'est toi qui cliques, sinon il ne se passe rien.
+- **je ne récupère aucune donnée.** j'ai même pas de serveur où les envoyer. et en vrai de vrai, j'en ai un peu rien à faire de tes données lmao.
+- **t'es prévenu avant d'activer un truc.** Spotify, Discord, les mails, l'extension YouTube Music : tout est coupé tant que tu ne l'as pas mis en place, et tu peux lire avant à qui ça parle.
+- **ChatGPT et les autres attendent ton accord aussi.** rien n'est connecté tant que tu ne l'as pas fait toi-même, et un assistant ne reçoit que ce que tu lui envoies.
+
+et les risques, tant qu'on y est : c'est jeune, il y aura des bugs, et le fichier n'est pas encore signé. tout le code est là si tu veux vérifier.
 
 ## vie privée
 

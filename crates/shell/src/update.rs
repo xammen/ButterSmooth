@@ -180,7 +180,8 @@ fn bytes(r: &Release, leash: &Arc<Leash>, say: &dyn Fn(f32)) -> Result<Vec<u8>, 
             }
             b.extend_from_slice(part);
             let p = (b.len() as u64 * 100 / r.size.max(1)).min(100);
-            if p >= told + 2 {
+            // In steps of two, but the last one is always told, however the pieces fall.
+            if p >= told + 2 || p == 100 && told < 100 {
                 told = p;
                 say(p as f32 / 100.0);
             }
