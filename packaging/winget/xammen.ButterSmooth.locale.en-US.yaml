@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: xammen.ButterSmooth
-PackageVersion: 0.1.0
+PackageVersion: 0.2.0
 PackageLocale: en-US
 Publisher: xammen
 PublisherUrl: https://github.com/xammen
@@ -11,9 +11,9 @@ Author: xammen
 PackageName: ButterSmooth
 PackageUrl: https://github.com/xammen/ButterSmooth
 License: GPL-3.0-only
-LicenseUrl: https://github.com/xammen/ButterSmooth/blob/v0.1.0/LICENSE
+LicenseUrl: https://github.com/xammen/ButterSmooth/blob/v0.2.0/LICENSE
 Copyright: Copyright 2026 xammen, and the contributors of Smooth and ButterSmooth
-CopyrightUrl: https://github.com/xammen/ButterSmooth/blob/v0.1.0/NOTICE.md
+CopyrightUrl: https://github.com/xammen/ButterSmooth/blob/v0.2.0/NOTICE.md
 ShortDescription: A new bar for Windows 11, plus the start menu, Alt+Tab, your music, your mail and your day.
 Description: |-
   ButterSmooth puts a bar of its own in the place of the Windows 11 taskbar. It is a single file, written in Rust and drawn by the compositor Windows itself uses. The start button is a block of butter.
@@ -45,7 +45,7 @@ Tags:
 - themes
 - widgets
 - windows-11
-ReleaseNotesUrl: https://github.com/xammen/ButterSmooth/releases/tag/v0.1.0
+ReleaseNotesUrl: https://github.com/xammen/ButterSmooth/releases/tag/v0.2.0
 InstallationNotes: Open ButterSmooth from the Start menu. The taskbar of Windows is hidden while it runs. To have it back, right-click the bar and choose Quit.
 ManifestType: defaultLocale
 ManifestVersion: 1.28.0

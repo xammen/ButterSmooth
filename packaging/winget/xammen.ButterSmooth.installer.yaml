@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 
 PackageIdentifier: xammen.ButterSmooth
-PackageVersion: 0.1.0
+PackageVersion: 0.2.0
 Platform:
 - Windows.Desktop
 MinimumOSVersion: 10.0.22000.0
@@ -21,10 +21,10 @@ AppsAndFeaturesEntries:
 - DisplayName: ButterSmooth
   Publisher: ButterSmooth contributors
   ProductCode: ButterSmooth
-ReleaseDate: 2026-12-29
+ReleaseDate: 2026-12-30
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/xammen/ButterSmooth/releases/download/v0.1.0/ButterSmooth.exe
-  InstallerSha256: 24325AF7B28E9185DF16BDE3EAD04AAABF49779A84BD5215CA789FE6C2C63CB8
+  InstallerUrl: https://github.com/xammen/ButterSmooth/releases/download/v0.2.0/ButterSmooth.exe
+  InstallerSha256: 36033A8B3D01D9985615962719C822D83765AB75FAD97926F62426F27CBD9411
 ManifestType: installer
 ManifestVersion: 1.28.0

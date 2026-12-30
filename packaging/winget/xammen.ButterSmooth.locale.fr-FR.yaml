@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.28.0.schema.json
 
 PackageIdentifier: xammen.ButterSmooth
-PackageVersion: 0.1.0
+PackageVersion: 0.2.0
 PackageLocale: fr-FR
 Publisher: xammen
 PublisherUrl: https://github.com/xammen
@@ -11,9 +11,9 @@ Author: xammen
 PackageName: ButterSmooth
 PackageUrl: https://github.com/xammen/ButterSmooth/blob/main/docs/README.fr.md
 License: GPL-3.0-only
-LicenseUrl: https://github.com/xammen/ButterSmooth/blob/v0.1.0/LICENSE
+LicenseUrl: https://github.com/xammen/ButterSmooth/blob/v0.2.0/LICENSE
 Copyright: Copyright 2026 xammen, et les contributeurs de Smooth et de ButterSmooth
-CopyrightUrl: https://github.com/xammen/ButterSmooth/blob/v0.1.0/NOTICE.md
+CopyrightUrl: https://github.com/xammen/ButterSmooth/blob/v0.2.0/NOTICE.md
 ShortDescription: Une nouvelle barre pour Windows 11, avec le menu Démarrer, Alt+Tab, votre musique, vos mails et votre journée.
 Description: |-
   ButterSmooth met sa propre barre à la place de la barre des tâches de Windows 11. C’est un seul fichier, écrit en Rust et dessiné par le compositeur de Windows lui-même. Le bouton Démarrer est une plaquette de beurre.
@@ -38,7 +38,7 @@ Tags:
 - themes
 - widgets
 - windows-11
-ReleaseNotesUrl: https://github.com/xammen/ButterSmooth/releases/tag/v0.1.0
+ReleaseNotesUrl: https://github.com/xammen/ButterSmooth/releases/tag/v0.2.0
 InstallationNotes: Ouvrez ButterSmooth depuis le menu Démarrer. La barre des tâches de Windows est masquée tant qu’il tourne. Pour la retrouver, faites un clic droit sur la barre, puis Quitter.
 ManifestType: locale
 ManifestVersion: 1.28.0

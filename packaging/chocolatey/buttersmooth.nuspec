@@ -2,18 +2,18 @@
 <package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
   <metadata>
     <id>buttersmooth</id>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
     <packageSourceUrl>https://github.com/xammen/ButterSmooth/tree/main/packaging/chocolatey</packageSourceUrl>
     <owners>xammen</owners>
     <title>ButterSmooth</title>
     <authors>xammen</authors>
     <projectUrl>https://github.com/xammen/ButterSmooth</projectUrl>
-    <iconUrl>https://cdn.jsdelivr.net/gh/xammen/ButterSmooth@v0.1.0/packaging/icon.png</iconUrl>
+    <iconUrl>https://cdn.jsdelivr.net/gh/xammen/ButterSmooth@v0.2.0/packaging/icon.png</iconUrl>
     <copyright>Copyright 2026 xammen, and the contributors of Smooth and ButterSmooth</copyright>
-    <licenseUrl>https://github.com/xammen/ButterSmooth/blob/v0.1.0/LICENSE</licenseUrl>
+    <licenseUrl>https://github.com/xammen/ButterSmooth/blob/v0.2.0/LICENSE</licenseUrl>
     <requireLicenseAcceptance>false</requireLicenseAcceptance>
     <projectSourceUrl>https://github.com/xammen/ButterSmooth</projectSourceUrl>
-    <docsUrl>https://github.com/xammen/ButterSmooth/blob/v0.1.0/README.md</docsUrl>
+    <docsUrl>https://github.com/xammen/ButterSmooth/blob/v0.2.0/README.md</docsUrl>
     <bugTrackerUrl>https://github.com/xammen/ButterSmooth/issues</bugTrackerUrl>
     <tags>buttersmooth taskbar bar shell start-menu alt-tab clipboard calendar widgets themes customization desktop windows-11 rust foss</tags>
     <summary>A new bar for Windows 11, plus the start menu, Alt+Tab, your music, your mail and your day.</summary>
@@ -50,7 +50,7 @@ Example: `choco uninstall buttersmooth --params "'/RemoveData'"`
 
 ButterSmooth started as a fork of Smooth, under the same licence. It is an independent project, not affiliated with or endorsed by Microsoft, Discord or anybody else it names.
 ]]></description>
-    <releaseNotes>https://github.com/xammen/ButterSmooth/releases/tag/v0.1.0</releaseNotes>
+    <releaseNotes>https://github.com/xammen/ButterSmooth/releases/tag/v0.2.0</releaseNotes>
   </metadata>
   <files>
     <file src="tools\**" target="tools" />

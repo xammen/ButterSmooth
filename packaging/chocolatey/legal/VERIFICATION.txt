@@ -6,9 +6,9 @@ published. The author of the software maintains the package too.
 The package contains no program. It downloads ButterSmooth.exe from the release of the same version, and Chocolatey compares it with the
 checksum below before it runs.
 
-  page:    https://github.com/xammen/ButterSmooth/releases/tag/v0.1.0
-  file:    https://github.com/xammen/ButterSmooth/releases/download/v0.1.0/ButterSmooth.exe
-  sha256:  24325AF7B28E9185DF16BDE3EAD04AAABF49779A84BD5215CA789FE6C2C63CB8
+  page:    https://github.com/xammen/ButterSmooth/releases/tag/v0.2.0
+  file:    https://github.com/xammen/ButterSmooth/releases/download/v0.2.0/ButterSmooth.exe
+  sha256:  36033A8B3D01D9985615962719C822D83765AB75FAD97926F62426F27CBD9411
 
 To check it yourself, in PowerShell:
 
@@ -19,6 +19,6 @@ To check it yourself, in PowerShell:
    This says that GitHub has built the file from the public code of that repository.
 
 The file is not signed with a certificate. LICENSE.txt is the licence of the program, the GNU GPL, version 3. The terms that add to it are at
-https://github.com/xammen/ButterSmooth/blob/v0.1.0/NOTICE.md
+https://github.com/xammen/ButterSmooth/blob/v0.2.0/NOTICE.md
 
 Questions: hello@buttersmooth.app
