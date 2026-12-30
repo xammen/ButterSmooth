@@ -44,6 +44,10 @@ fn until(a: &mut App, ms: u64, what: &str, is: impl Fn(&App) -> bool) -> u64 {
     }
     since.elapsed().as_millis() as u64
 }
+/// Whether a screen reader finds the bar on this screen.
+fn heard(a: &App, n: usize) -> bool {
+    crate::uia::found(a.screens[n].input).iter().any(|g| matches!(g.0, Slot::Bar(_)))
+}
 fn runs(a: &App) -> bool {
     matches!(a.first.as_ref().map(|f| &f.stage), Some(Stage::Runs(_)))
 }
@@ -51,11 +55,15 @@ fn runs(a: &App) -> bool {
 #[test]
 #[ignore = "needs a desktop"]
 fn it_comes_once_and_ends_as_the_bar() {
+    if !crate::bench::alone(module_path!(), "it_comes_once_and_ends_as_the_bar") {
+        return;
+    }
     let Some((_queue, mut a)) = begin() else { return };
     // Until then nobody has touched the taskbar of Windows, and nothing is seen.
     assert!(a.first.as_ref().is_some_and(|f| f.places.is_some()) && a.screens.iter().all(|s| s.waits().is_some() && !s.pours()));
     let took = until(&mut a, 9000, "it does not begin", runs);
     println!("it begins {took} ms after the start");
+    assert!(!heard(&a, 0) && !heard(&a, 1), "nobody sees it yet, so nobody hears of it");
     assert!(a.screens[0].pours() && !a.screens[1].pours(), "on the main screen only");
     let wide = a.screens[0].bar_rect();
     // Something wants another bar in the middle of it: that has to wait until the butter is gone.
@@ -66,10 +74,12 @@ fn it_comes_once_and_ends_as_the_bar() {
     assert!(a.first.as_ref().unwrap().places.is_some(), "the taskbar goes too early");
     until(&mut a, 900, "the taskbar does not go", |a| a.first.as_ref().unwrap().places.is_none());
     until(&mut a, 3500, "the other screen does not get its bar", |a| a.screens[1].waits().is_none());
+    assert!(heard(&a, 1) && !heard(&a, 0), "each screen when its bar is there");
     assert!(a.first_holds() && a.screens[0].bar_rect() == wide);
     until(&mut a, 6000, "it does not end", |a| a.first.is_none());
     assert!(!a.screens[0].pours() && a.screens[0].bar_rect() != wide, "what had to wait is there now");
     assert!(a.screens[0].surface(Slot::Bar(Island::Status)).is_some() && a.coming.is_none());
+    assert!(heard(&a, 0) && heard(&a, 1));
     // From now on this program has been here.
     assert!(!untouched());
     a.run_for(1000);
@@ -79,6 +89,9 @@ fn it_comes_once_and_ends_as_the_bar() {
 #[test]
 #[ignore = "needs a desktop"]
 fn it_can_be_skipped() {
+    if !crate::bench::alone(module_path!(), "it_can_be_skipped") {
+        return;
+    }
     let Some((_queue, mut a)) = begin() else { return };
     until(&mut a, 9000, "it does not begin", runs);
     a.run_for(700);

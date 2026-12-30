@@ -8,6 +8,7 @@ mod arrivals;
 #[cfg(test)]
 mod arrivals_live;
 mod arrows;
+mod asking;
 mod awake;
 mod backs;
 #[cfg(test)]
@@ -76,6 +77,7 @@ mod notes;
 mod notes_live;
 mod overlay;
 mod packet;
+mod parting;
 mod peek;
 mod pick;
 mod pictures;
@@ -116,10 +118,12 @@ mod swing;
 mod switching;
 mod take;
 mod theirs;
+mod tips;
 mod tools;
 mod tour;
 mod trumpet;
 mod tube;
+mod tune;
 #[cfg(test)]
 mod turning;
 mod ui;
@@ -135,7 +139,7 @@ mod window;
 
 use overlay::Show;
 use smooth_core::i18n::tr;
-use smooth_platform::{contract, room, taskbar, trace, util};
+use smooth_platform::{contract, package, room, taskbar, trace, util};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32, LOAD_LIBRARY_SEARCH_USER_DIRS};
@@ -150,6 +154,7 @@ const HELP: &str = "ButterSmooth [option]
   --restore     bring the Windows taskbar back
   --install     copy to your programs, with a shortcut
   --uninstall   remove that copy
+  --quiet       with one of these two: ask and show nothing, and tell by the exit code. Settings and lists stay, --with-data deletes them
   --version";
 
 /// How long to wait for Explorer where there is nothing else to do.
@@ -160,25 +165,38 @@ fn main() {
     let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS) };
     // Another version of this program may have said that, see `contract.rs`.
     let (args, wording) = contract::read(std::env::args().skip(1));
+    let args: Vec<String> = args.into_iter().filter(|a| a != smooth_platform::wins::STEPPED).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
+    // A package is installed, renewed and removed by Windows, and nothing of that is for it to do.
+    if matches!(first, "--install" | "--uninstall" | "--handover") && package::inside() {
+        std::process::exit(2);
+    }
+    if package::inside() {
+        smooth_platform::leaving::at_removal(install::claude_goes);
+    }
     // A browser starts this for our extension: only a carrier of messages, without a window.
     if first.starts_with("chrome-extension://") {
         std::process::exit(if smooth_core::tube::origin(first) { smooth_platform::tube::carry() } else { 1 });
     }
-    if matches!(first, "--render" | "--help" | "-h" | "/?" | "--version") {
+    let quiet = args.iter().any(|a| a == install::QUIET);
+    if quiet || matches!(first, "--render" | "--help" | "-h" | "/?" | "--version") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
     let end = |r: windows::core::Result<()>| {
         if let Err(e) = r {
-            install::failed(&e);
+            install::failed(&e, quiet);
             std::process::exit(1);
         }
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set_language(util::system_look().language);
     match first {
+        asking::GO_ON => {
+            guard::ended(arg(1).parse().unwrap_or(0), Duration::from_secs(20));
+            run("", false)
+        }
         "" | "--try" | guard::AGAIN | heir::TAKE_OVER => run(first, args.iter().any(|a| a == "--try")),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
@@ -207,8 +225,8 @@ fn main() {
                 guard::ended(pid, Duration::from_secs(10));
             }
         }
-        "--install" => end(install::install()),
-        "--uninstall" => end(install::uninstall()),
+        "--install" => end(install::install(quiet)),
+        "--uninstall" => end(install::uninstall(quiet, args.iter().any(|a| a == install::WITH_DATA))),
         "--claude-statusline" => install::claude_line(),
         "--version" => println!("{} {}", smooth_core::NAME, env!("CARGO_PKG_VERSION")),
         "--help" | "-h" | "/?" => println!("{HELP}"),
@@ -228,14 +246,14 @@ fn run(first: &str, trial: bool) {
     let var = |k: &str| std::env::var(k).ok();
     let hands_off = var("SMOOTH_TEST").is_some() || smooth_platform::stage::on();
     // Nothing outside the data folder is for one that is only tried out.
-    let settled = !trial && !hands_off && !install::borrowed();
+    let settled = !trial && !hands_off && !install::borrowed() && !package::inside();
     if settled && first != guard::AGAIN && moving::house(first) {
         return;
     }
     // A version from before 0.1.0 runs: whoever starts this one wants it instead, and not its settings.
-    let first = if first.is_empty() && !trial && win::earlier() { heir::TAKE_OVER } else { first };
+    let first = if first.is_empty() && !trial && !package::inside() && win::earlier() { heir::TAKE_OVER } else { first };
     let stop = |e: std::io::Error| -> ! {
-        install::failed(&install::wrong(format!("{}\n\n{e}", tr("Your settings could not be brought over from the earlier version. Nothing has changed, and it can be tried again."))));
+        install::failed(&install::wrong(format!("{}\n\n{e}", tr("Your settings could not be brought over from the earlier version. Nothing has changed, and it can be tried again."))), false);
         std::process::exit(1);
     };
     // Most of it is copied while the copy before still has time. Once that has written the last of it down, it does not wait for long.
@@ -247,7 +265,20 @@ fn run(first: &str, trial: bool) {
     if elder.is_some() {
         guard::beside();
     }
-    while elder.is_none() && !guard::alone() {
+    // A package asks first, and has another version beside it. No other copy of it may run then.
+    let mut asks = None;
+    if package::inside() && !trial {
+        while guard::taken() {
+            match win::call(win::Call::Show) {
+                Some(pid) if !guard::ended(pid, Duration::from_millis(1500)) => return,
+                _ if since.elapsed() > Duration::from_secs(5) => return,
+                _ => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+        asks = asking::begin().unwrap_or_else(|e| stop(e));
+    }
+    let which = asks == Some(smooth_core::asking::Question::Which);
+    while elder.is_none() && !guard::alone(which || trial && package::inside()) {
         // The other copy may be about to end. Then this one takes its place.
         match win::call(win::Call::Show) {
             Some(pid) if !guard::ended(pid, Duration::from_millis(1500)) => return,
@@ -265,7 +296,7 @@ fn run(first: &str, trial: bool) {
     if settled {
         moving::entries();
     }
-    if !trial {
+    if !trial && !which {
         // Before anything is hidden there is somebody to bring it back, and to keep the strips.
         guard::start();
     }
@@ -278,8 +309,9 @@ fn run(first: &str, trial: bool) {
         Show::Full
     };
     // On a stage only when it is asked for: there is nobody who would see it.
-    let first = !trial && first::untouched() && (!hands_off || var("SMOOTH_FIRST").is_some());
-    let how = app::Run { trial, show, hands_off, screens, elder, first };
+    let first = !trial && first::untouched() && (!hands_off || first::played());
+    let how = app::Run { trial, show, hands_off, screens, elder, first, asks: None };
+    let how = asks.map_or(how, |q| asking::how(q, how));
     smooth_core::report::begin();
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
@@ -293,10 +325,11 @@ fn run(first: &str, trial: bool) {
     match std::panic::catch_unwind(|| app::start(how)) {
         // Its guard waits for the other copy.
         Ok(Ok(app::End::Relieved)) => std::process::exit(guard::RELIEVED as i32),
+        Ok(Ok(app::End::Closed)) if asking::goes_on() => asking::go_on(),
         Ok(Ok(app::End::Closed)) => {}
         Ok(Err(e)) => {
             taskbar::give_back(PATIENCE);
-            install::failed(&e);
+            install::failed(&e, false);
             std::process::exit(1);
         }
         Err(_) => {

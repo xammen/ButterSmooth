@@ -8,18 +8,35 @@ use crate::surface::Place;
 use crate::views::{level, topic};
 use smooth_core::config::Island;
 use smooth_core::mixer::{Turning, Who};
+use smooth_core::tips::Tip;
 use smooth_core::Rect;
 use smooth_platform::audio;
 use std::time::Instant;
 
 /// How long it stays after the last turn.
-const STAYS: u64 = 1200;
+pub const STAYS: u64 = 1200;
 
 #[derive(Default)]
 pub struct Turned {
     turning: Turning,
     /// Which app, on which screen, and where it is.
     at: Option<(String, isize, Rect)>,
+}
+
+impl Turned {
+    /// The wheel is over this one now. How far it turns, and whether it has only begun to.
+    pub fn turn(&mut self, (id, monitor, from): (&str, isize, Rect), delta: i32) -> (i32, bool) {
+        let first = self.at.as_ref().is_none_or(|a| a.0 != id || a.1 != monitor);
+        if first {
+            self.turning = Turning::default();
+            self.at = Some((id.into(), monitor, from));
+        }
+        (self.turning.by(delta, Instant::now()), first)
+    }
+    /// Where it is over this one.
+    pub fn over(&self, id: &str) -> Option<(isize, Rect)> {
+        self.at.as_ref().filter(|a| a.0 == id).map(|a| (a.1, a.2))
+    }
 }
 
 /// The windows of this app and those of all others, by which its sounds are found.
@@ -32,7 +49,7 @@ pub fn who(st: &State, id: &str) -> Who {
         all.dedup();
         all
     };
-    Who { app: id.into(), own: of(own), others: of(others) }
+    Who { app: id.into(), own: of(own), others: of(others), ..Default::default() }
 }
 
 impl App {
@@ -42,12 +59,9 @@ impl App {
             return false;
         }
         let Some((id, from)) = place.and_then(|p| self.screens[n].spot(slot, p)).and_then(|(s, r)| if let Act::App(id) = &s.act { Some((id.clone(), r)) } else { None }) else { return false };
+        self.tip_known(Tip::Mixer);
         let monitor = self.screens[n].m.id;
-        if self.loud.at.as_ref().is_none_or(|a| a.0 != id || a.1 != monitor) {
-            self.loud.turning = Turning::default();
-            self.loud.at = Some((id.clone(), monitor, from));
-        }
-        let by = self.loud.turning.by(delta, Instant::now());
+        let (by, _) = self.loud.turn((&id, monitor, from), delta);
         // Whoever turns does not want to see its windows in between.
         self.cancel(Tick::Tip);
         if self.st.level.is_some() {
@@ -62,16 +76,24 @@ impl App {
     }
     /// So loud it is now.
     pub fn heard(&mut self, h: audio::Heard) {
+        if h.app.starts_with(crate::tune::MUSIC) {
+            return self.tune_heard(h);
+        }
         if matches!(&self.shown.menu, Some(Panel { what: What::Menu(Menu::Output(id)), .. }) if *id == h.app) {
             self.dirty |= topic::VIEW;
         }
         self.st.trumpet.heard = Some((h.app.clone(), h.exes));
-        let Some((id, monitor, from)) = self.loud.at.clone().filter(|a| a.0 == h.app) else { return };
+        let Some((monitor, from)) = self.loud.over(&h.app) else { return };
+        self.show_loud(Level { app: h.app, note: None, monitor, loud: h.loud, over: false }, from);
+    }
+    /// In the place of the music if that is wide enough, and above `from` otherwise.
+    pub fn show_loud(&mut self, now: Level, from: Rect) {
+        let monitor = now.monitor;
         let Some(n) = self.screens.iter().position(|s| s.m.id == monitor) else { return };
         let s = &self.screens[n];
         let there = |s: &crate::surface::Surface| matches!(s.what, What::Island(Island::Music)) && level::fits(s.rect.w);
         let over = !self.st.arranges(monitor) && s.shows(Island::Music) && s.surface(Slot::Bar(Island::Music)).is_some_and(there);
-        let now = Level { app: id, monitor, loud: h.loud, over };
+        let now = Level { over, ..now };
         self.later(Tick::Loud, STAYS);
         if self.st.level.as_ref() == Some(&now) {
             return;
@@ -173,7 +195,7 @@ mod tests {
         let r = a.screens[0].island(Island::Apps).unwrap();
         let turns = |rx: &Receiver<audio::Cmd>| rx.try_iter().filter_map(|c| if let audio::Cmd::Turn(w, by) = c { Some((w.app, by)) } else { None }).collect::<Vec<_>>();
         let watched = |rx: &Receiver<audio::Cmd>| rx.try_iter().filter_map(|c| if let audio::Cmd::Watch(on) = c { Some(on) } else { None }).collect::<Vec<_>>();
-        let heard = |loud| audio::Heard { app: app.clone(), loud, exes: vec![exe.clone()] };
+        let heard = |loud| audio::Heard { app: app.clone(), loud, playing: true, exes: vec![exe.clone()] };
         let loud = |volume| Some(Loud { volume, muted: volume == 0.0 });
         turns(&rx);
 

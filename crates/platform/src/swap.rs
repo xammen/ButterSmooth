@@ -40,14 +40,15 @@ fn replace(from: &Path, to: &Path) -> Result<()> {
     }
 }
 
+/// Which file it is, whatever it is called: its disk, and its number there. One that takes its place has another number.
+pub fn number(p: &Path) -> Option<(u32, u64)> {
+    let f = std::fs::OpenOptions::new().access_mode(0).open(p).ok()?;
+    let mut i = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut i) }.ok()?;
+    Some((i.dwVolumeSerialNumber, (i.nFileIndexHigh as u64) << 32 | i.nFileIndexLow as u64))
+}
 /// Two names for one file?
 fn same(a: &Path, b: &Path) -> bool {
-    let number = |p: &Path| unsafe {
-        let f = std::fs::OpenOptions::new().access_mode(0).open(p).ok()?;
-        let mut i = BY_HANDLE_FILE_INFORMATION::default();
-        GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut i).ok()?;
-        Some((i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow))
-    };
     number(a).is_some_and(|n| Some(n) == number(b))
 }
 /// See to it that `also` is another name of the program at `exe`, and no copy of it. `false`: it cannot be, or a program from another

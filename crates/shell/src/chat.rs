@@ -65,6 +65,8 @@ pub enum Chatting {
     /// A message by its number, and a piece of code.
     Copy(usize),
     CopyCode(usize),
+    /// Tell us that an answer is not all right.
+    Report(usize),
     /// One that an answer has. It opens in the browser, and only when somebody clicks it.
     Link(String),
     Name(String),
@@ -959,6 +961,11 @@ impl App {
                 if let Some(t) = self.st.chat.talk().and_then(|t| t.messages.get(n)).map(|m| m.text.clone()) {
                     self.copy(&t);
                     self.say_copied(Copied::Message(n));
+                }
+            }
+            Chatting::Report(n) => {
+                if let Some(m) = self.st.chat.talk().and_then(|t| t.messages.get(n)).filter(|m| !m.mine).cloned() {
+                    self.report_answer(&m);
                 }
             }
             Chatting::CopyCode(n) => {

@@ -303,7 +303,6 @@ Quit at any time and your taskbar comes back = Çıktığınızda görev çubuğ
 How should it look? = Nasıl görünsün?
 You can change all of this later in settings. = Bunların tümünü daha sonra ayarlardan değiştirebilirsiniz.
 Everything here can be undone with one click. = Buradaki her şeyi tek tıkla geri alabilirsiniz.
-Windows key and Alt+Tab = Windows tuşu ve Alt+Tab
 in use = kullanımda
 Download = İndirme
 Upload = Yükleme

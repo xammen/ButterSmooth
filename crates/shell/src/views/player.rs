@@ -21,7 +21,7 @@ const HIGH: f32 = PAD + COVER + 18.0 + 24.0 + 20.0 + 14.0 + 16.0 + 10.0 + KEYS +
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let offer = if super::tube::offered(st) { super::tube::OFFER } else { 0.0 };
-    (spotify::W, (HIGH + offer).min(ctx.h - 24.0))
+    (spotify::W, (HIGH + offer + super::tune::high(st)).min(ctx.h - 24.0))
 }
 /// What leads to the player, with its name.
 pub fn open(st: &State) -> String {
@@ -39,6 +39,11 @@ pub fn frame(ui: &mut Ui, all: Rect, words: bool) -> Rect {
     let mut a = all.inset(PAD, PAD);
     let foot = a.cut_bottom(FOOT);
     footer(ui, foot);
+    if !words && super::tube::offered(ui.st) {
+        super::tube::offer(ui, a.cut_bottom(super::tube::OFFER));
+    }
+    let row = a.cut_bottom(super::tune::high(ui.st));
+    super::tune::row(ui, row);
     if let Some(t) = &ui.st.track {
         if words {
             small(ui, t, a.cut_top(HEAD));
@@ -53,9 +58,6 @@ pub fn frame(ui: &mut Ui, all: Rect, words: bool) -> Rect {
 /// Only the cover is the same thing with and without the words, and goes from one place to the other. The rest comes and
 /// goes along with it: on their own ways the buttons would run across the title.
 fn large(ui: &mut Ui, t: &Track, mut a: Rect) {
-    if super::tube::offered(ui.st) {
-        super::tube::offer(ui, a.cut_bottom(super::tube::OFFER));
-    }
     // On a low screen the cover gives way, and nothing else.
     let side = COVER.min(a.h - (HIGH - 2.0 * PAD - FOOT - COVER));
     let top = a.cut_top(side);

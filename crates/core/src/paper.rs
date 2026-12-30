@@ -391,7 +391,8 @@ Elle glisse.
         assert_eq!(since(at("0.0.0"), at("0.1.0"), "fr"), of(at("0.1.0"), "fr"));
         assert!(since(at("0.2.0"), at("0.6.0"), "en").len() >= 5);
         let ours = include_str!("../../../CHANGELOG.md");
-        assert!(between(ours, at("0.1.0"), at("9.0.0"), "en").is_empty(), "what was before is told elsewhere");
+        let newer = between(ours, at("0.1.0"), at("9.0.0"), "en");
+        assert!(newer.iter().all(|p| p.version <= at(env!("CARGO_PKG_VERSION"))), "what was before is told elsewhere");
     }
     #[test]
     fn scenes_first_and_the_rest_to_read() {

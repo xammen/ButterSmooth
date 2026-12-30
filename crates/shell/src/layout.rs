@@ -2,6 +2,7 @@
 use crate::state::State;
 use crate::ui::Ctx;
 use crate::views::bar;
+use crate::views::welcome::{Body, ASIDE};
 use smooth_compose::painter::Shared;
 use smooth_core::arrange::{fit, Want};
 use smooth_core::centre::Room;
@@ -61,16 +62,20 @@ fn gap(st: &State) -> f32 {
 ///
 /// Spread over the screen it is in up to three pieces, and this is the one with the apps. See `wings` for the others.
 pub fn dock(st: &State, ctx: Ctx, row: &[(Island, Rect)]) -> Option<(Rect, f32)> {
-    let main = main(st, ctx);
-    let piece = piece(st, ctx, row, main)?;
     if !st.cfg.bar.dock() {
         return None;
     }
+    let body = Body::here(st, ctx);
+    let piece = piece(st, ctx, row, main(st, ctx)).or_else(|| body.map(|_| across(st, ctx, ctx.w / 2.0, ctx.w / 2.0)))?;
     if ctx.docked {
         let (h, over) = (strip(st), OVER);
         return Some((rect(-over, if st.cfg.bar.edge == Edge::Bottom { ctx.h - h } else { -over }, ctx.w + 2.0 * over, h + over), 0.0));
     }
-    Some((piece, DOCK_ROUND))
+    let Some(b) = body else { return Some((piece, DOCK_ROUND)) };
+    // The welcome grows out of the middle of it, and needs that much of it. Spread over the screen it is one piece for that long.
+    let (far, off) = (ctx.w / 2.0 - b.w / 2.0 - ASIDE, MARGIN);
+    let (a, b) = if st.bar(ctx.monitor).spread() { (off, ctx.w - off) } else { (piece.x.min(far).max(off), piece.right().max(ctx.w - far).min(ctx.w - off)) };
+    Some((rect(a, piece.y, b - a, piece.h), DOCK_ROUND))
 }
 /// How far what lies along the edge reaches over it.
 const OVER: f32 = 16.0;
@@ -80,7 +85,7 @@ pub fn main(st: &State, ctx: Ctx) -> Zone {
 }
 /// The other pieces of the dock, those without the apps. Along the edge they are one with it, and lie where they would come out.
 pub fn wings(st: &State, ctx: Ctx, row: &[(Island, Rect)]) -> Vec<(Zone, Rect)> {
-    if !st.cfg.bar.dock() || !st.bar(ctx.monitor).spread() {
+    if !st.cfg.bar.dock() || !st.bar(ctx.monitor).spread() || Body::here(st, ctx).is_some() {
         return vec![];
     }
     let main = main(st, ctx);
@@ -91,9 +96,13 @@ fn piece(st: &State, ctx: Ctx, row: &[(Island, Rect)], z: Zone) -> Option<Rect> 
     let bar = st.bar(ctx.monitor);
     let mine = || row.iter().filter(|p| p.0 != Island::Tools && bar.zone(p.0) == z);
     let (a, b) = mine().fold((f32::MAX, f32::MIN), |e, p| (e.0.min(p.1.x), e.1.max(p.1.right())));
+    mine().next().map(|_| across(st, ctx, a - DOCK_SIDE, b + DOCK_SIDE))
+}
+/// What lies under all that is between these two.
+fn across(st: &State, ctx: Ctx, a: f32, b: f32) -> Rect {
     let (h, bottom) = (strip(st), st.cfg.bar.edge == Edge::Bottom);
     let (off, over) = if ctx.docked { (0.0, OVER) } else { (MARGIN, 0.0) };
-    mine().next().map(|_| rect(a - DOCK_SIDE, if bottom { ctx.h - off - h } else { off - over }, b - a + 2.0 * DOCK_SIDE, h + over))
+    rect(a, if bottom { ctx.h - off - h } else { off - over }, b - a, h + over)
 }
 /// The clock and what stands with it while the bar is away: a dock of its own, only as wide as they are. `r`: where they are.
 pub fn lone(st: &State, ctx: Ctx, r: Rect) -> (Rect, f32) {
@@ -377,17 +386,6 @@ pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect 
     let bottom = ctx.h - off_edge(st, ctx) - bar::pill_h(st);
     let y = if st.cfg.bar.edge == Edge::Bottom { from.y.min(bottom + 3.0) - gap - s.1 } else { from.bottom().max(off_edge(st, ctx) + bar::pill_h(st) - 3.0) + gap };
     rect(x, y.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
-}
-/// The card of the very first start stands over what it is about: the beginning of the `bar`, its middle, its end.
-pub fn card(st: &State, ctx: Ctx, bar: Rect, step: u8, s: (f32, f32)) -> Rect {
-    use smooth_core::tour::Moment;
-    let r = above(st, ctx, bar, s, 10.0);
-    let x = match Moment::from(step) {
-        Moment::Style => bar.x,
-        Moment::Ready => bar.right() - s.0,
-        _ => bar.cx() - s.0 / 2.0,
-    };
-    Rect { x: x.clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN)).round(), ..r }
 }
 /// Where a panel comes from and goes back to. Nothing of it is ever beyond that, so it never lies on the bar.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -697,6 +695,18 @@ mod tests {
         let sh = shared();
         let mut st = crate::render::demo(true, None, None);
         let there = |st: &State| islands(st, &sh, &mut screen(1920.0, 1080.0).0, None).iter().any(|i| i.0 == Island::Music);
+        // Nothing plays: a button, or nothing at all. Not before Windows has said that nothing does, or it would come and go with the bar.
+        let mut quiet = crate::render::demo(true, None, None);
+        (quiet.track, quiet.lists) = (None, false);
+        assert!(!there(&quiet));
+        quiet.heard_out = true;
+        assert!(there(&quiet));
+        let wide = |st: &State| islands(st, &sh, &mut screen(1920.0, 1080.0).0, None).iter().find(|i| i.0 == Island::Music).map_or(0.0, |i| i.1.w);
+        let whole = wide(&quiet);
+        quiet.cfg.bar.resize(Island::Music, Width::Compact);
+        assert!(wide(&quiet) < whole / 2.0 && wide(&quiet) > 30.0);
+        quiet.cfg.music.idle = smooth_core::config::Idle::Nothing;
+        assert!(!there(&quiet));
         assert!(there(&st));
         // A pause is not the end.
         st.track.as_mut().unwrap().playing = false;

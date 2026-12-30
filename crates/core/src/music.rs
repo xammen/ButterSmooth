@@ -606,6 +606,8 @@ impl Music {
             Ok(Answer::Part(p)) => return Next { asks: self.lists.came(a, p).into_iter().collect(), later: None },
             Ok(Answer::Named(c)) => self.named(c),
             Ok(Answer::Nothing) => self.word = Some(Word::NoSongs),
+            // Only the volume is in it, and that has its own place.
+            Ok(Answer::Device(_)) => {}
             Ok(Answer::Place(p)) => {
                 self.ahead.asked = false;
                 // Of the liked songs Spotify only knows that some songs play, and from nowhere. So it stays what it was

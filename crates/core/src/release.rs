@@ -189,12 +189,16 @@ pub struct Memory {
     /// The numbers in here are those of ButterSmooth, which begin with 0.1.0. Before that they were counted on from the program it was
     /// made from, and went up to 0.7: next to those every version of ours would look old.
     pub anew: bool,
+    /// Somebody was here before the welcome of 0.2, and has neither been through it since nor said that they do not want to.
+    pub unwelcomed: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
     Updated,
     Failed(String),
 }
+/// The version with another welcome.
+const WELCOMES: Version = Version(0, 2, 0);
 impl Memory {
     /// To be asked wherever it is read. What was noted about numbers of before is forgotten, but not that somebody was here: they
     /// hear what is new.
@@ -227,6 +231,7 @@ impl Memory {
             return (!known).then_some(News::Failed(failed));
         }
         let was = was.filter(|w| *w < own)?;
+        self.unwelcomed |= was < WELCOMES && own >= WELCOMES;
         // Whoever has not looked yet hears of both updates.
         if !self.unread {
             self.from = was.to_string();
@@ -237,6 +242,11 @@ impl Memory {
     /// The version the last update came from.
     pub fn came_from(&self) -> Option<Version> {
         Version::parse(&self.from)
+    }
+    /// 0.2 has another welcome, and whoever was here before it is asked once whether they want to see it. That is about this one version,
+    /// so it stands here and not in the notes.
+    pub fn asks_again(&self, own: Version) -> bool {
+        self.unwelcomed && (own.0, own.1) == (WELCOMES.0, WELCOMES.1)
     }
     /// Somebody has seen what is new. `false`: that was known.
     pub fn seen(&mut self) -> bool {
@@ -302,6 +312,43 @@ mod tests {
             assert_eq!(v(bad), None, "{bad}");
         }
         assert_eq!(Version::own().to_string(), env!("CARGO_PKG_VERSION"));
+    }
+    /// Whether they want to go through the new welcome is asked of those who come from before it, as long as 0.2 runs, and of nobody else.
+    #[test]
+    fn who_is_asked_about_the_new_welcome() {
+        let v = |s: &str| Version::parse(s).unwrap();
+        let after = |way: &[&str], known: bool| {
+            let mut m = Memory { anew: true, ..Default::default() };
+            way.iter().for_each(|o| _ = m.begin(v(o), known, 0));
+            m.asks_again(v(way.last().unwrap()))
+        };
+        for (way, asks) in [
+            // Before the update, and after it.
+            (&["0.1.0"][..], false),
+            (&["0.1.0", "0.1.1"], false),
+            (&["0.1.0", "0.2.0"], true),
+            (&["0.1.0", "0.2.3"], true),
+            // Not answered yet, and there is another small one.
+            (&["0.1.0", "0.2.0", "0.2.0", "0.2.1"], true),
+            // New here, and later versions.
+            (&["0.2.0"], false),
+            (&["0.2.0", "0.2.1"], false),
+            (&["0.1.0", "0.3.0"], false),
+            (&["0.1.0", "0.2.0", "0.3.0"], false),
+            (&["0.1.0", "1.2.0"], false),
+        ] {
+            assert_eq!(after(way, false), asks, "{way:?}");
+        }
+        assert!(after(&["0.2.0"], true), "somebody was here, and nobody has written down with which one");
+        // Once it is said it stays said, also after the next small one, and what is written down is read again.
+        let mut m = Memory { ran: "0.1.0".into(), anew: true, ..Default::default() };
+        m.begin(v("0.2.0"), true, 0);
+        let mut m: Memory = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert!(m.asks_again(v("0.2.0")));
+        m.unwelcomed = false;
+        m.begin(v("0.2.1"), true, 0);
+        assert!(!m.asks_again(v("0.2.1")));
+        assert!(!serde_json::from_str::<Memory>(r#"{ "ran": "0.1.0", "anew": true }"#).unwrap().asks_again(v("0.2.0")), "what 0.1.0 has written");
     }
     #[test]
     fn a_release() {

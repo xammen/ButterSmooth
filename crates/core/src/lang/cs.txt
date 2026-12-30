@@ -301,7 +301,6 @@ Quit at any time and your taskbar comes back = Kdykoli program ukončíte, hlavn
 How should it look? = Jak má vypadat?
 You can change all of this later in settings. = Vše můžete později změnit v nastavení.
 Everything here can be undone with one click. = Vše tu vrátíte jedním kliknutím.
-Windows key and Alt+Tab = Klávesa Windows a Alt+Tab
 in use = používáno
 Download = Stahování
 Upload = Nahrávání

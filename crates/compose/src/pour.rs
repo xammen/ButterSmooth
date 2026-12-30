@@ -117,7 +117,7 @@ impl Pour {
         Ok(())
     }
     /// Words in the air. `k`: pixels for a unit of the interface, `up`: how far they rise while they come.
-    pub fn words(&mut self, r: Rect, k: f32, up: f32, seen: Seen, draw: impl FnOnce(&mut Painter)) -> Result<()> {
+    pub fn words(&mut self, r: Rect, k: f32, up: f32, seen: Seen, draw: impl FnOnce(&mut Painter)) -> Result<Visual> {
         let c = self.gfx.compositor.clone();
         let l = self.gfx.layer()?;
         l.paint(r.w / k, r.h / k, k, draw)?;
@@ -133,8 +133,9 @@ impl Pour {
         }
         self.seen(&l.visual, seen)?;
         self.air.Children()?.InsertAtTop(&l.visual)?;
+        let v = l.visual.cast()?;
         self.layers.push(l);
-        Ok(())
+        Ok(v)
     }
     /// The way out of it. `lit`: what lies over it while it is pointed at.
     pub fn button(&mut self, r: Rect, k: f32, seen: Seen, draw: impl FnOnce(&mut Painter), lit: impl FnOnce(&mut Painter)) -> Result<()> {

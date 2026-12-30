@@ -9,56 +9,119 @@ use crate::screens::Plug;
 pub enum Moment {
     #[default]
     Style,
+    Clock,
     Widgets,
-    /// Only for whoever has more than one screen.
-    Screens,
+    Music,
+    /// The mail and BetterTrumpet.
+    Extras,
+    /// The keys, the start with Windows, and the other screens if there are any.
     Ready,
+    /// Only for a copy that lies wherever it was downloaded to, and right after it has been installed. It comes first.
+    Install,
+}
+/// For whom it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Here {
+    /// This copy is a download, and none is installed.
+    pub adrift: bool,
+    /// It was one a moment ago.
+    pub fresh: bool,
 }
 impl Moment {
-    pub const ALL: [Moment; 4] = [Moment::Style, Moment::Widgets, Moment::Screens, Moment::Ready];
-    pub fn applies(self, screens: usize) -> bool {
-        self != Moment::Screens || screens > 1
+    /// In the order they are asked in.
+    pub const ALL: [Moment; 7] = [Moment::Install, Moment::Style, Moment::Clock, Moment::Widgets, Moment::Music, Moment::Extras, Moment::Ready];
+    pub fn applies(self, here: Here) -> bool {
+        self != Moment::Install || here.adrift || here.fresh
     }
-    /// Those that are asked with so many screens.
-    pub fn asked(screens: usize) -> impl DoubleEndedIterator<Item = Moment> {
-        Self::ALL.into_iter().filter(move |m| m.applies(screens))
+    fn place(self) -> usize {
+        Self::ALL.iter().position(|m| *m == self).unwrap_or(0)
     }
-    pub fn next(self, screens: usize) -> Option<Moment> {
-        Self::asked(screens).find(|m| *m as u8 > self as u8)
+    /// Those that are asked here.
+    pub fn asked(here: Here) -> impl DoubleEndedIterator<Item = Moment> {
+        Self::ALL.into_iter().filter(move |m| m.applies(here))
     }
-    pub fn back(self, screens: usize) -> Option<Moment> {
-        Self::asked(screens).rev().find(|m| (*m as u8) < self as u8)
+    pub fn next(self, here: Here) -> Option<Moment> {
+        Self::asked(here).find(|m| m.place() > self.place())
+    }
+    pub fn back(self, here: Here) -> Option<Moment> {
+        Self::asked(here).rev().find(|m| m.place() < self.place())
     }
     pub fn from(n: u8) -> Moment {
-        Self::ALL.get(n as usize).copied().unwrap_or(Moment::Ready)
+        Self::ALL.into_iter().find(|m| *m as u8 == n).unwrap_or(Moment::Ready)
     }
 }
 
-/// The themes to choose from. The others are in the settings.
-pub const STYLES: [&str; 4] = ["butter", "graphite", "paper", "echo"];
-
-/// The widgets to choose from, in the order they come to stand in. `discord`: it is installed.
-pub fn widgets(discord: bool) -> Vec<Island> {
-    use Island::*;
-    [Mail, Chat, Clips, Discord, Cpu, Memory, ScreenTime].into_iter().filter(|i| *i != Discord || discord).collect()
+/// Where the copy that has just been installed goes on, and what it was installed from.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Left {
+    pub at: u8,
+    pub download: Option<Download>,
+    /// Whether it is to start with Windows, once somebody has said so.
+    pub boot: Option<bool>,
 }
-/// Puts one of them on the bar, or takes it off again. They stand before the network and the clock, in the order they are offered in.
+/// Whether it starts with Windows unless somebody says otherwise. `said`: what they have said until now, `on`: it does already,
+/// `can`: it is installed, `off`: it was switched off in Windows itself.
+pub fn boots(said: Option<bool>, on: bool, can: bool, off: bool) -> bool {
+    !off && said.unwrap_or(on || can)
+}
+/// A program somebody has downloaded, and what tells it from another file that may lie in its place one day.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Download {
+    pub path: std::path::PathBuf,
+    /// Its disk, and its number there.
+    pub number: (u32, u64),
+    pub size: u64,
+    /// SHA-256.
+    pub sum: String,
+}
+
+/// Whoever only tries it is reminded once that it can be installed, so many seconds after the welcome.
+pub const REMINDS: i64 = 3 * 86400;
+
+/// The widgets to choose from, in the order they come to stand in on the bar.
+pub const SHELF: [Island; 15] = {
+    use Island::*;
+    [Music, Mail, Chat, Clips, Discord, Ai, Github, Cpu, Memory, Disk, Network, ScreenTime, Spaces, Wallpaper, ShowDesktop]
+};
+/// Those that are seen first. The last one is for whoever has Discord, or else the screen time.
+pub fn first(discord: bool) -> [Island; 5] {
+    use Island::*;
+    [Mail, Clips, Cpu, Memory, if discord { Discord } else { ScreenTime }]
+}
+/// All of them, those first.
+pub fn widgets(discord: bool) -> Vec<Island> {
+    let first = first(discord);
+    first.into_iter().chain(SHELF.into_iter().filter(|i| !first.contains(i) && (*i != Island::Discord || discord))).collect()
+}
+/// Puts one of them on the bar, or takes it off again. They stand before the network and the clock, in the order of the shelf.
 pub fn put(bar: &mut Bar, i: Island, on: bool) {
     if i == Island::Discord {
         // Without a call there would be nothing to see of it.
         bar.discord_stays = on;
     }
     if !on {
-        return bar.row.remove(i);
+        return bar.row.take_off(i);
     }
     if bar.row.has(i) {
         return;
     }
-    let all = widgets(true);
-    let later = all.iter().skip_while(|o| **o != i).skip(1).copied().chain([Island::System, Island::Status]);
+    let later = SHELF.iter().skip_while(|o| **o != i).skip(1).copied().chain([Island::System, Island::Status]);
     let next = later.into_iter().find(|o| bar.row.has(*o));
     bar.row.add(i);
-    bar.row.put_before(i, next);
+    // The one for the desktop is at the very end, where the corner of the screen is.
+    if i != Island::ShowDesktop {
+        bar.row.put_before(i, next);
+    }
+}
+
+/// Which of the three places for music that are offered is the one in the settings, if it is one of them. `spotify`: its app, if it is here.
+pub fn source(set: &str, spotify: Option<&str>) -> Option<u8> {
+    match set {
+        "" => Some(2),
+        crate::sites::TUBE => Some(0),
+        s => (Some(s) == spotify).then_some(1),
+    }
 }
 
 /// What the other screens have.
@@ -113,18 +176,6 @@ pub fn choose(bar: &mut Bar, plugs: &[Plug], to: Choice) {
         bar.lighten(plugs);
     }
 }
-/// Another one of the three for this screen alone.
-pub fn turn(bar: &mut Bar, plugs: &[Plug], monitor: isize) {
-    bar.others_offered = true;
-    match on_screen(bar, plugs, monitor) {
-        Some(Choice::Same) => bar.lighten_one(plugs, monitor),
-        Some(Choice::Light) => bar.switch(plugs, monitor, false),
-        _ => {
-            bar.switch(plugs, monitor, true);
-            bar.follow(plugs, monitor);
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -133,23 +184,52 @@ mod tests {
     use Choice::*;
     use Island::*;
 
+    /// Whoever goes through it again finds the music they have. What is not among the three is not taken for one of them.
+    #[test]
+    fn the_music_they_have_is_the_one_chosen() {
+        assert_eq!([source("", None), source(crate::sites::TUBE, None), source("Spotify.id", Some("Spotify.id"))], [Some(2), Some(0), Some(1)]);
+        assert_eq!([source("Tidal.exe", Some("Spotify.id")), source("Spotify.id", None)], [None, None]);
+    }
+
     fn desk(n: isize) -> Vec<Plug> {
         (1..=n).map(|m| Plug { monitor: m, id: format!(r"\\?\DISPLAY#M{m}#5&1&0&UID{m}#{{e6f07b5f}}"), main: m == 1 }).collect()
     }
     #[test]
-    fn with_one_screen_nobody_is_asked_about_others() {
+    fn the_questions_come_one_after_the_other() {
         use Moment::*;
-        assert_eq!(Moment::asked(1).collect::<Vec<_>>(), [Style, Widgets, Ready]);
-        assert_eq!(Moment::asked(3).count(), 4);
-        assert_eq!((Widgets.next(1), Widgets.next(2), Ready.next(3)), (Some(Ready), Some(Screens), None));
-        assert_eq!((Ready.back(1), Ready.back(2), Style.back(3)), (Some(Widgets), Some(Screens), None));
-        // The second screen was unplugged while it was asked about.
-        assert_eq!((Screens.next(1), Screens.applies(1)), (Some(Ready), false));
-        assert!(Moment::ALL.iter().enumerate().all(|(n, m)| *m as usize == n && Moment::from(n as u8) == *m));
+        let here = Here::default();
+        assert_eq!(Moment::asked(here).collect::<Vec<_>>(), [Style, Clock, Widgets, Music, Extras, Ready]);
+        assert_eq!((Widgets.next(here), Ready.next(here), Style.back(here), Ready.back(here)), (Some(Music), None, None, Some(Extras)));
+        assert!(Moment::ALL.iter().all(|m| Moment::from(*m as u8) == *m));
     }
     #[test]
-    fn the_styles_are_there() {
-        assert!(STYLES.iter().all(|s| crate::theme::find(s).id == *s));
+    fn only_a_download_is_asked_about_installing_and_that_first() {
+        use Moment::*;
+        for here in [Here { adrift: true, fresh: false }, Here { adrift: false, fresh: true }] {
+            assert_eq!(Moment::asked(here).next(), Some(Install));
+            assert_eq!((Install.next(here), Style.back(here), Install.back(here)), (Some(Style), Some(Install), None));
+        }
+        let here = Here::default();
+        assert_eq!((Install.applies(here), Install.next(here), Style.back(here)), (false, Some(Style), None));
+    }
+    #[test]
+    fn a_no_to_starting_with_windows_stays_one() {
+        assert!(boots(None, false, true, false) && boots(None, true, false, false) && !boots(None, false, false, false));
+        for (on, can) in [(false, true), (true, true), (true, false)] {
+            assert!(!boots(Some(false), on, can, false) && boots(Some(true), on, can, false));
+        }
+        // Windows has the last word.
+        assert!([None, Some(true), Some(false)].into_iter().all(|said| !boots(said, false, true, true)));
+        let left = |t: &str| serde_json::from_str::<Left>(t).unwrap().boot;
+        assert_eq!((left(r#"{ "at": 5 }"#), left(r#"{ "at": 5, "boot": false }"#)), (None, Some(false)));
+    }
+    #[test]
+    fn a_few_are_seen_first_and_none_is_missing_then() {
+        for discord in [true, false] {
+            let all = widgets(discord);
+            assert_eq!((all.len(), &all[..5]), (14 + discord as usize, &first(discord)[..]));
+            assert!(all.iter().all(|i| all.iter().filter(|o| *o == i).count() == 1));
+        }
     }
     #[test]
     fn widgets_stand_in_the_same_order_however_they_are_chosen() {
@@ -158,6 +238,12 @@ mod tests {
             put(&mut c.bar, i, true);
         }
         assert_eq!(c.bar.order, [Apps, Music, Mail, Clips, Memory, ScreenTime, System, Status]);
+        put(&mut c.bar, ShowDesktop, true);
+        assert_eq!(c.bar.order.last(), Some(&ShowDesktop));
+        put(&mut c.bar, ShowDesktop, false);
+        put(&mut c.bar, Music, false);
+        assert!(!c.bar.has(Music));
+        put(&mut c.bar, Music, true);
         put(&mut c.bar, Clips, false);
         put(&mut c.bar, Clips, false);
         put(&mut c.bar, Chat, true);
@@ -187,25 +273,15 @@ mod tests {
         assert!(b.others_offered);
     }
     #[test]
-    fn a_single_screen_goes_its_own_way() {
+    fn a_single_screen_can_go_its_own_way() {
         let p = desk(3);
         let mut b = Config::default().bar;
-        let all = |b: &Bar| (on_screen(b, &p, 2), on_screen(b, &p, 3));
-        turn(&mut b, &p, 3);
-        assert_eq!((all(&b), others(&b, &p)), ((Some(Same), Some(Light)), None));
-        turn(&mut b, &p, 3);
-        assert_eq!(all(&b), (Some(Same), Some(Nothing)));
-        turn(&mut b, &p, 3);
-        assert_eq!((all(&b), others(&b, &p)), ((Some(Same), Some(Same)), Some(Same)));
-        // From none at all, only that one comes back.
-        choose(&mut b, &p, Nothing);
-        turn(&mut b, &p, 2);
-        assert_eq!(all(&b), (Some(Same), Some(Nothing)));
-        // One with a bar of its own is none of the three, and the first click makes it like the main one.
+        b.lighten_one(&p, 3);
+        assert_eq!((on_screen(&b, &p, 2), on_screen(&b, &p, 3), others(&b, &p)), (Some(Same), Some(Light), None));
+        // One with a bar of its own is none of the three, until all of them get the same.
         b.arrange(&p, 2, crate::screens::Reach::Here, |r| r.take_off(Music));
-        assert_eq!(all(&b).0, None);
-        turn(&mut b, &p, 2);
-        assert_eq!(all(&b).0, Some(Same));
-        assert_eq!((Same.step(false), Same.step(true), Nothing.step(true)), (Same, Light, Nothing));
+        assert_eq!(on_screen(&b, &p, 2), None);
+        choose(&mut b, &p, Same);
+        assert_eq!(others(&b, &p), Some(Same));
     }
 }

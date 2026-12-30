@@ -38,6 +38,7 @@ the extension, the files and the entry in the registry.
 `page.js` runs in the page and uses what the page itself offers: its store for the queue, its own requests for search and lists, its own navigation to play.
 `link.js` passes text from there to `worker.js`, which has the browser start `ButterSmooth.exe`. That process does nothing but pass messages to the running ButterSmooth.
 
+- **What the player does** (from 1.2): `play` has the song, whether it plays, the place, the length and what can be done; `on`, `next`, `back` and `seek` go the other way. It is sent when something changes, never by the clock. So a video in another tab does not get in the way.
 - **Permissions**: `music.youtube.com`, `nativeMessaging`, and `scripting`, which reaches the tabs that were open before the extension came and is limited to the same site. Nothing else. No cookies, no storage, no server, no code from elsewhere.
 - **The pipe** can be opened only by the same Windows user, and both ends check it. The browser lets only our extension start the program, and the program checks that again.
 - **What arrives is not trusted**: size, depth, lengths and types are limited (`crates/core/src/tube.rs`), covers come only from Google's picture hosts, and nothing is opened or run.
@@ -52,6 +53,8 @@ Measured in a headless Edge on the real site, signed out, two runs, with a debug
 | --- | --- |
 | Page, while a song plays | no difference to be seen: nothing is sent |
 | Page, at a new song | 7 to 12 ms for everybody who listens to its store, ours among them; one message of 2 to 3 KB, 17 KB while the panel is open |
+| 45 s with songs of 15 s | 7 messages about the queue, 7 about the player and 1 about the volume, 16 KB in all (11 KB before 1.2 had `play`) |
+| Paused | no messages |
 | The program between | 3 MB of its own, 16 ms of processor time in all |
 | No tab with YouTube Music | the extension sleeps, the program between has ended, one thread of ButterSmooth waits |
 
@@ -61,7 +64,7 @@ Measured in a headless Edge on the real site, signed out, two runs, with a debug
     SMOOTH_HOME=<folder> node extension/test/run.mjs <browser.exe> <ButterSmooth.exe> [real]
 
 Both at once, with the same folder. The browser is headless, with a profile that is thrown away. `made` is `extension/test/page.html`, where somebody is
-signed in; `real` is the public site, signed out. Only the browser's look into the registry is left out.
+signed in, and a second page plays a video meanwhile; `real` is the public site, signed out; `old` is `made` with an extension from before 1.2, whose folder is in `EXTENSION` for `run.mjs`. Only the browser's look into the registry is left out.
 Pictures: `ButterSmooth --render web-search out.png fr light`. Films: `steps::web_songs`, `steps::web_adding` and `steps::web_story`.
 
 The way by hand, each with a profile that is thrown away and on a desktop nobody sees: `extension/test/drag.mjs` drops the folder onto the page with the

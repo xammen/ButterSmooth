@@ -3,7 +3,8 @@
 //! the server or somebody here has something to say.
 use crate::{secret, util, Post};
 use smooth_core::config::Mailbox;
-use smooth_core::mail::{self, Action, Mark, Order, Session, Way};
+use smooth_core::kinds::{Kind, Sorting};
+use smooth_core::mail::{self, Action, Kept, Mark, Order, Session, Way};
 use smooth_core::quiet::{self, Care};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
@@ -197,6 +198,10 @@ enum Wake {
     Enough,
     /// Ask quietly, so often. See `smooth_core::quiet`.
     Pace(Option<Duration>),
+    /// Whether the mails are to be sorted at all, and whether somebody may have sorted them otherwise by now.
+    Sort(bool),
+    SortAgain,
+    More(Kind),
     /// The connection with this number that asks is no more, or it is time for another.
     Over(u64),
     Data(u64, Vec<u8>),
@@ -245,6 +250,18 @@ impl Watch {
     pub fn pace(&self, every: Option<Duration>) {
         self.tell(Wake::Pace(every));
     }
+    /// Sort the mails from now on, or leave that.
+    pub fn sort(&self, on: bool) {
+        self.tell(Wake::Sort(on));
+    }
+    /// Somebody looks at the inbox. If the server sorts it, ask how it is sorted now.
+    pub fn sort_again(&self) {
+        self.tell(Wake::SortAgain);
+    }
+    /// Somebody looks at the mails of this sort: fetch as many of it as there are of the main ones. Asked for again, nothing happens.
+    pub fn more(&self, kind: Kind) {
+        self.tell(Wake::More(kind));
+    }
 }
 
 impl Drop for Watch {
@@ -280,6 +297,11 @@ struct Worker {
     burst: Cell<Instant>,
     pace: Cell<Option<Duration>>,
     care: Arc<Mutex<Care>>,
+    /// The mails are to be sorted, and what is known about how the server does it.
+    sorts: Cell<bool>,
+    sorting: Sorting,
+    /// What the last line knew of the inbox.
+    kept: RefCell<Kept>,
     over: Arc<AtomicBool>,
 }
 impl Drop for Worker {
@@ -304,6 +326,10 @@ impl Worker {
     }
     fn login(&self, user: &str) -> Result<String, Status> {
         sign_in(&self.account, self.plain, user)
+    }
+    /// The address whose mails are sorted, if they are.
+    fn sorts(&self) -> Option<String> {
+        self.sorts.get().then(|| self.account.user.clone())
     }
     /// Ask once a second for so long.
     fn expect(&self, session: &Session, user: &str, long: Duration) {
@@ -349,6 +375,8 @@ impl Worker {
             burst: self.burst.get(),
             pace: self.pace.get(),
             care: self.care.clone(),
+            sorts: self.sorts(),
+            sorting: self.sorting.clone(),
         };
         // For a quiet question it may be too soon to sign in again.
         let rests = if burst { Duration::ZERO } else { self.care.lock().unwrap().rests(now) };
@@ -369,11 +397,14 @@ impl Worker {
         };
         let mut session = session.since(self.mark.get(), util::now());
         session.patient = self.patient.get();
+        (session.sorts, session.sorting) = (self.sorts(), self.sorting.clone());
+        session.memory = self.kept.take();
         self.up.set(false);
         if self.asked.take() {
             session.refresh();
         }
         let end = self.talk(&socket, &mut session, user);
+        self.kept.replace(std::mem::take(&mut session.memory));
         self.asked.set(session.refreshing());
         self.patient.set(session.patient || session.forgotten());
         if self.up.get() {
@@ -424,6 +455,18 @@ impl Worker {
                     }
                     continue;
                 }
+                Ok(Wake::Sort(on)) => {
+                    self.sort(on);
+                    session.sorts = self.sorts();
+                    if !on {
+                        session.unsort();
+                        continue;
+                    }
+                    // The list says too little about them until now.
+                    session.refresh()
+                }
+                Ok(Wake::SortAgain) => session.sort_again(),
+                Ok(Wake::More(kind)) => session.more(kind),
                 Ok(Wake::Over(n)) => {
                     self.over(n);
                     self.tend(session, user);
@@ -472,6 +515,10 @@ impl Worker {
         }
     }
 
+    fn sort(&self, on: bool) {
+        self.sorts.set(on);
+        self.pass_on(Wake::Sort(on));
+    }
     fn over(&self, n: u64) {
         self.asks.borrow_mut().take_if(|a| a.0 == n);
     }
@@ -544,8 +591,9 @@ impl Worker {
                         self.pace.set(every);
                         self.pass_on(Wake::Pace(every));
                     }
+                    Wake::Sort(on) => self.sort(on),
                     Wake::Over(n) => self.over(n),
-                    Wake::Data(..) => {}
+                    Wake::Data(..) | Wake::SortAgain | Wake::More(_) => {}
                 }
             }
             delay = (delay * 2).clamp(5, 600);
@@ -574,6 +622,8 @@ struct Asker {
     burst: Instant,
     pace: Option<Duration>,
     care: Arc<Mutex<Care>>,
+    sorts: Option<String>,
+    sorting: Sorting,
 }
 impl Asker {
     /// Something was said that is not from the server. `false`: it is over.
@@ -583,6 +633,7 @@ impl Asker {
             Wake::Expect(long) => self.burst = Instant::now() + long,
             Wake::Enough => self.burst = Instant::now(),
             Wake::Pace(every) => self.pace = every,
+            Wake::Sort(on) => self.sorts = on.then(|| self.account.user.clone()),
             _ => {}
         }
         true
@@ -622,6 +673,7 @@ impl Asker {
             None => Socket::connect(&self.account.server)?,
         };
         let mut session = Session::asking(mark);
+        (session.google, session.sorting) = (self.google, self.sorting.clone());
         let (mut pending, mut sent, mut answered, mut opened) = (false, Instant::now(), true, false);
         let mut deadline = Some(sent + session.timeout());
         loop {
@@ -635,6 +687,7 @@ impl Asker {
                 None => self.input.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             session.quiet = !self.hurries();
+            session.sorts.clone_from(&self.sorts);
             let actions = match heard {
                 Ok(Wake::Data(_, bytes)) if bytes.is_empty() => return Err(Status::Offline),
                 Ok(Wake::Data(_, bytes)) => {
@@ -682,7 +735,7 @@ impl Asker {
                         };
                         (self.say)(Event::Code(uid, code, Course { road, heard: sent, known: Instant::now() }));
                     }
-                    news @ Action::New(_) => (self.say)(Event::News(news)),
+                    news @ (Action::New(_) | Action::Kinds(_)) => (self.say)(Event::News(news)),
                     _ => {}
                 }
             }
@@ -716,10 +769,11 @@ pub fn rehearse(port: u16) {
     REHEARSED.store(port, Ordering::Relaxed);
 }
 
-pub fn start(account: Mailbox, post: Post<(u64, Event)>) -> Watch {
-    watch(account, post, rehearsal())
+/// `sorts`: find out of each mail what sort of mail it is, see `smooth_core::kinds`.
+pub fn start(account: Mailbox, sorts: bool, post: Post<(u64, Event)>) -> Watch {
+    watch(account, sorts, post, rehearsal())
 }
-fn watch(account: Mailbox, post: Post<(u64, Event)>, plain: Option<u16>) -> Watch {
+fn watch(account: Mailbox, sorts: bool, post: Post<(u64, Event)>, plain: Option<u16>) -> Watch {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     smooth_core::letter::READER.get_or_init(|| util::code_page);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -743,6 +797,9 @@ fn watch(account: Mailbox, post: Post<(u64, Event)>, plain: Option<u16>) -> Watc
         burst: Cell::new(Instant::now()),
         pace: Cell::new(None),
         care: Arc::default(),
+        sorts: Cell::new(sorts),
+        sorting: Sorting::default(),
+        kept: RefCell::default(),
         over: over.clone(),
     };
     util::thread("mail", move || worker.watch());
@@ -779,7 +836,7 @@ mod played;
 
 #[cfg(test)]
 mod tests {
-    use super::played::{morning, serve, Mailbox as Played};
+    use super::played::{all_sorts, morning, mostly_shops, serve, Mailbox as Played};
     use super::*;
     use smooth_core::letter::Block;
     use smooth_core::mail::Place;
@@ -798,6 +855,13 @@ mod tests {
         /// The same on a line where every question takes `trip` milliseconds and so many bytes come in one.
         fn far(mut m: Played, trip: u64, rate: usize) -> Try {
             morning(&mut m);
+            Self::with(m, trip, rate, false)
+        }
+        /// The mails are sorted.
+        fn sorted(m: Played) -> Try {
+            Self::with(m, 0, 1 << 20, true)
+        }
+        fn with(m: Played, trip: u64, rate: usize, sorts: bool) -> Try {
             let played = Arc::new(Mutex::new(m));
             let mut port = serve(0, played.clone());
             if trip > 0 {
@@ -805,7 +869,7 @@ mod tests {
             }
             let (tx, heard) = channel();
             let account = Mailbox { user: "moi@exemple.fr".into(), server: "imap.exemple.fr".into(), enabled: true, ..Default::default() };
-            let watch = watch(account, Arc::new(move |e: (u64, Event)| drop(tx.send(e.1))), Some(port));
+            let watch = watch(account, sorts, Arc::new(move |e: (u64, Event)| drop(tx.send(e.1))), Some(port));
             Try { played, watch, heard }
         }
         /// The next thing that is said and fits.
@@ -1045,7 +1109,7 @@ mod tests {
     fn a_whole_visit_to_a_mailbox_like_that_of_google() {
         let t = Try::new(Played::google());
         assert!(t.hear(|e| if let Event::State(s) = e { Some(s) } else { None }) == Status::Connected);
-        assert_eq!(t.news(|a| if let Action::Places(a, b) = a { Some((a, b)) } else { None }), (true, true));
+        assert_eq!(t.news(|a| if let Action::Places(a, b, c) = a { Some((a, b, c)) } else { None }), (true, true, true));
         let heads = t.news(|a| if let Action::List(7, h) = a { Some(h) } else { None });
         assert_eq!(heads.iter().map(|h| (h.uid, h.seen)).collect::<Vec<_>>(), [(1, true), (2, true), (3, true), (4, false)]);
         assert_eq!((heads[2].name.as_str(), heads[2].subject.as_str(), heads[2].id.as_str()), ("Élodie Marchand", "Les photos de dimanche", "3@exemple.fr"));
@@ -1082,7 +1146,7 @@ mod tests {
     #[test]
     fn a_plain_server_is_treated_with_care() {
         let t = Try::new(Played::plain());
-        assert_eq!(t.news(|a| if let Action::Places(a, b) = a { Some((a, b)) } else { None }), (false, true));
+        assert_eq!(t.news(|a| if let Action::Places(a, b, c) = a { Some((a, b, c)) } else { None }), (false, true, true));
         t.news(|a| if let Action::List(..) = a { Some(()) } else { None });
         // Somebody else has marked this one and not decided yet.
         t.played.lock().unwrap().folders[0].2[0].deleted = true;
@@ -1090,6 +1154,358 @@ mod tests {
         t.watch.order(7, Order::Move(4, Place::Archive));
         assert_eq!(t.news(|a| matches!(a, Action::Failed(_)).then_some(a)), Action::Failed(Order::Move(4, Place::Archive)));
         assert_eq!((t.uids(0), t.uids(1)), (vec![1, 2, 4], vec![3]));
+    }
+
+    fn kinds_of(t: &Try) -> Vec<Kind> {
+        t.news(|a| if let Action::List(_, h) = a { Some(h) } else { None }).iter().map(|h| h.kind).collect()
+    }
+    fn said(t: &Try, what: &str) -> usize {
+        t.played.lock().unwrap().said.iter().filter(|s| s.contains(what)).count()
+    }
+    /// Both ways to sort come to the same for mails that say honestly what they are.
+    #[test]
+    fn mails_are_sorted_by_google_or_by_what_they_say() {
+        let of = |mut m: Played, n: usize| {
+            all_sorts(&mut m, n);
+            Try::sorted(m)
+        };
+        let google = of(Played::google(), 20);
+        let kinds = kinds_of(&google);
+        use Kind::*;
+        assert_eq!(kinds[..10], [Main, Promotions, Social, Social, Promotions, Social, Updates, Promotions, Updates, Updates]);
+        // How many are unread is asked as well, a moment later.
+        assert_eq!(said(&google, ":* X-GM-RAW"), 3);
+        assert_eq!(kinds_of(&of(Played::plain(), 20)), kinds);
+        // At Google, but nothing was sorted there, or it does not know the question.
+        let mut m = Played::google();
+        all_sorts(&mut m, 20);
+        m.folders[0].2.iter_mut().for_each(|x| x.category = None);
+        assert_eq!(kinds_of(&Try::sorted(m)), kinds);
+        let mut m = Played { trips: Some("UID SEARCH"), always: true, ..Played::google() };
+        all_sorts(&mut m, 20);
+        let t = Try::sorted(m);
+        assert_eq!(kinds_of(&t), kinds);
+        t.watch.refresh();
+        kinds_of(&t);
+        assert_eq!((said(&t, "SEARCH"), said(&t, "LOGIN")), (3, 1), "it was asked again, or connected again");
+        // Thousands of them: only the last ones are asked about.
+        let t = of(Played::google(), 5000);
+        assert_eq!(kinds_of(&t).len(), 50);
+        assert_eq!(said(&t, "UID SEARCH 4951:*"), 3);
+    }
+    #[test]
+    fn what_comes_is_sorted_and_its_code_waits_for_nothing() {
+        let mut m = Played::google();
+        all_sorts(&mut m, 10);
+        let t = Try::sorted(m);
+        kinds_of(&t);
+        let put = |code: &str, category: &'static str| {
+            let mut m = t.played.lock().unwrap();
+            let uid = m.put("Acme <news@acme.example>", "Bienvenue", NOW, false, &played::code_mail(code, 2000));
+            m.sorted(category);
+            uid
+        };
+        let uid = put("771200", "promotions");
+        let mut order = vec![];
+        while !order.contains(&"kind") {
+            match t.heard.recv_timeout(Duration::from_secs(5)).expect("nothing was said") {
+                Event::Code(u, c, _) if u == uid && c == "771200" => order.push("code"),
+                Event::News(Action::New(h)) if h.uid == uid && h.waits => order.push("new"),
+                Event::News(Action::Kinds(k)) => {
+                    assert_eq!(k, [(uid, Some(Kind::Promotions))]);
+                    order.push("kind");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(order, ["new", "code", "kind"]);
+        // Somebody puts it elsewhere, and later looks at the inbox here. Nothing is fetched for that.
+        t.played.lock().unwrap().folders[0].2.last_mut().unwrap().category = None;
+        let fetched = said(&t, "FETCH");
+        t.watch.sort_again();
+        let kinds = t.news(|a| if let Action::Kinds(k) = a { Some(k) } else { None });
+        assert_eq!((kinds.len(), kinds.last().copied()), (11, Some((uid, Some(Kind::Main)))));
+        assert_eq!(said(&t, "FETCH"), fetched);
+        // The line breaks right when it is asked how one is sorted. The next one says it.
+        t.played.lock().unwrap().drops = Some("UID SEARCH");
+        put("771201", "updates");
+        assert_eq!(kinds_of(&t).last(), Some(&Kind::Updates));
+        assert_eq!(said(&t, "LOGIN"), 2);
+    }
+    /// The one that only asks sorts what it finds, and the other one hears of it long after that.
+    #[test]
+    fn what_is_found_by_asking_is_sorted_too() {
+        let mut m = Played { late: Duration::from_secs(20), ..Played::google() };
+        all_sorts(&mut m, 10);
+        let t = Try::sorted(m);
+        kinds_of(&t);
+        t.watch.pace(Some(Duration::from_millis(300)));
+        std::thread::sleep(Duration::from_millis(900));
+        let before = said(&t, "SEARCH");
+        let uid = {
+            let mut m = t.played.lock().unwrap();
+            let uid = m.put("Acme <a@acme.example>", "Bonjour", NOW, false, "\r\nBonjour\r\n");
+            m.sorted("social");
+            uid
+        };
+        assert_eq!(t.news(|a| if let Action::Kinds(k) = a { Some(k) } else { None }), [(uid, Some(Kind::Social))]);
+        std::thread::sleep(Duration::from_millis(900));
+        assert_eq!(said(&t, "SEARCH") - before, 3, "it asks how things are sorted when nothing has come");
+    }
+    #[test]
+    fn sorting_can_begin_and_end_while_it_runs() {
+        let mut m = Played::plain();
+        all_sorts(&mut m, 10);
+        m.able = "IMAP4rev1 IDLE";
+        let t = Try::with(m, 0, 1 << 20, false);
+        assert!(kinds_of(&t).iter().all(|k| *k == Kind::Main));
+        assert_eq!(said(&t, "LIST-UNSUBSCRIBE"), 0, "more is asked for than is needed");
+        t.watch.sort(true);
+        assert_eq!(kinds_of(&t)[1], Kind::Promotions);
+        t.watch.sort(false);
+        t.watch.refresh();
+        assert!(kinds_of(&t).iter().all(|k| *k == Kind::Main));
+        assert_eq!((said(&t, "LIST-UNSUBSCRIBE"), said(&t, "LOGIN")), (1, 1));
+    }
+    #[test]
+    fn spam_is_only_looked_at_when_somebody_asks() {
+        for mut m in [Played::google(), Played::plain()] {
+            morning(&mut m);
+            let uid = m.put("Prix <gagnez@prix.example>", "Vous avez gagné", NOW, false, "\r\nhttps://prix.example\r\n");
+            m.as_junk();
+            let junk = m.folders.len() - 1;
+            let series = 7 + junk as u32;
+            let t = Try::sorted(m);
+            assert_eq!(kinds_of(&t).len(), 4);
+            assert!(said(&t, "Spam") + said(&t, "Junk") == 0);
+            t.watch.order(0, Order::Junk);
+            let heads = t.news(|a| if let Action::Junk(s, h) = a { (s == series).then_some(h) } else { None });
+            assert_eq!(heads.iter().map(|h| (h.uid, h.kind)).collect::<Vec<_>>(), [(uid, Kind::Junk)]);
+            t.watch.order(0, Order::OpenJunk(series, uid));
+            t.news(|a| if let Action::JunkLetter(u, _) = a { (u == uid).then_some(()) } else { None });
+            assert!(!t.played.lock().unwrap().folders[junk].2[0].seen, "looking has marked it");
+            // What comes to the inbox while the other folder is open is not lost.
+            t.watch.order(0, Order::NotJunk(series, uid));
+            t.played.lock().unwrap().put("Bob <b@exemple.fr>", "Pendant ce temps", NOW, false, "\r\nBonjour\r\n");
+            assert_eq!(t.news(|a| matches!(a, Action::Done(_) | Action::Failed(_)).then_some(a)), Action::Done(Order::NotJunk(series, uid)));
+            t.watch.refresh();
+            let mut subjects: Vec<String> = vec![];
+            while !["Pendant ce temps", "Vous avez gagné"].iter().all(|s| subjects.iter().any(|x| x == s)) {
+                subjects.extend(t.news(|a| match a {
+                    Action::New(h) => Some(vec![h.subject]),
+                    Action::List(_, h) => Some(h.into_iter().map(|h| h.subject).collect()),
+                    _ => None,
+                }));
+            }
+            assert!(t.uids(junk).is_empty() && t.uids(0).len() == 6);
+            // The line breaks while the folder is open. Whoever waits is told, and the inbox is there again.
+            t.played.lock().unwrap().drops = Some("EXAMINE");
+            t.watch.order(0, Order::Junk);
+            assert_eq!(t.news(|a| matches!(a, Action::Failed(_)).then_some(a)), Action::Failed(Order::Junk));
+            assert_eq!(kinds_of(&t).len(), 6);
+        }
+    }
+    /// What the list has after all that is told, as the panel does it.
+    #[derive(Default)]
+    struct Told {
+        heads: std::collections::BTreeMap<u32, Kind>,
+        keep: Vec<u32>,
+        unread: Option<[u32; 4]>,
+        /// How often a mail came that was there already.
+        twice: usize,
+    }
+    impl Told {
+        /// Until there is no more to come of this sort. Returns how long the list took, and what had been said and sent by then.
+        fn until(&mut self, t: &Try, kind: Kind) -> (Duration, usize, usize) {
+            let begun = Instant::now();
+            let mut list = Default::default();
+            loop {
+                let done = t.news(|a| {
+                    Some(match a {
+                        Action::Keep(uids) => (Some(uids), None, None, None),
+                        Action::List(_, h) => (None, Some((true, h)), None, None),
+                        Action::Older(h) => (None, Some((false, h)), None, None),
+                        Action::New(h) => (None, Some((false, vec![h])), None, None),
+                        Action::Drop(uids) => (None, None, Some(uids), None),
+                        Action::Gone(uid) => (None, None, Some(vec![uid]), None),
+                        Action::Unread(n) => (None, None, None, Some(Err(n))),
+                        Action::Full(k) => (None, None, None, Some(Ok(k))),
+                        _ => return None,
+                    })
+                });
+                if let Some(uids) = done.0 {
+                    self.keep = uids;
+                }
+                if let Some((anew, heads)) = done.1 {
+                    if anew {
+                        let keep = std::mem::take(&mut self.keep);
+                        self.heads.retain(|uid, _| keep.contains(uid));
+                        let m = t.played.lock().unwrap();
+                        list = (begun.elapsed(), m.said.len(), m.sent);
+                    }
+                    self.twice += heads.iter().filter(|h| self.heads.insert(h.uid, h.kind).is_some()).count();
+                }
+                done.2.into_iter().flatten().for_each(|uid| _ = self.heads.remove(&uid));
+                match done.3 {
+                    Some(Err(n)) => self.unread = Some(n),
+                    Some(Ok(k)) if k == kind => return list,
+                    _ => {}
+                }
+            }
+        }
+        fn of(&self, kind: Kind) -> usize {
+            self.heads.values().filter(|k| **k == kind).count()
+        }
+    }
+    fn shops(mut m: Played) -> Played {
+        mostly_shops(&mut m, 2000);
+        m
+    }
+    fn plain() -> Played {
+        Played { able: "IMAP4rev1 IDLE MOVE", ..Played::plain() }
+    }
+    #[test]
+    fn there_are_main_ones_also_where_nearly_all_is_advertising() {
+        for (name, m, main, most) in [("google", shops(Played::google()), 50, 13), ("others", shops(plain()), 30, 11)] {
+            let google = name == "google";
+            // On a line as to a server on the net.
+            let t = Try::with(m, 40, 2000, true);
+            let mut told = Told::default();
+            let (first, said, sent) = told.until(&t, Kind::Main);
+            std::thread::sleep(Duration::from_millis(200));
+            let end = |t: &Try| {
+                let m = t.played.lock().unwrap();
+                (m.said.len(), m.sent)
+            };
+            let all = end(&t);
+            println!(
+                "{name}: the list after {first:.0?}, {said} commands, {sent} bytes; then {} main ones, {} in all, after {} commands, {} bytes",
+                told.of(Kind::Main),
+                told.heads.len(),
+                all.0,
+                all.1
+            );
+            assert_eq!((told.of(Kind::Main), told.twice), (main, 0));
+            assert!(told.of(Kind::Promotions) <= 60 && all.0 - said <= most, "{all:?} {said}");
+            assert_eq!(
+                told.unread,
+                google.then_some([66, 600, 0, 0].map(|_| 0)).map(|_| {
+                    let m = t.played.lock().unwrap();
+                    let n = |c: Option<&str>| m.folders[0].2.iter().filter(|x| !x.seen && x.category == c).count() as u32;
+                    [n(None), n(Some("promotions")), 0, 0]
+                })
+            );
+            // Another sort comes when somebody opens it, and only once.
+            t.watch.more(Kind::Promotions);
+            t.watch.more(Kind::Promotions);
+            told.until(&t, Kind::Promotions);
+            assert!((50..=60).contains(&told.of(Kind::Promotions)), "{}", told.of(Kind::Promotions));
+            std::thread::sleep(Duration::from_millis(300));
+            let rest = end(&t);
+            std::thread::sleep(Duration::from_millis(600));
+            assert_eq!(end(&t), rest, "it goes on when nothing happens");
+            // Asking for news fetches nothing again that is known.
+            t.watch.refresh();
+            told.until(&t, Kind::Main);
+            assert_eq!(told.of(Kind::Main), main);
+            assert!(t.played.lock().unwrap().said[rest.0..].iter().filter(|s| s.contains("BODY")).count() == 1);
+        }
+    }
+    #[test]
+    fn a_code_does_not_wait_for_what_lies_further_back() {
+        // It comes with the first step back, the worst moment there is. What counts is what is said and sent before it is here, and how long
+        // that takes on a slow line is worked out: a clock would only tell how busy this computer is.
+        const TRIP: usize = 60;
+        const RATE: usize = 200;
+        for (m, step) in [(shops(Played::google()), "UID SEARCH 1001:* X-GM-RAW \"-"), (shops(plain()), "FETCH 1901:1950")] {
+            let m = Played { brings: Some((step, played::code_mail("482913", 2000))), ..m };
+            let uid = m.next;
+            let t = Try::with(m, TRIP as u64, RATE, true);
+            assert_eq!(t.hear(|e| if let Event::Code(n, code, _) = e { Some((n, code)) } else { None }), (uid, "482913".into()));
+            let m = t.played.lock().unwrap();
+            let from = m.said.iter().position(|s| s.starts_with(step)).unwrap();
+            let to = from + m.said[from..].iter().position(|s| s.starts_with(&format!("UID FETCH {uid}:"))).unwrap();
+            let bytes = m.before.get(to + 1).unwrap_or(&m.sent) - m.before[from];
+            let ms = (to + 1 - from) * TRIP + bytes / RATE;
+            println!("a code while the list goes back: {} questions, {bytes} bytes, {ms} ms", to + 1 - from);
+            assert!(ms < 1200, "{ms} ms: {:#?}", &m.said[from..=to]);
+        }
+    }
+    #[test]
+    fn going_back_where_the_server_does_not_help() {
+        // The tabs are switched off: nothing has a category. Or it does not know the question for the main ones.
+        for off in [true, false] {
+            let mut m = Played { poor: true, ..shops(Played::google()) };
+            if off {
+                m.folders[0].2.iter_mut().for_each(|m| m.category = None);
+            }
+            let t = Try::sorted(m);
+            let mut told = Told::default();
+            told.until(&t, Kind::Main);
+            assert_eq!((told.of(Kind::Main), told.of(Kind::Promotions), told.twice), (30, 60, 0), "{off}");
+        }
+        // Two at once do not get into each other's way.
+        let (a, b) = (Try::sorted(shops(Played::google())), Try::sorted(shops(plain())));
+        let mut told = [Told::default(), Told::default()];
+        told[0].until(&a, Kind::Main);
+        told[1].until(&b, Kind::Main);
+        assert_eq!(told.map(|t| t.of(Kind::Main)), [50, 30]);
+    }
+    #[test]
+    fn the_line_goes_while_the_list_goes_back() {
+        // Each time in the middle of another step. What was there stays, and nothing of it is fetched twice.
+        let google = ["UID SEARCH 1001:* X-GM-RAW \"-", "UID SEARCH RETURN", "UID FETCH"].map(|d| (d, true));
+        let others = ["FETCH 1901:1950", "FETCH 1801:1850"].map(|d| (d, false));
+        for (drops, of) in google.into_iter().chain(others) {
+            let m = Played { drops: Some(drops), ..shops(if of { Played::google() } else { plain() }) };
+            let t = Try::sorted(m);
+            let mut told = Told::default();
+            told.until(&t, Kind::Main);
+            let m = t.played.lock().unwrap();
+            assert!(m.drops.is_none() && m.said.iter().filter(|s| *s == "LOGIN").count() >= 2, "{drops}");
+            assert_eq!(told.of(Kind::Main), if of { 50 } else { 30 }, "{drops}");
+            let twice = m.said.iter().filter(|s| s.starts_with("FETCH 1901:1950")).count();
+            assert!(of || twice == if drops.contains("1901") { 2 } else { 1 }, "{:?}", m.said);
+        }
+    }
+    /// What sorting adds to a connection: the words that are said, and the bytes that come.
+    #[test]
+    fn what_sorting_costs() {
+        let further =
+            |s: &str| s.contains("RAW \"-") || s.contains("COUNT") || s.ends_with("(UID FLAGS)") || s.starts_with("UID FETCH") && s.contains("HEADER") || s.starts_with("FETCH") && !s.contains(":*");
+        let go = |google: bool, sorts: bool| {
+            let mut m = if google { Played::google() } else { Played { able: "IMAP4rev1 IDLE MOVE", ..Played::plain() } };
+            all_sorts(&mut m, 2000);
+            let t = Try::with(m, 0, 1 << 20, sorts);
+            kinds_of(&t);
+            std::thread::sleep(Duration::from_millis(150));
+            let at = |t: &Try| {
+                let m = t.played.lock().unwrap();
+                // What lies further back is measured above.
+                (m.said.iter().filter(|s| !further(s)).count(), m.sent)
+            };
+            let begun = at(&t);
+            t.watch.refresh();
+            kinds_of(&t);
+            std::thread::sleep(Duration::from_millis(150));
+            let again = at(&t);
+            t.played.lock().unwrap().put("Bob <b@exemple.fr>", "Salut", NOW, false, "\r\nBonjour\r\n");
+            t.news(|a| matches!(a, Action::New(_)).then_some(()));
+            std::thread::sleep(Duration::from_millis(150));
+            let new = at(&t);
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(at(&t), new, "it goes on when nothing happens");
+            println!("google {google:<5} sorted {sorts:<5} connecting {begun:?}, refresh {:?}, one new mail {:?}", (again.0 - begun.0, again.1 - begun.1), (new.0 - again.0, new.1 - again.1));
+            (begun, again, new)
+        };
+        for google in [true, false] {
+            let (without, with) = (go(google, false), go(google, true));
+            let more = if google { 3 } else { 0 };
+            assert_eq!(with.0 .0 - without.0 .0, more);
+            assert_eq!(with.1 .0 - without.1 .0, 2 * more);
+            assert_eq!(with.2 .0 - without.2 .0, 3 * more);
+            assert!(with.0 .1 - without.0 .1 < 180 * 1024, "{}", with.0 .1 - without.0 .1);
+        }
     }
 
     #[test]

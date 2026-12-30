@@ -304,7 +304,6 @@ Quit at any time and your taskbar comes back = Thoát bất kỳ lúc nào và t
 How should it look? = Bạn muốn giao diện thế nào?
 You can change all of this later in settings. = Bạn có thể thay đổi tất cả sau này trong cài đặt.
 Everything here can be undone with one click. = Mọi thứ ở đây đều có thể hoàn tác bằng một cú nhấp.
-Windows key and Alt+Tab = Phím Windows và Alt+Tab
 in use = đang dùng
 Download = Tải xuống
 Upload = Tải lên

@@ -6,7 +6,7 @@ use crate::fold::Gone;
 use crate::state::{Act, Slide};
 use crate::surface::{px, Cx};
 use crate::ui::{Out, Role, Spot, Ui};
-use smooth_compose::glass::{drive, fade, put, steer, ui_color};
+use smooth_compose::glass::{drive, fade, go, put, steer, ui_color};
 use smooth_compose::parts::Slide as Rider;
 use smooth_compose::{Align, Layer, Painter, TextStyle};
 use smooth_core::color::{Color, Palette};
@@ -26,6 +26,19 @@ pub enum Form {
     Block,
     /// A thin line with a knob, for a volume that stands in one line with its name. Its number never rolls.
     Line,
+    /// The same beside something that counts for more: finer, in the ink of a remark, and with a knob only for whoever is
+    /// about to turn it.
+    Fine,
+}
+impl Form {
+    /// How high the line is, and how large its knob, for the two that are one.
+    fn line(self) -> Option<(f32, f32)> {
+        match self {
+            Form::Line => Some((THIN, KNOB)),
+            Form::Fine => Some(FINE),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +65,8 @@ pub struct Dial {
     pub quiet: bool,
     /// In the colour of the text and not in the accent, so that two blocks are not one.
     pub plain: bool,
+    /// It stands on a ground with colours of its own.
+    pub pal: Option<Palette>,
 }
 
 /// How much of a full turn a gauge takes, and where it begins, from twelve o'clock.
@@ -70,6 +85,7 @@ const PIN: (f32, f32) = (3.0, 20.0);
 /// How high the line is, and how large its knob.
 const THIN: f32 = 6.0;
 pub const KNOB: f32 = 14.0;
+pub const FINE: (f32, f32) = (3.0, 10.0);
 /// The corners of a block.
 pub const BLOCK: f32 = 16.0;
 /// Two changes this close together are one movement: the digits change at once, as nobody could read them on their way.
@@ -79,7 +95,7 @@ const LEAP: f32 = 0.05;
 
 impl Dial {
     pub fn new(slide: Slide, form: Form, r: Rect, value: f32) -> Dial {
-        Dial { slide, form, r, value: value.clamp(0.0, 1.0), sign: None, number: None, words: vec![], quiet: false, plain: false }
+        Dial { slide, form, r, value: value.clamp(0.0, 1.0), sign: None, number: None, words: vec![], quiet: false, plain: false, pal: None }
     }
     /// Apart from what may change without painting it.
     fn looks_like(&self, o: &Dial) -> bool {
@@ -100,8 +116,16 @@ impl Dial {
             // The knob lies on the line, so it lets nothing through.
             _ if self.quiet && self.form == Form::Line => c.level.mix(c.solid, 0.55),
             _ if self.quiet => c.faint,
+            _ if self.form == Form::Fine => c.dim,
             _ if self.plain => c.text,
             _ => c.level,
+        }
+    }
+    /// It lies on the line, so it lets nothing through.
+    fn knob(&self, c: &Palette) -> Color {
+        match self.form {
+            Form::Fine => c.text.mix(c.solid, if self.quiet { 0.4 } else { 0.1 }).alpha(1.0),
+            _ => self.fill(c),
         }
     }
     /// On the filled part.
@@ -116,6 +140,7 @@ impl Dial {
         match self.form {
             _ if self.quiet => c.dim,
             Form::Meter => c.level,
+            Form::Fine => c.dim,
             _ => c.text,
         }
     }
@@ -163,7 +188,7 @@ pub fn still(p: &mut Painter, c: &Palette, d: &Dial, k: f32) {
     base(p, c, d, k);
     let r = d.r;
     match d.form {
-        Form::Pill | Form::Gauge | Form::Line => filled(p, c, d, k),
+        Form::Pill | Form::Gauge | Form::Line | Form::Fine => filled(p, c, d, k),
         Form::Ruler => {
             let x = r.x + PIN.0 * k / 2.0 + (r.w - PIN.0 * k) * d.value;
             p.clip(rect(r.x, r.y, x - r.x, r.h));
@@ -201,7 +226,11 @@ fn filled(p: &Painter, c: &Palette, d: &Dial, k: f32) {
         Form::Line => {
             let x = r.x + KNOB * k / 2.0 + (r.w - KNOB * k) * d.value;
             p.fill(rect(r.x, r.cy() - THIN * k / 2.0, x - r.x, THIN * k), THIN * k / 2.0, d.fill(c));
-            p.circle(x, r.cy(), KNOB * k / 2.0, d.fill(c));
+            p.circle(x, r.cy(), KNOB * k / 2.0, d.knob(c));
+        }
+        Form::Fine => {
+            let (thin, a) = (FINE.0 * k, r.inset(FINE.1 * k / 2.0, 0.0));
+            p.fill(rect(a.x, a.cy() - thin / 2.0, a.w * d.value, thin), thin / 2.0, d.fill(c));
         }
         _ => {}
     }
@@ -227,6 +256,10 @@ fn base(p: &Painter, c: &Palette, d: &Dial, k: f32) {
     match d.form {
         Form::Pill => p.fill(r, r.h / 2.0, c.track),
         Form::Line => p.fill(rect(r.x, r.cy() - THIN * k / 2.0, r.w, THIN * k), THIN * k / 2.0, c.track),
+        Form::Fine => {
+            let thin = FINE.0 * k;
+            p.fill(rect(r.x + FINE.1 * k / 2.0, r.cy() - thin / 2.0, r.w - FINE.1 * k, thin), thin / 2.0, c.track);
+        }
         Form::Gauge => p.arc(r.cx(), r.cy(), r.w / 2.0 - STROKE * k / 2.0, STROKE * k, BEGIN, BEGIN + SWEEP, c.track),
         Form::Meter => row(p, r, k, c.track),
         Form::Ruler => lines(p, r, k, c.faint.alpha(c.faint.a * 0.55), c.faint),
@@ -295,6 +328,8 @@ struct Seen {
     signs: Vec<(Layer, Color)>,
     /// The filled part, if the compositor draws it.
     shape: Option<ShapeVisual>,
+    /// The knob, where it is not always there.
+    knob: Option<ShapeVisual>,
     /// Painted in its place, see `Dials::hold`.
     held: Option<Layer>,
     _layers: Vec<Layer>,
@@ -309,6 +344,8 @@ struct One {
     value: Animated,
     off: Animated,
     seen: Seen,
+    /// Somebody points at it, has the keyboard on it or turns it.
+    near: bool,
     last: Instant,
     /// The finger it followed last, by when that came down.
     finger: Option<Instant>,
@@ -370,14 +407,15 @@ impl Dials {
             let still = was.is_none() && late.is_some();
             let mut one = match was {
                 Some(mut o) => {
-                    if !o.dial.looks_like(d) || o.pal != cx.st.pal || o.seen.stale() {
+                    if !o.dial.looks_like(d) || o.pal != d.pal.unwrap_or(cx.st.pal) || o.seen.stale() {
                         let new = Seen::new(cx, d, &o.props)?;
+                        new.near(o.near, None)?;
                         o.slide.visual.Children()?.InsertAtTop(&new.all)?;
                         let time = cx.motion.content_in();
                         fade(&new.all, on.map(|_| 0.0), 1.0, time, Duration::ZERO)?;
                         fade(&o.seen.all, None, 0.0, time, Duration::ZERO)?;
                         gone.push((o.slide.visual.clone(), o.seen.all.cast()?, now + time));
-                        (o.seen, o.pal) = (new, cx.st.pal);
+                        (o.seen, o.pal) = (new, d.pal.unwrap_or(cx.st.pal));
                     }
                     o
                 }
@@ -419,6 +457,10 @@ impl Dials {
         }
         Ok(())
     }
+    /// Which of them somebody points at or has the keyboard on.
+    pub fn point(&mut self, cx: &Cx, at: [Option<&Slide>; 2]) -> Result<()> {
+        self.all.iter_mut().try_for_each(|o| o.point(cx, at.contains(&Some(&o.dial.slide))))
+    }
     /// Another value, and nothing else. `level`: what each of them says now.
     pub fn set(&mut self, cx: &Cx, level: impl Fn(&Slide, Form) -> Option<(f32, char)>) -> Result<()> {
         let now = Instant::now();
@@ -437,7 +479,24 @@ impl One {
         let (slide, seen) = (Rider::new(cx.gfx)?, Seen::new(cx, d, &props)?);
         slide.visual.Children()?.InsertAtTop(&seen.all)?;
         let start = Instant::now();
-        Ok(One { dial: d.clone(), pal: cx.st.pal, slide, props, value: Animated::new(d.value), off: Animated::new(0.0), seen, last: start.checked_sub(QUICK).unwrap_or(start), finger: None })
+        Ok(One {
+            dial: d.clone(),
+            pal: d.pal.unwrap_or(cx.st.pal),
+            near: false,
+            slide,
+            props,
+            value: Animated::new(d.value),
+            off: Animated::new(0.0),
+            seen,
+            last: start.checked_sub(QUICK).unwrap_or(start),
+            finger: None,
+        })
+    }
+    fn point(&mut self, cx: &Cx, near: bool) -> Result<()> {
+        if std::mem::replace(&mut self.near, near) == near {
+            return Ok(());
+        }
+        self.seen.near(near, cx.motion.feedback())
     }
     fn go(&mut self, cx: &Cx, value: f32, sign: Option<char>, now: Instant) -> Result<()> {
         let held = cx.st.sliding.is_some();
@@ -462,7 +521,7 @@ impl One {
         self.dial.value = value;
         let to = self.dial.hundredths();
         if to != was {
-            let roll = cx.motion.feedback().filter(|_| !held && self.dial.form != Form::Line && now.saturating_duration_since(self.last) > QUICK);
+            let roll = cx.motion.feedback().filter(|_| !held && self.dial.form.line().is_none() && now.saturating_duration_since(self.last) > QUICK);
             self.last = now;
             self.seen.figures.iter_mut().try_for_each(|f| f.go(cx, to, roll, now))?;
         }
@@ -485,14 +544,14 @@ fn v3(x: f32, y: f32) -> Vector3 {
 
 impl Seen {
     fn new(cx: &Cx, d: &Dial, props: &CompositionPropertySet) -> Result<Seen> {
-        let (c, pal, k) = (&cx.gfx.compositor, cx.st.pal, cx.scale);
+        let (c, pal, k) = (&cx.gfx.compositor, d.pal.unwrap_or(cx.st.pal), cx.scale);
         let at = px(d.r, k);
         let (w, h) = (at.w, at.h);
         // The same where the corner of the box is.
         let d = &d.moved(-d.r.x, -d.r.y);
         let all = c.CreateContainerVisual()?;
         let kids = all.Children()?;
-        let mut out = Seen { all: all.clone(), figures: vec![], signs: vec![], shape: None, held: None, _layers: vec![] };
+        let mut out = Seen { all: all.clone(), figures: vec![], signs: vec![], shape: None, knob: None, held: None, _layers: vec![] };
         let follow = |o: &CompositionObject, name: &HSTRING, e: String| -> Result<()> {
             let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(e.replace("[v]", "Clamp(m.v + m.o, 0, 1)")))?;
             e.SetReferenceParameter(h!("m"), props)?;
@@ -537,25 +596,40 @@ impl Seen {
                 kids.InsertAtTop(&v)?;
                 out.shape = Some(v);
             }
-            Form::Line => {
-                let v = c.CreateShapeVisual()?;
-                v.SetSize(v2(w, h))?;
-                let (thin, knob) = ((THIN * k).round(), KNOB * k);
+            Form::Line | Form::Fine => {
+                let fine = d.form == Form::Fine;
+                let (thin, knob) = d.form.line().map_or((0.0, 0.0), |(t, q)| ((t * k).round(), q * k));
                 let at = format!("{} + {} * [v]", knob / 2.0, w - knob);
+                // The fine one ends where its value does, and the knob reaches over that.
+                let from = if fine { knob / 2.0 } else { 0.0 };
                 let line = c.CreateRoundedRectangleGeometry()?;
                 line.SetCornerRadius(v2(thin / 2.0, thin / 2.0))?;
-                line.SetOffset(v2(0.0, (h - thin) / 2.0))?;
-                follow(&line.cast()?, h!("Size"), format!("Vector2({at}, {thin})"))?;
+                line.SetOffset(v2(from, (h - thin) / 2.0))?;
+                follow(&line.cast()?, h!("Size"), format!("Vector2({at} - {from}, {thin})"))?;
                 let round = c.CreateEllipseGeometry()?;
                 round.SetRadius(v2(knob / 2.0, knob / 2.0))?;
                 follow(&round.cast()?, h!("Center"), format!("Vector2({at}, {})", h / 2.0))?;
-                for geo in [line.cast::<CompositionGeometry>()?, round.cast()?] {
-                    let s = c.CreateSpriteShapeWithGeometry(&geo)?;
-                    s.SetFillBrush(&fill)?;
-                    v.Shapes()?.Append(&s)?;
+                let knob = c.CreateColorBrushWithColor(ui_color(d.knob(&pal)))?;
+                let shapes = |all: &[(CompositionGeometry, &CompositionColorBrush)]| -> Result<ShapeVisual> {
+                    let v = c.CreateShapeVisual()?;
+                    v.SetSize(v2(w, h))?;
+                    for (geo, brush) in all {
+                        let s = c.CreateSpriteShapeWithGeometry(geo)?;
+                        s.SetFillBrush(*brush)?;
+                        v.Shapes()?.Append(&s)?;
+                    }
+                    kids.InsertAtTop(&v)?;
+                    Ok(v)
+                };
+                let (line, round) = ((line.cast()?, &fill), (round.cast()?, &knob));
+                if fine {
+                    out.shape = Some(shapes(&[line])?);
+                    let v = shapes(&[round])?;
+                    v.SetOpacity(0.0)?;
+                    out.knob = Some(v);
+                } else {
+                    out.shape = Some(shapes(&[line, round])?);
                 }
-                kids.InsertAtTop(&v)?;
-                out.shape = Some(v);
             }
             Form::Meter | Form::Ruler | Form::Block => {
                 let cut = c.CreateContainerVisual()?;
@@ -627,6 +701,9 @@ impl Seen {
             l.paint(r.w / k, r.h / k, k, |p| p.icon(g, p.area(), size, *c))?;
             l.visual.SetOffset(v3(r.x - o.x, r.y - o.y))
         })
+    }
+    fn near(&self, near: bool, on: Option<Spring>) -> Result<()> {
+        self.knob.as_ref().map_or(Ok(()), |v| go(v, h!("Opacity"), None, near as u8 as f32, on, Duration::ZERO))
     }
     fn hold(&mut self, cx: &Cx, d: &Dial, pal: &Palette) -> Result<()> {
         let Some(v) = &self.shape else { return Ok(()) };

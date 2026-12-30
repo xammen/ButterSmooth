@@ -249,6 +249,8 @@ struct Body {
     speech: Option<Speech>,
     /// Only one strip is painted at a time and none along with the page, and what all of it was told to look like, for later.
     sparing: bool,
+    /// How far the rows on show have moved down since the last time, because something came above them.
+    stays: f32,
     told: Option<u64>,
     /// The strip of which only the first so many columns are painted.
     begun: Option<(i32, usize)>,
@@ -316,6 +318,7 @@ impl Body {
             verses: None,
             speech: None,
             sparing: false,
+            stays: 0.0,
             told: None,
             begun: None,
             owes: None,
@@ -379,7 +382,7 @@ impl Body {
         let (k, now) = (cx.scale, Instant::now());
         let limit = (total - area.h).max(0.0);
         // Another list starts at its top or where it was left, unless it is the same one a step further.
-        let mut scroll = if swap || first { begin.min(limit) } else { self.scroll.clamp(0.0, limit) };
+        let mut scroll = if swap || first { begin.min(limit) } else { (self.scroll + self.stays).clamp(0.0, limit) };
         let (mut out, mut told) = (Out::default(), None);
         let mut rehearse = |scroll| -> Result<Out> {
             let (out, all) = Self::rehearse(cx, w, area, total, scroll)?;
@@ -803,6 +806,14 @@ impl Body {
     }
 }
 
+/// How far the row somebody looks at has moved within its list: the first one that is still there. At the very top one stays at the top.
+fn stays(old: &[(u64, f32)], new: &[(u64, f32)], scroll: f32) -> f32 {
+    if scroll <= 1.0 || old.is_empty() || new.is_empty() || old == new {
+        return 0.0;
+    }
+    let at: HashMap<u64, f32> = new.iter().copied().collect();
+    old.iter().filter(|r| r.1 >= scroll).chain(old.iter().rev().filter(|r| r.1 < scroll)).find_map(|(id, y)| Some(at.get(id)? - y)).unwrap_or(0.0)
+}
 /// Between the words stands what stood there before.
 fn same_page(a: &Sheet, b: &Sheet) -> bool {
     a.stands == b.stands
@@ -1192,6 +1203,8 @@ pub struct Page {
     /// Follows the pointer, so it is not told where to be.
     pub held: Option<String>,
     due: Due,
+    /// How long what comes with the next change waits, for something that passes in front of it.
+    pub holds: Duration,
     pub out: Out,
 }
 
@@ -1269,6 +1282,7 @@ impl Page {
             pressed: false,
             held: None,
             due: Due::Nothing,
+            holds: Duration::ZERO,
             out: Out::default(),
         })
     }
@@ -1302,6 +1316,7 @@ impl Page {
         if swap && (p.w - was.w).abs() > ANOTHER * k {
             (manner.gap, manner.leave) = (manner.gap.max(manner.leave.mul_f32(0.1)), manner.leave.mul_f32(0.7));
         }
+        manner.gap = manner.gap.max(std::mem::take(&mut self.holds));
         // In the bar all is on one spring with the neighbours, which hardly swings.
         let row = matches!(w, What::Island(_));
         let on = if sized { on.map(|s| if row { s } else { Spring::new(s.omega, s.zeta.max(1.0)) }) } else { on.and(manner.glide) };
@@ -1352,6 +1367,7 @@ impl Page {
             // Whoever read the end of a conversation goes on doing so.
             ends = !swap && !first && was.speech.is_some() && was.at_end();
             was.sparing = sparing;
+            was.stays = if swap || first { 0.0 } else { stays(&self.out.stands, &out.stands, was.scroll) };
             let mut r = was.prepare(cx, w, b, out.begin, swap, first, dir, by == (0.0, 0.0), manner, on)?;
             was.sparing = false;
             r.turn.brisk |= new && brisk;
@@ -1409,6 +1425,7 @@ impl Page {
         self.peek.update(cx, &self.root, self.out.peek, by, on, now, &mut self.gone)?;
         self.gauge(cx, by, on, now, first)?;
         self.dials.update(cx, &self.root, &self.chrome.visual.cast()?, &self.out.dials, by, on, now, first, late.then_some(manner), &mut self.gone)?;
+        self.knobs(cx)?;
         let how = if swap { How::Swap } else { self.how() };
         cards::update(&mut self.row, cx, &self.root, self.out.cards, by, on, now, first, how, &mut self.gone)?;
         level::update(&mut self.level, cx, self.out.level.as_ref(), &self.pane, &self.root, by, on, now, first, &mut self.gone)?;
@@ -1427,7 +1444,7 @@ impl Page {
         if clock || self.body.as_ref().is_some_and(|b| b.lacks(k) || b.owes()) {
             self.due = Due::Rest(!first);
         }
-        self.showcase.update(cx, &self.root, self.out.scene, self.out.rail, by, on, now, &mut self.gone)?;
+        self.showcase.update(cx, &self.root, (self.out.scene, self.out.rail, self.out.perch), by, on, now, &mut self.gone)?;
         self.stands(cx, by, on, now, first)?;
         let first = self.ring.is_none();
         self.ring(cx)?;
@@ -1541,8 +1558,8 @@ impl Page {
             Some((_, was, _)) => {
                 kids.InsertAbove(&slide.visual, &was.visual)?;
                 fade_along(&slide.visual, Some(0.0), 1.0, time, Duration::ZERO, SOFT)?;
-                fade(&was.visual, None, 0.0, time / 3, time * 2 / 3)?;
-                self.gone.push((self.root.clone(), was.visual.cast()?, Instant::now() + time + LATE));
+                fade(&was.visual, None, 0.0, time / 3, time)?;
+                self.gone.push((self.root.clone(), was.visual.cast()?, Instant::now() + time * 4 / 3 + LATE));
             }
             None => {
                 kids.InsertAtBottom(&slide.visual)?;
@@ -1808,6 +1825,10 @@ impl Page {
     /// The call has got louder or quieter. Nothing is painted.
     pub fn hears(&mut self, cx: &Cx) -> Result<()> {
         self.swing.hears(cx)
+    }
+    /// In a scene nothing can be heard, and yet its song plays.
+    pub fn hums(&self, to: &smooth_compose::parts::Hum) -> Result<()> {
+        self.wave.iter().map(|w| &w.2).chain(self.sways.iter().map(|s| &s.3)).try_for_each(|w| w.hums(to))
     }
     /// The apps in the mixer are louder or quieter. Nothing is painted.
     pub fn glow(&mut self, cx: &Cx) -> Result<()> {
@@ -2577,6 +2598,10 @@ impl Page {
     pub fn block(&self) -> &Block {
         self.sprites[START].block.as_ref().unwrap()
     }
+    /// The mark of Start, if it is on this page.
+    pub fn mascot(&self) -> Option<&ContainerVisual> {
+        Some(self.sprites.get(START)?.block.as_ref()?.visual())
+    }
     /// Where the list is on the page, and how far it is scrolled.
     pub fn list(&self) -> Option<(Rect, f32)> {
         self.body.as_ref().map(|b| (b.area, b.scroll))
@@ -2601,6 +2626,11 @@ impl Page {
     /// How far the list is scrolled.
     pub fn scrolled(&self) -> f32 {
         self.body.as_ref().map_or(0.0, |b| b.scroll)
+    }
+    /// See `Out::stands`.
+    #[cfg(test)]
+    pub fn rows(&self) -> Vec<(u64, f32)> {
+        self.out.stands.clone()
     }
     /// How far anything on it is from where it comes to rest.
     #[cfg(test)]
@@ -2689,6 +2719,7 @@ impl Page {
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         let k = cx.scale;
         self.on[0] = p;
+        self.knobs(cx)?;
         self.light(cx)?;
         self.raise(cx)?;
         self.unhide(cx)?;
@@ -2760,9 +2791,19 @@ impl Page {
         Ok(())
     }
 
+    /// A fine line has its knob while somebody is on it.
+    fn knobs(&mut self, cx: &Cx) -> Result<()> {
+        let at = self.on.map(|p| match &self.spot(p?)?.act {
+            Act::Slide(s) => Some(s.clone()),
+            _ => None,
+        });
+        self.dials.point(cx, at.each_ref().map(Option::as_ref))
+    }
+
     /// The frame that shows where the keyboard is.
     pub fn focus(&mut self, cx: &Cx, w: &What, p: Option<Place>) -> Result<()> {
         self.on[1] = p;
+        self.knobs(cx)?;
         self.unhide(cx)?;
         if let Some(f) = &self.focus {
             f.hide(Duration::ZERO)?;
@@ -3024,7 +3065,7 @@ impl Surface {
             next.takes_over(&self.page);
             let (mut out, into) = (if shuts { cx.motion.folding() } else { cx.motion.content_out() }, cx.motion.content_in());
             // One turns into the other without a gap between them, see below. Whatever else opens is not seen at first.
-            let at_once = rows[1] || views::full(&was_on, what) || matches!(what, What::Windows(_));
+            let at_once = rows[1] || views::full(&was_on, what) || matches!(what, What::Windows(_) | What::Switch);
             if !at_once && !into.is_zero() && !out.is_zero() {
                 next.due = Due::All;
             }
@@ -3058,7 +3099,7 @@ impl Surface {
             // Somebody else has the place of the music now: what was there goes first.
             let full = views::full(&was_on, what);
             // Between two pages that are full to the edges one would see an empty glass for a moment.
-            if rows == [true; 2] && !other && staged == self.page.staged || windows || full {
+            if rows == [true; 2] && !other && staged == self.page.staged || windows || full || *what == What::Switch {
                 (out, after) = (into, Duration::ZERO);
             }
             let enter = || -> Result<()> {
@@ -3069,7 +3110,7 @@ impl Surface {
                     v.SetCenterPoint(Vector3 { X: to.w * ax, Y: to.h * ay, Z: 0.0 })?;
                     // In the bar nothing opens: another size there would only blur the letters until it is over.
                     // And the live pictures only know their own size.
-                    if rows != [true; 2] && next.out.thumbs.is_empty() {
+                    if rows != [true; 2] && *what != What::Switch && next.out.thumbs.is_empty() {
                         zoom(v, Some(0.95), 1.0, into * 3)?;
                     }
                 }
@@ -3207,6 +3248,13 @@ impl Surface {
         self.page.depart(time)
     }
     /// Colours or sizes changed: start over. In `time` the old colours turn into the new ones, with zero at once.
+    /// Paint it as it is going to be and throw that away: what took long about it is known from then on.
+    pub fn rehearse(&mut self, cx: &Cx) -> Result<()> {
+        let mut next = Page::new(cx, &self.glass)?;
+        let done = next.paint(cx, &self.glass, &self.what, self.rect, false, None);
+        next.remove(&self.glass);
+        done
+    }
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle, time: Duration) -> Result<()> {
         self.melted()?;
         let time = if self.glass.visible() { time } else { Duration::ZERO };
@@ -3330,6 +3378,21 @@ mod tests {
     use super::*;
     use smooth_core::butter::{room, Reach, Strip};
     use smooth_core::config::BarStyle;
+    /// Whoever has scrolled goes on seeing the same row, whatever comes or goes above it.
+    #[test]
+    fn a_list_grows_around_what_is_read() {
+        let rows = |ids: &[u64]| ids.iter().enumerate().map(|(i, id)| (*id, i as f32 * 60.0)).collect::<Vec<_>>();
+        let old = rows(&[9, 8, 7, 6, 5]);
+        // At the top one sees what is new, and what comes below moves nothing.
+        assert_eq!(stays(&old, &rows(&[10, 9, 8, 7, 6, 5]), 0.0), 0.0);
+        assert_eq!(stays(&old, &rows(&[9, 8, 7, 6, 5, 4, 3]), 130.0), 0.0);
+        assert_eq!(stays(&old, &rows(&[11, 10, 9, 8, 7, 6, 5]), 130.0), 120.0);
+        assert_eq!(stays(&old, &rows(&[9, 7, 6, 5]), 130.0), -60.0);
+        // The one that was looked at is gone: the next one counts, and at the end the one before.
+        assert_eq!(stays(&old, &rows(&[10, 9, 8, 7, 5]), 170.0), 0.0);
+        assert_eq!(stays(&old, &rows(&[10, 9, 8]), 170.0), 60.0);
+        assert_eq!((stays(&old, &rows(&[1, 2]), 170.0), stays(&[], &old, 170.0)), (0.0, 0.0));
+    }
     /// At every size of the icons and on every screen: whatever the block of butter does, it stays on the screen and clear of
     /// the icon beside it, also when both are as large as they get.
     #[test]

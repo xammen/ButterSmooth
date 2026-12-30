@@ -323,10 +323,14 @@ pub struct General {
     pub clock: Clock,
     pub week_starts_monday: bool,
     pub welcomed: bool,
+    /// When whoever only tries it is asked whether to install it, in seconds. 0: not, or not any more.
+    pub install_asks: i64,
     /// Ask GitHub for new versions.
     pub updates: bool,
     /// The packet that stands for one may say something.
     pub packet_talks: bool,
+    /// A gesture nobody would guess is told about at the right moment, see `tips`.
+    pub tips: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -773,6 +777,12 @@ pub struct Music {
     /// Credential Manager.
     pub spotify: String,
     pub offers: Offers,
+    /// What the widget is while nothing plays.
+    pub idle: Idle,
+    /// Who played last, for the button that is there then: the id of an app, or `sites::TUBE`. Empty as long as nobody knows.
+    pub source: String,
+    /// Nothing but YouTube Music and Spotify in the widget. Otherwise they only come first.
+    pub only: bool,
     /// The playlists pinned to the bar.
     #[serde(deserialize_with = "known_pins")]
     pub pins: Vec<Pin>,
@@ -789,9 +799,30 @@ pub struct Music {
     /// In the bar as well, and not only in the panel.
     pub lyrics_bar: bool,
 }
+/// While nothing plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Idle {
+    /// One that leads to some music.
+    #[default]
+    Button,
+    Nothing,
+}
 impl Default for Music {
     fn default() -> Self {
-        Music { spotify: String::new(), offers: Offers::default(), pins: vec![], added: vec![], tube: false, tube_offer: true, lyrics: false, lyrics_bar: true }
+        Music {
+            spotify: String::new(),
+            offers: Offers::default(),
+            idle: Idle::default(),
+            source: String::new(),
+            only: false,
+            pins: vec![],
+            added: vec![],
+            tube: false,
+            tube_offer: true,
+            lyrics: false,
+            lyrics_bar: true,
+        }
     }
 }
 /// A playlist, with all it takes to show it without asking Spotify.
@@ -860,12 +891,36 @@ impl Music {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mail {
     /// Somebody has seen that the mail can be on the bar, and has said yes or no to it.
     pub offered: bool,
+    /// The main ones apart from advertising, networks and the like. See `kinds`.
+    pub sort: bool,
+    /// The bar counts and names those as well.
+    pub count_all: bool,
+    /// Whoever writes from these addresses is always among the main ones.
+    pub main: Vec<String>,
     pub accounts: Vec<Mailbox>,
+}
+impl Default for Mail {
+    fn default() -> Self {
+        Self { offered: false, sort: true, count_all: false, main: vec![], accounts: vec![] }
+    }
+}
+impl Mail {
+    /// What comes from this address is one of the main ones from now on, or as it would be by itself.
+    pub fn always_main(&mut self, address: &str, on: bool) {
+        let address = address.trim().to_lowercase();
+        self.main.retain(|a| *a != address);
+        if on && !address.is_empty() {
+            self.main.push(address);
+            // Nobody has so many. A file that somebody else has filled does not make the list slow.
+            let over = self.main.len().saturating_sub(500);
+            self.main.drain(..over);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1039,8 +1094,10 @@ impl Default for General {
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
+            install_asks: 0,
             updates: true,
             packet_talks: true,
+            tips: true,
         }
     }
 }
@@ -1213,6 +1270,11 @@ impl Config {
             chat: section(&t, "chat"),
             resume: section(&t, "resume"),
         };
+        // 0.1.0 showed nothing while nothing plays. Whoever knows their bar like that keeps it, and can choose the button.
+        let said = t.get("music").and_then(|m| m.as_table()).is_some_and(|m| m.contains_key("idle"));
+        if c.general.welcomed && !said {
+            c.music.idle = Idle::Nothing;
+        }
         // It was a switch once.
         let search = t.get("search").and_then(|b| b.as_table());
         if search.is_some_and(|s| !s.contains_key("band") && s.get("band_picture").and_then(|v| v.as_bool()) == Some(false)) {
@@ -1287,6 +1349,22 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Whoever comes from 0.1.0 keeps what they have chosen, and is neither welcomed nor asked anything again.
+    #[test]
+    fn the_settings_of_0_1_0_stay() {
+        let old = "[general]\nlanguage = \"fr\"\nwin_key = false\nalt_tab = \"windows\"\nwelcomed = true\n[look]\nscheme = \"paper\"\n[bar]\norder = [\"apps\", \"pill\", \"status\"]\n";
+        let c: Config = Config::parse(old);
+        let g = &c.general;
+        assert_eq!((g.language.as_str(), g.win_key, g.alt_tab, g.welcomed, g.install_asks), ("fr", false, AltTab::Windows, true, 0));
+        assert_eq!((c.look.scheme.as_str(), &c.bar.order[..]), ("paper", &[Island::Apps, Island::Music, Island::System, Island::Status][..]));
+        assert_eq!((c.music.idle, Config::parse("").music.idle, Config::default().music.idle), (Idle::Nothing, Idle::Button, Idle::Button), "their bar stays as they know it");
+        let again: Config = Config::parse(&toml::to_string(&c).unwrap());
+        assert_eq!(again, c);
+        // Whoever has seen the welcome of this version is not taken for one of them.
+        let mut new = Config::default();
+        new.general.welcomed = true;
+        assert_eq!(Config::parse(&toml::to_string(&new).unwrap()).music.idle, Idle::Button);
+    }
 
     #[test]
     fn the_text_size_of_windows_counts() {
@@ -1311,6 +1389,15 @@ mod tests {
         assert!(m.refresh_pins(&[list("b", "New"), list("a", "")]) && m.added[1].name == "New" && m.added[0].name == "A again", "a name is not lost to none");
         m.drop_added("spotify:playlist:b");
         assert!(m.has_added("spotify:playlist:a") && !m.has_added("spotify:playlist:b"));
+    }
+    #[test]
+    fn mails_are_sorted_also_for_who_was_here_before() {
+        let c = Config::parse("[mail]\noffered = true\n[[mail.accounts]]\nuser = \"a@b.fr\"\nserver = \"imap.b.fr\"");
+        assert!(c.mail.offered && c.mail.sort && !c.mail.count_all && c.mail.main.is_empty() && c.mail.accounts.len() == 1);
+        let mut c = Config::parse("[mail]\nsort = false\ncount_all = true");
+        c.mail.always_main("News@Shop.example", true);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        assert!(!c.mail.sort && c.mail.count_all && c.mail.main == ["news@shop.example"]);
     }
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {

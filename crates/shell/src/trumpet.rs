@@ -114,6 +114,7 @@ pub struct Follow {
 impl App {
     /// Whoever looks at the sound sees it as it is now, and only as long as somebody looks there is anything to know.
     pub fn keep_sounds(&mut self) {
+        self.keep_tune();
         self.keep_list();
         self.keep_jumps();
         let menu = self.shown.menu.as_ref().and_then(|m| if let What::Menu(m) = &m.what { Some(m) } else { None });
@@ -125,11 +126,11 @@ impl App {
             self.meet_trumpet();
         }
         let list = matches!(self.panel(), Some(What::Quick(Quick::Sound))) || ours || self.st.mixer && self.panel() == Some(&What::Quick(Quick::Main));
-        let watch = list || asked.is_some() && self.st.trumpet.running;
+        let watch = list || self.tune_listens() || asked.is_some() && self.st.trumpet.running;
         if std::mem::replace(&mut self.follow.watching, watch) != watch {
             let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         }
-        let slider = ours || matches!(self.panel(), Some(What::Quick(_)));
+        let slider = ours || matches!(self.panel(), Some(What::Quick(_) | What::Player));
         if std::mem::replace(&mut self.follow.slider, slider) != slider {
             let _ = self.to.audio.send(audio::Cmd::Slider(slider));
         }

@@ -11,6 +11,10 @@ pub const ROUND: f32 = 8.0;
 const LINE: f32 = 46.0;
 /// The title has this much room at least.
 const LEAST: f32 = 380.0;
+/// It is laid out as if the screen were that much smaller, so that most of what is behind it stays in sight.
+const PART: f32 = 0.6;
+/// But not as if it were smaller than this, on its longer side: nobody would know their windows again.
+const SMALL: f32 = 1100.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
@@ -29,7 +33,9 @@ fn shape((w, h): (f32, f32)) -> f32 {
 }
 
 /// `sizes`: how large the windows are, in the order they come in. `screen`: how large that is.
-pub fn plan(sizes: &[(f32, f32)], screen: (f32, f32)) -> Plan {
+pub fn plan(sizes: &[(f32, f32)], (sw, sh): (f32, f32)) -> Plan {
+    let part = (SMALL / sw.max(sh).max(1.0)).clamp(PART, 1.0);
+    let screen = (sw * part, sh * part);
     let shapes: Vec<f32> = sizes.iter().map(|s| shape(*s)).collect();
     if shapes.is_empty() {
         return Plan { size: (LEAST + 2.0 * PAD, 2.0 * LINE), pictures: vec![], line: rect(PAD, LINE / 2.0, LEAST, LINE) };
@@ -206,6 +212,15 @@ mod tests {
                         assert!(q.y > r.bottom() || q.x >= r.right() + GAP - 0.1 && q.y == r.y, "in reading order, and none on another");
                     }
                 }
+            }
+        }
+    }
+    #[test]
+    fn most_of_the_screen_stays_in_sight() {
+        for screen in [(2560.0, 1440.0), (1920.0, 1080.0), (1440.0, 2560.0)] {
+            for n in 1..=30 {
+                let (w, h) = plan(&sizes(n), screen).size;
+                assert!(w * h < screen.0 * screen.1 * 0.27, "{n} on {screen:?}: {w} by {h}");
             }
         }
     }

@@ -2,6 +2,7 @@
 //! A mail to look at: who wrote it and about what for the list, and its text for reading. Pictures are never fetched, since
 //! asking for one tells the sender that somebody looked; where a link really leads is kept with it.
 use crate::date::Date;
+use crate::kinds::Kind;
 use crate::mime;
 pub use crate::mime::READER;
 
@@ -25,6 +26,9 @@ pub struct Head {
     pub seen: bool,
     /// What the message is called in all of the world, without the brackets.
     pub id: String,
+    pub kind: Kind,
+    /// The server is just being asked how it has sorted this one, and until then `kind` is a guess.
+    pub waits: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +94,7 @@ impl Head {
         let subject = brief(&mime::subject(mime::header(&headers, "subject")), 300);
         // It is only good to look for if it is whole.
         let id = Some(clean(mime::header(&headers, "message-id").trim_matches(['<', '>']))).filter(|id| id.len() <= 500).unwrap_or_default();
-        Head { uid, name, address, subject, at, seen, id }
+        Head { uid, name, address, subject, at, seen, id, ..Default::default() }
     }
     /// The letter for the circle.
     pub fn initial(&self) -> String {

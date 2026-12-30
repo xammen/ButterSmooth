@@ -1,0 +1,24 @@
+VERIFICATION
+
+This file is here so that the moderators of Chocolatey and everybody else can check that this package installs what the author has
+published. The author of the software maintains the package too.
+
+The package contains no program. It downloads ButterSmooth.exe from the release of the same version, and Chocolatey compares it with the
+checksum below before it runs.
+
+  page:    https://github.com/xammen/ButterSmooth/releases/tag/v0.1.0
+  file:    https://github.com/xammen/ButterSmooth/releases/download/v0.1.0/ButterSmooth.exe
+  sha256:  24325AF7B28E9185DF16BDE3EAD04AAABF49779A84BD5215CA789FE6C2C63CB8
+
+To check it yourself, in PowerShell:
+
+1. Download the file above, and SHA256SUMS.txt from the same page.
+2. Get-FileHash ButterSmooth.exe -Algorithm SHA256
+   This has to be the checksum above, the one in SHA256SUMS.txt and the one GitHub shows beside the file.
+3. gh attestation verify ButterSmooth.exe --repo xammen/ButterSmooth
+   This says that GitHub has built the file from the public code of that repository.
+
+The file is not signed with a certificate. LICENSE.txt is the licence of the program, the GNU GPL, version 3. The terms that add to it are at
+https://github.com/xammen/ButterSmooth/blob/v0.1.0/NOTICE.md
+
+Questions: hello@buttersmooth.app

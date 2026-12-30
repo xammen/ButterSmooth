@@ -1077,6 +1077,40 @@ impl<'a> Painter<'a> {
         if self.notes(12, a, Color::WHITE, d.svg.as_ptr() as u64) || !self.sees(a) {
             return true;
         }
+        self.drawn(d, a).is_some() || self.draws(d, a)
+    }
+    /// The same painted once for its size and its place between two pixels: from its shapes it takes some milliseconds each time.
+    fn drawn(&self, d: &Drawing, a: Rect) -> Option<()> {
+        const MOST: f32 = 256.0;
+        let m = self.base;
+        let at = (m.M31 + a.x * m.M11, m.M32 + a.y * m.M22);
+        if m.M12 != 0.0 || m.M21 != 0.0 || a.w * m.M11 > MOST || a.h * m.M22 > MOST {
+            return None;
+        }
+        let (whole, part) = ((at.0.floor(), at.1.floor()), (at.0.fract(), at.1.fract()));
+        let size = ((part.0 + a.w * m.M11).ceil() as u32 + 1, (part.1 + a.h * m.M22).ceil() as u32 + 1);
+        let key = mark((d.svg.as_ptr() as usize, [pair(a.w, a.h), pair(m.M11, m.M22), pair((part.0 * 256.0).round(), (part.1 * 256.0).round())]));
+        let known = self.gfx.symbols.borrow_mut().get(key);
+        let b = match known {
+            Some(b) => b,
+            None => {
+                let (base, mut seen) = (Matrix3x2 { M31: part.0, M32: part.1, ..m }, false);
+                let made = self.gfx.offscreen(size.0, size.1, 1.0, |p| seen = Painter::new(p.dc, p.gfx, base, self.scale, (a.w, a.h)).draws(d, rect(0.0, 0.0, a.w, a.h)));
+                let b = Bitmap::new(size.0, size.1, made.ok().filter(|_| seen)?);
+                self.gfx.symbols.borrow_mut().put(key, b.clone());
+                b
+            }
+        };
+        let img = self.upload(&b)?;
+        let to = r(rect(whole.0, whole.1, size.0 as f32, size.1 as f32));
+        unsafe {
+            self.dc.SetTransform(&Matrix3x2 { M11: 1.0, M22: 1.0, ..Default::default() });
+            self.dc.DrawBitmap(&img, Some(&to), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+            self.dc.SetTransform(&self.base);
+        }
+        Some(())
+    }
+    fn draws(&self, d: &Drawing, a: Rect) -> bool {
         let size = D2D_SIZE_F { width: a.w, height: a.h };
         let made = || unsafe {
             let dc = self.dc.cast::<ID2D1DeviceContext5>().ok()?;

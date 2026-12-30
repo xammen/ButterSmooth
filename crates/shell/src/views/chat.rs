@@ -610,6 +610,10 @@ fn acts(ui: &mut Ui, r: Rect, n: usize) {
     if free && !m.mine && n + 1 == t.messages.len() && !crate::sheet::trouble(m) {
         v.push((g::REFRESH, tr("Another answer"), Chatting::Again));
     }
+    // The Store wants whoever reads an answer to be able to tell about it right there.
+    if st.packaged && free && !m.mine && !m.text.is_empty() {
+        v.push((g::FLAG, tr("Report this answer"), Chatting::Report(n)));
+    }
     const B: f32 = 30.0;
     let w = v.len() as f32 * B;
     let from = if m.mine { r.right() - w } else { r.x - 8.0 };

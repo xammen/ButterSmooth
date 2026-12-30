@@ -40,6 +40,8 @@ pub static GITHUB: Turn = Turn(AtomicU64::new(0));
 
 /// Everything that arrives from other threads. A number in front is the turn it belongs to.
 pub enum Msg {
+    /// The package is being removed, or has to end for an update.
+    Leaving,
     StartOfWindows(Option<Vec<smooth_core::tasks::Shortcut>>),
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
@@ -114,6 +116,10 @@ pub enum Msg {
     TubeFiles(Result<(), String>),
     /// Why this copy could not be installed. If it could, another one is there instead.
     NotInstalled(String),
+    /// The file this copy was installed from is in the recycle bin, or it could not be put there.
+    Cleared(smooth_core::tour::Download, crate::tour::Cleared),
+    /// Whether the package starts with Windows.
+    Starts(Result<os::package::Starts, String>),
     /// This code was put into the clipboard without a click, or it did not work.
     CodeCopied(String, bool),
     /// The pointer moves with something dragged out of the stash.
@@ -227,10 +233,23 @@ impl Link {
 
 /// Loads pictures. Windows takes some 35 ms for one icon of a store app, hence several threads.
 /// Those that come from the internet have threads of their own, so that a slow line holds up no icon.
-pub struct Loader(Sender<(String, Option<isize>)>, Sender<(String, Option<isize>)>);
+pub struct Loader(Sender<(String, Option<isize>)>, Sender<(String, Option<isize>)>, Sender<String>);
 impl Loader {
     pub fn new(link: &Link) -> Loader {
-        Loader(Self::threads(link, 4), Self::threads(link, 2))
+        Loader(Self::threads(link, 4), Self::threads(link, 2), Self::cover(link))
+    }
+    /// The large cover does not queue behind the small ones, and of songs that were skipped nobody wants it any more.
+    fn cover(link: &Link) -> Sender<String> {
+        let (tx, rx) = channel::<String>();
+        let link = link.clone();
+        thread("cover", move || {
+            while let Ok(first) = rx.recv() {
+                let key = rx.try_iter().last().unwrap_or(first);
+                let p = crate::icons::load(&key, None);
+                link.send(Msg::Icon(key, p));
+            }
+        });
+        tx
     }
     fn threads(link: &Link, n: usize) -> Sender<(String, Option<isize>)> {
         let (tx, rx) = channel::<(String, Option<isize>)>();
@@ -246,6 +265,10 @@ impl Loader {
         tx
     }
     pub fn load(&self, key: String, window: Option<isize>) {
+        if key.starts_with(crate::icons::ART) {
+            let _ = self.2.send(key);
+            return;
+        }
         let _ = if [crate::icons::COVER, crate::icons::PIN, crate::icons::PERSON].iter().any(|p| key.starts_with(p)) { &self.1 } else { &self.0 }.send((key, window));
     }
 }
@@ -402,8 +425,15 @@ pub struct Lists {
     pub habits: smooth_core::habits::Habits,
     pub folders: smooth_core::folders::Folders,
     pub memory: smooth_core::release::Memory,
+    pub tips: smooth_core::tips::Memory,
     pub claude_ready: bool,
     pub autostart: bool,
+    /// What Windows says about it in a package, and whether the other version is still there.
+    pub starts: Option<os::package::Starts>,
+    pub neighbour: bool,
+    /// It could be installed, and none is.
+    pub loose: bool,
+    pub adrift: bool,
     pub backs: Vec<smooth_core::backdrop::Own>,
 }
 /// Which windows are open, and the bar of the last time.
@@ -426,6 +456,7 @@ pub fn before() -> Before {
         use smooth_core::store::load;
         let _ = bar.send(crate::kept::read());
         let file = |name: &str| data_dir().join(name);
+        let starts = crate::install::starts();
         let _ = lists.send(Lists {
             user: os::util::user_name(),
             portrait: os::util::session::portrait(),
@@ -441,8 +472,13 @@ pub fn before() -> Before {
             habits: load(&file("habits.json")),
             folders: load(&file("folders.json")),
             memory: load::<smooth_core::release::Memory>(&crate::update::memory_file()).renumbered(),
+            tips: load(&file("tips.json")),
             claude_ready: crate::install::claude_ready(),
-            autostart: crate::install::autostart(),
+            autostart: starts.map_or_else(crate::install::autostart, |s| s.on()),
+            starts,
+            neighbour: crate::install::neighbour(),
+            loose: crate::install::offered(),
+            adrift: crate::install::adrift(),
             backs: smooth_core::backdrop::sound(load(&crate::backs::list())),
         });
     });

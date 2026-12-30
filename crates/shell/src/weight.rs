@@ -177,7 +177,7 @@ fn config() -> Config {
     c.bar.order = vec![Apps, Memory, Cpu, Network, Music, System, Status];
     c
 }
-const PLACES: [&str; 42] = [
+const PLACES: [&str; 45] = [
     "themes",
     "arranging",
     "screens",
@@ -213,6 +213,9 @@ const PLACES: [&str; 42] = [
     "shot",
     "mail-inbox",
     "mail-letter",
+    "mail-sorted",
+    "mail-sorted-promotions",
+    "mail-sorted-spam-letter",
     "chat-long",
     "chat-list",
     "settings-general",
@@ -546,7 +549,7 @@ fn what_the_quiet_question_costs() {
     let news = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let watches = [0, 1].map(|n| {
         let news = news.clone();
-        smooth_platform::mail::start(of_google(n), Arc::new(move |_| _ = news.fetch_add(1, Relaxed)))
+        smooth_platform::mail::start(of_google(n), true, Arc::new(move |_| _ = news.fetch_add(1, Relaxed)))
     });
     std::thread::sleep(Duration::from_secs(2));
     let go = |pace: Option<u64>, secs: u64| {
@@ -654,6 +657,40 @@ fn quiet_at_rest() {
         for (what, is, most) in [("ms of processor a second", is[0], most[0]), ("times a second a thread runs", is[1], most[1]), ("times a second the interface wakes up", is[2], most[2])] {
             assert!(is <= most, "{name}: {is:.1} {what}, and {most} were enough");
         }
+    }
+}
+
+/// What the notes of a version cost: each scene while it plays and once it is through, the question, and the last page. Whatever the page has
+/// come to, it may stand there for an hour, and then nothing may wake anybody for it.
+#[test]
+#[ignore = "needs a desktop; takes a minute"]
+fn the_notes_at_rest() {
+    let Some(_) = std::env::var_os("SMOOTH_HOME") else { return };
+    let (_queue, mut a) = begin();
+    let md = include_str!("../../../CHANGELOG.md").split("\n## ").nth(1).and_then(|t| t.split_once('\n')).unwrap().1;
+    a.st.update.papers = vec![smooth_core::paper::read(smooth_core::release::Version::own(), None, md, "fr")];
+    a.memory.unwelcomed = true;
+    a.run_for(4000);
+    let nothing = rest(&mut a, "nothing", 4);
+    a.open(What::Update, None, None);
+    a.run_for(200);
+    a.notes_held();
+    let mut all = vec![];
+    for (i, name) in ["mails", "alt-tab", "volume", "tips", "the question", "the last page"].into_iter().enumerate() {
+        if i > 0 {
+            a.turn_to(i, true);
+        }
+        if i < 4 {
+            rest(&mut a, &format!("{name}, playing"), 6);
+            a.run_for(1600);
+        } else {
+            a.run_for(2500);
+        }
+        assert!(!a.waiting(Tick::Perform) && !a.waiting(Tick::Turn), "{name}: something is still due");
+        all.push((name, rest(&mut a, name, 4)));
+    }
+    for (name, is) in all {
+        assert!(is[2] <= nothing[2] + 1.0 && is[0] <= nothing[0] + 6.0, "{name}: {is:.1?} at rest, and {nothing:.1?} without the notes");
     }
 }
 

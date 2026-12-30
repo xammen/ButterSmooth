@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub fn fingerprint() -> u64 {
     fingerprint_of(&crate::util::data_dir())
 }
-pub(crate) fn fingerprint_of(dir: &std::path::Path) -> u64 {
+pub fn fingerprint_of(dir: &std::path::Path) -> u64 {
     if cfg!(test) {
         // The real keeper of whoever works on this computer is none of a test's business, nor is another test's.
         return std::process::id() as u64;

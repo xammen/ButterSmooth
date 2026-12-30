@@ -7,7 +7,7 @@ use smooth_core::layout::land;
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -344,6 +344,33 @@ pub fn pid(h: HWND) -> u32 {
     unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
     p
 }
+/// Who has made a window. Windows gives the number of one that is gone to another one some day, so the number alone says little.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Whose {
+    pub pid: u32,
+    pub thread: u32,
+    pub class: String,
+}
+/// `None`: there is no such window. It opens no process, so all windows can be asked for it.
+pub fn whose(h: isize) -> Option<Whose> {
+    let mut pid = 0;
+    let thread = unsafe { GetWindowThreadProcessId(hwnd(h), Some(&mut pid)) };
+    (thread != 0).then(|| Whose { pid, thread, class: class(hwnd(h)) })
+}
+/// When a process began, as Windows counts. The number of a process is given again, too. 0 if Windows does not say.
+pub fn began(pid: u32) -> u64 {
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return 0 };
+        let (mut made, mut b, mut c, mut d) = Default::default();
+        let ok = GetProcessTimes(p, &mut made, &mut b, &mut c, &mut d).is_ok();
+        let _ = CloseHandle(p);
+        if ok {
+            (made.dwHighDateTime as u64) << 32 | made.dwLowDateTime as u64
+        } else {
+            0
+        }
+    }
+}
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }
@@ -496,10 +523,17 @@ pub fn resize(h: isize, up: bool) {
         }
     }
 }
-pub fn close(h: isize) {
-    unsafe {
-        let _ = PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
-    }
+/// Ask a window to close, as the cross in its title bar does. `false`: Windows does not let us, or there is no such window.
+pub fn close(h: isize) -> bool {
+    unsafe { PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0)).is_ok() }
+}
+/// Whether there is such a window that can be seen, or could be if it were not minimised or on another desktop.
+pub fn there(h: isize) -> bool {
+    unsafe { IsWindow(Some(hwnd(h))).as_bool() && IsWindowVisible(hwnd(h)).as_bool() }
+}
+/// It has a dialog that is to be answered first.
+pub fn asks(h: isize) -> bool {
+    unsafe { !windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd(h)).as_bool() }
 }
 pub fn hung(h: isize) -> bool {
     unsafe { IsHungAppWindow(hwnd(h)).as_bool() }
@@ -526,6 +560,9 @@ pub fn end(pid: u32) -> bool {
 /// Explorer may not reach into it, so no room is kept for the bar, and all it opens would be administrator too.
 /// `false` when there is nothing to give up or it cannot be done.
 pub fn step_down() -> bool {
+    if crate::package::inside() {
+        return step_down_packaged();
+    }
     use windows::Win32::Security::{DuplicateTokenEx, SecurityImpersonation, TokenPrimary, TOKEN_ALL_ACCESS, TOKEN_DUPLICATE};
     use windows::Win32::System::Environment::{FreeEnvironmentStringsW, GetCommandLineW, GetEnvironmentStringsW};
     use windows::Win32::System::Threading::{CreateProcessWithTokenW, CREATE_PROCESS_LOGON_FLAGS, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTUPINFOW};
@@ -567,6 +604,18 @@ pub fn step_down() -> bool {
         }
         started
     }
+}
+/// The mark of a copy that was started by `step_down` already. Should Windows start that one as administrator too, it stays.
+pub const STEPPED: &str = "--stepped-down";
+/// In a package only Windows can start it so that it still is one. It does that with the rights of the desktop.
+fn step_down_packaged() -> bool {
+    let mut shell = 0;
+    unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut shell)) };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if shell == 0 || args.iter().any(|a| a == STEPPED) || !elevated(std::process::id()) || elevated(shell) {
+        return false;
+    }
+    crate::package::activate(&[args, vec![STEPPED.into()]].concat().join(" ")).is_ok()
 }
 pub fn elevated(pid: u32) -> bool {
     use windows::Win32::Security::*;
@@ -830,6 +879,8 @@ pub enum Change {
 
 /// Report `Change::Moved` as well.
 pub static FOLLOW: AtomicBool = AtomicBool::new(false);
+/// The window that was moved or sized last by its title or its edge, until somebody has asked for it.
+pub static DRAGGED: AtomicIsize = AtomicIsize::new(0);
 /// While a window is dragged it moves with every step of the mouse; this often is enough.
 const MOVES: Duration = Duration::from_millis(50);
 /// Carets, pointers and scroll bars have places too, and programs report them hundreds of times a second. When it was only
@@ -868,7 +919,10 @@ pub fn watch(post: Post<Change>) {
                 Change::Foreground
             }
             // It may be on another screen now, which changes the list.
-            EVENT_SYSTEM_MOVESIZEEND => Change::List,
+            EVENT_SYSTEM_MOVESIZEEND => {
+                DRAGGED.store(id(h), Relaxed);
+                Change::List
+            }
             EVENT_OBJECT_SHOW => {
                 match class(h).as_str() {
                     "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}

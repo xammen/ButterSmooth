@@ -303,7 +303,6 @@ Quit at any time and your taskbar comes back = 隨時可以結束，原本的工
 How should it look? = 你想要什麼樣的外觀？
 You can change all of this later in settings. = 這些之後都可以在設定中變更。
 Everything here can be undone with one click. = 這裡的所有變更都能按一下就復原。
-Windows key and Alt+Tab = Windows 鍵與 Alt+Tab
 in use = 使用中
 Download = 下載
 Upload = 上傳

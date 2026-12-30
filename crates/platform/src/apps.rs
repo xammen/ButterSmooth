@@ -204,6 +204,11 @@ pub fn listed(e: &Entry) -> bool {
 pub fn uninstall(r: &Remove) -> std::result::Result<bool, String> {
     let (program, args) = match r {
         Remove::No | Remove::List => return Ok(false),
+        // A package may not remove others. Windows does it itself, where it lists them all.
+        Remove::Package(_) if crate::package::inside() => {
+            crate::util::open(crate::package::INSTALLED);
+            return Ok(false);
+        }
         Remove::Package(full) => {
             use windows::Management::Deployment::PackageManager;
             let gone = PackageManager::new().and_then(|m| m.RemovePackageAsync(&HSTRING::from(full))).and_then(|o| o.join());

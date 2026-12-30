@@ -419,6 +419,29 @@ fn mail_of_one_mailbox() {
     let only = |user: &'static str| move |st: &mut State, _: &mut _| st.post.only = (!user.is_empty()).then(|| user.into());
     shoot("mail-only", "mail-boxes", &[cue(30, only("camille.delacroix@gmail.com")), cue(900, only("camille.delacroix@orange.fr")), cue(1800, only(""))], REST);
 }
+/// From one sort of mails to the next: the light goes over, the name opens beside its sign, and the lists change places.
+#[test]
+#[ignore = "needs a desktop; writes films"]
+fn mail_of_one_sort() {
+    use smooth_core::kinds::Kind;
+    on_stage();
+    let sort = |kind: Kind| move |st: &mut State, _: &mut _| st.post.kind = kind;
+    let s = shoot(
+        "mail-sorts",
+        "mail-sorted-spam",
+        &[cue(30, sort(Kind::Main)), cue(1000, sort(Kind::Promotions)), cue(1300, sort(Kind::Social)), cue(1100, sort(Kind::Updates)), cue(1300, sort(Kind::Junk)), cue(1300, sort(Kind::Main))],
+        REST,
+    );
+    assert!(s.astray <= 400.0, "the light comes from {} units away", s.astray);
+    // Again and again, before it has arrived.
+    shoot("mail-sorts-hurry", "mail-sorted", &[cue(30, sort(Kind::Promotions)), cue(90, sort(Kind::Social)), cue(90, sort(Kind::Main))], REST);
+    let next = |name: &str, from: &str, at: &'static str| drop(shoot(name, from, &[cue(30, to(at))], REST));
+    // More of them come from further back.
+    next("mail-sorts-grows", "mail-sorted-few", "mail-sorted");
+    next("mail-sorts-read", "mail-sorted-promotions", "mail-sorted-promotions-letter");
+    next("mail-sorts-always", "mail-sorted-promotions-letter", "mail-sorted-promotions-always-letter");
+    next("mail-sorts-undo", "mail-sorted-undo", "mail-sorted");
+}
 #[test]
 #[ignore = "needs a desktop; writes films"]
 fn pages() {

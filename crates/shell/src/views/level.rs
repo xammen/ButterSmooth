@@ -23,24 +23,27 @@ const NUMBER: f32 = 27.0;
 pub fn fits(w: f32) -> bool {
     w >= LEAST
 }
-fn plan(app: &str, loud: Option<Loud>, w: f32, h: f32) -> Plan {
+fn plan(l: &crate::state::Level, w: f32, h: f32) -> Plan {
     let r = rect(((w - w.min(MOST)) / 2.0).round(), 0.0, w.min(MOST), h);
     // As far from the round end as from above and below.
     let edge = ((h - ICON) / 2.0).round();
     let pic = rect(edge, edge, ICON, ICON);
     let number = rect(r.w - edge - 5.0 - NUMBER, 0.0, NUMBER, h);
     let line = rect(pic.right() + 12.0, ((h - THICK) / 2.0).round(), number.x - 9.0 - pic.right() - 12.0, THICK);
-    Plan { r, app: Some((app.into(), pic)), line, number, loud, alone: true }
+    // The two together stand in the middle.
+    let note = l.note.as_ref().map(|n| (n.clone(), rect(line.x, line.y - 13.0, line.w, 15.0)));
+    let line = if note.is_some() { line.offset(0.0, 6.0) } else { line };
+    Plan { r, app: Some((l.app.clone(), pic)), note, line, number, loud: l.loud, alone: true }
 }
 /// In the place of the music on this screen, which is so large.
 pub fn over(st: &State, ctx: Ctx, w: f32, h: f32) -> Option<Plan> {
     let l = st.level.as_ref().filter(|l| l.over && l.monitor == ctx.monitor && fits(w))?;
-    Some(plan(&l.app, l.loud, w, h))
+    Some(plan(l, w, h))
 }
 /// What a glass of its own shows.
 pub fn on_glass(st: &State) -> Option<Plan> {
     let l = st.level.as_ref()?;
-    Some(plan(&l.app, l.loud, SIZE.0, SIZE.1))
+    Some(plan(l, SIZE.0, SIZE.1))
 }
 /// The one of this page, whichever it is.
 pub fn of(st: &State, ctx: Ctx, w: &What, (wide, high): (f32, f32)) -> Option<Plan> {
@@ -60,5 +63,5 @@ pub fn sound(st: &State) -> Loud {
 }
 pub fn beside(ui: &mut Ui, r: Rect) {
     let line = rect(0.0, ((r.h - THICK) / 2.0).round(), SHORT, THICK);
-    ui.out.level = Some(Plan { r, app: None, line, number: rect(r.w - NUMBER, 0.0, NUMBER, r.h), loud: Some(sound(ui.st)), alone: false });
+    ui.out.level = Some(Plan { r, app: None, note: None, line, number: rect(r.w - NUMBER, 0.0, NUMBER, r.h), loud: Some(sound(ui.st)), alone: false });
 }

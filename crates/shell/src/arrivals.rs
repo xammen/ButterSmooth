@@ -19,6 +19,7 @@ use smooth_core::config::{Edge, Island};
 use smooth_core::i18n::tr;
 use smooth_core::progress::{of, Load as Says};
 use smooth_core::stash::StashKind;
+use smooth_core::tips::Tip;
 use smooth_platform::downloads::{self, News};
 use smooth_platform::util;
 use std::time::{Duration, Instant};
@@ -145,6 +146,7 @@ impl App {
                     self.arrives(id);
                 }
                 self.further();
+                self.tip_arrives();
                 if !self.quiet() && !self.locked && !self.game {
                     crate::uia::announce(self, &tr("Downloaded: {}").replace("{}", &plain(&name)));
                 }
@@ -243,7 +245,7 @@ impl App {
         matches!(self.hover, Some((_, Slot::Arrival(_) | Slot::Bar(Island::Parcel), _)))
     }
     /// Is the pointer in the bar of this screen? Then nothing in it may move away from under it.
-    fn in_the_bar(&self, id: isize) -> bool {
+    pub fn in_the_bar(&self, id: isize) -> bool {
         let Some(s) = self.screen(id) else { return false };
         matches!(self.hover, Some((w, Slot::Bar(_), _)) if w == s.input)
     }
@@ -292,7 +294,7 @@ impl App {
     /// Is that worth coming out for, if this bar hides itself?
     pub fn arrival_news(&self, id: isize) -> bool {
         let a = &self.st.arrivals;
-        a.on == Some(id) && (a.open || a.held.is_some() || a.back.is_some() || a.sign.is_some_and(|t| t > Instant::now()))
+        a.on == Some(id) && (a.open || self.st.tip == Some(Tip::Take) || a.held.is_some() || a.back.is_some() || a.sign.is_some_and(|t| t > Instant::now()))
     }
     /// The pointer is on something else now.
     pub fn over_arrivals(&mut self) {
@@ -310,6 +312,8 @@ impl App {
     pub fn fan_arrivals(&mut self) {
         let open = self.st.arrivals.on.is_some() && self.taking.is_none() && !self.st.arrivals.above().is_empty() && (self.at_arrivals() || self.arrival_menu());
         if self.st.arrivals.open != open {
+            // The list has the place of the tip.
+            self.tip_over();
             let at = self.st.arrivals.on.and_then(|id| self.screen(id)?.surface(Slot::Bar(Island::Parcel)).map(|s| s.rect.cx()));
             (self.st.arrivals.open, self.st.arrivals.still) = (open, at.filter(|_| open));
             if open {
@@ -378,6 +382,7 @@ impl App {
     pub fn take_arrival(&mut self, take: u64, scale: f32) -> bool {
         let Some(id) = download(take) else { return false };
         let Some(a) = self.st.arrivals.shelf.get(id).cloned() else { return true };
+        self.tip_known(Tip::Take);
         let (w, h) = views::arrivals::HELD;
         let px = |v: f32| (v * scale).ceil() as u32;
         self.st.arrivals.held = Some(id);

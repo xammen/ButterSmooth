@@ -18,8 +18,8 @@ const put = (from, version) => {
   return version ?? m.version;
 };
 const p = spawn(resolve(exe), ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-sync', '--mute-audio', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', `--user-data-dir=${join(dir, 'profile')}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
-// In front of the worker, in place of `chrome.runtime.connectNative`. A minute without a tab is a second here.
-const SHIM = `{ const wait = setTimeout; globalThis.setTimeout = (f, ms, ...a) => wait(f, ms === 60000 ? 1000 : ms, ...a);
+// In front of the worker, in place of `chrome.runtime.connectNative`. A minute without a tab is two seconds here.
+const SHIM = `{ const wait = setTimeout; globalThis.setTimeout = (f, ms, ...a) => wait(f, ms === 60000 ? 2000 : ms, ...a);
   const ear = () => { const all = new Set(); return { addListener: f => all.add(f), all }; };
   Object.defineProperty(chrome.runtime, 'connectNative', { value: () => { const message = ear(), off = ear();
     globalThis.fromHost = m => message.all.forEach(f => f(m)); toHost(JSON.stringify({ t: 'line' }));
@@ -57,7 +57,7 @@ p.stdio[4].on('data', b => {
 });
 const check = (ok, what) => {
   console.log(ok ? '  ok ' : '  NO ', what);
-  if (!ok) { console.log(JSON.stringify(heard).slice(0, 1500)); throw new Error(what); }
+  if (!ok) { console.log(JSON.stringify(heard).slice(-1500)); throw new Error(what); }
 };
 const until = async f => { for (let i = 0; i < 60 && !f(); i++) await sleep(100); return !!f(); };
 const said = t => heard.filter(m => m.t === t);
@@ -101,11 +101,13 @@ try {
     check(await until(() => said('now').length), 'the old one is connected');
     put(resolve(here, '..'));
     heard = [];
-    await order({ do: 'reload' });
-    await sleep(500);
-    check(!heard.length, 'the old one does not know the order, and nothing happens');
-    run('chrome.runtime.reload()', worker);
-    check(await until(() => said('hello')[0]?.v === v && said('now').length), 'after the round arrow the new one is connected');
+    order({ do: 'reload' });
+    if (old === '1.0.1') {
+      await sleep(500);
+      check(!heard.length, 'the old one does not know the order, and nothing happens');
+      run('chrome.runtime.reload()', worker);
+    }
+    check(await until(() => said('hello')[0]?.v === v && said('now').length), old === '1.0.1' ? 'after the round arrow the new one is connected' : 'it loads itself again, and the new one is connected');
     check(await page.kept() === 1, 'the page was not loaded again');
     await answers('new line, old page');
   } else {
@@ -118,6 +120,25 @@ try {
     check(h.length === 1 && h[0].v === v && h[0].fresh && h[0].tabs === 1, `it said hello once: ${JSON.stringify(h)}`);
     check(await page.kept() === 1, 'the page was not loaded again');
     await answers('open tab');
+
+    console.log('two tabs');
+    const song = (t, n) => run(`document.querySelector('ytmusic-app').dispatchEvent(new CustomEvent('yt-navigate', { detail: { endpoint: { watchEndpoint: { videoId: 'song${n}', playlistId: 'RDAMVMsong${n}' } } } }))`, t.s);
+    const last = () => said('play').at(-1);
+    const shows = (n, playing) => until(() => last()?.song?.id === `song${n}` && last().on === playing);
+    await song(page, 1);
+    check(await shows(1, true), 'the one that plays is told of');
+    const second = await tab();
+    await sleep(700);
+    check(last().song.id === 'song1', 'another that is only open changes nothing');
+    await song(second, 2);
+    await sleep(700);
+    check(last().song.id === 'song1' && last().on, 'nor does one that begins while the first plays');
+    await run('document.querySelector("#movie_player").pauseVideo()', page.s);
+    check(await shows(2, true), 'the first is paused: now it is the second');
+    await order({ do: 'on', on: false });
+    check(await shows(2, false) && await run('document.querySelector("#movie_player").getPlayerState()', second.s) === 2, 'and orders go there');
+    await second.close();
+    check(await shows(1, false), 'it is closed: the first again, still paused');
 
     console.log('a newer version');
     put(resolve(here, '..'), '9.9.9');
@@ -140,7 +161,7 @@ try {
     check(await until(() => said('hello')[0]?.tabs === 0), 'it says hello without a tab');
     page = await tab();
     check(await until(() => said('now').length) && said('line').length === 1, 'the tab that is opened then uses the same line');
-    await sleep(1200);
+    await sleep(2200);
     check(!said('end').length, 'it stays while there is a tab');
     await page.close();
     check(await until(() => said('end').length), 'without a tab the line is closed');
@@ -149,6 +170,15 @@ try {
     heard = [];
     await load();
     check(await until(() => said('end').length), 'if nobody opens one it is closed, too');
+    await order({ do: 'remove' }).catch(() => {});
+    await sleep(700);
+    heard = [];
+    await load();
+    page = await tab();
+    await until(() => said('now').length);
+    await page.close();
+    check(await until(() => said('bye').length) && !said('end').length, 'a tab that is closed right after is told at once, though the line stays');
+    check(await until(() => said('end').length), 'and then it is closed as well');
   }
 } catch (e) {
   console.log(String(e));

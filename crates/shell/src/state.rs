@@ -81,6 +81,8 @@ pub enum What {
     /// The screens with their bars, as in the settings. Only the notes of a version show it by itself.
     Desk,
     Welcome(u8),
+    /// What the package from the Microsoft Store asks before anything of Windows changes.
+    Asked,
     /// A finished download at the side of the screen, by its number; 0 is the line at the end of them.
     Arrival(u64),
 }
@@ -246,6 +248,8 @@ impl Field {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Level {
     pub app: String,
+    /// What else goes along with it, or where it plays.
+    pub note: Option<String>,
     pub monitor: isize,
     /// `None`: there is nothing to hear of it.
     pub loud: Option<smooth_core::mixer::Loud>,
@@ -258,6 +262,8 @@ pub enum Slide {
     Volume,
     Brightness(isize),
     App(String),
+    /// Of the music, whoever has it.
+    Music,
     Seek,
     Tint,
     IconSize,
@@ -266,6 +272,8 @@ pub enum Slide {
     /// How close the picture is that is being cut, and which part of the film.
     Zoom,
     Part(smooth_core::backdrop::End),
+    /// One of the three in the welcome. Nothing gets louder by it.
+    Tour(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -444,6 +452,8 @@ pub enum Claude {
 #[derive(Clone)]
 pub enum Act {
     None,
+    /// Some music: where somebody listens to it.
+    PutOn,
     /// The theme with this number.
     Wear(usize),
     Open(What),
@@ -600,6 +610,7 @@ pub enum Act {
     Mixer,
     Mute,
     MuteApp(String, bool),
+    MuteMusic,
     Mode(os::power::Mode),
     Plan(u128),
     Tray(usize),
@@ -633,6 +644,7 @@ pub enum Act {
     Lighten(bool),
     /// Something on the card of the very first start.
     Tour(Go),
+    Answer(Answer),
     /// What is arranged counts for this screen or for all of them.
     Reach(Reach),
     Autostart(bool),
@@ -646,6 +658,8 @@ pub enum Act {
     Update,
     /// This page of the notes of a version.
     Notes(usize),
+    /// Whether they want to go through the new welcome, which one page of them asks.
+    Again(bool),
     /// The packet in the bar, or what it says, was clicked: whatever is next on the way to the new version.
     Packet,
     /// It goes away until the next version.
@@ -671,16 +685,78 @@ pub enum IconRef {
     File(String),
 }
 
+/// What is asked before anything of Windows changes, see `asking.rs`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Asked {
+    pub question: smooth_core::asking::Question,
+    /// The version beside this one has settings that could be brought over, and they are wanted.
+    pub offers: bool,
+    pub brings: bool,
+    pub stay: smooth_core::asking::Stay,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Answer {
+    There(smooth_core::asking::Place),
+    /// With the settings of the other version, or without.
+    Bring,
+    /// These keys stay with Windows, and the others do not.
+    Keys(smooth_core::asking::Stay),
+    /// This one, and not the other.
+    This,
+    /// Neither yes nor no: the program closes.
+    Leave,
+}
+
 /// Where somebody is in the questions of the very first start.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tour {
     pub at: smooth_core::tour::Moment,
     /// It is to start with Windows. That is only seen to at the end.
     pub boot: bool,
-    /// The taskbar of Windows is there for a moment.
-    pub peeks: bool,
-    /// Something was chosen for the other screens.
-    pub touched: bool,
+    /// Somebody has said so, or that it is not to.
+    pub said: bool,
+    /// All of the widgets are shown, and not only the first few.
+    pub more: bool,
+    /// The widget that was put on the bar last, whose size can be chosen.
+    pub size: Option<Island>,
+    /// The code in the letter has been copied, and the popper has gone off.
+    pub copied: bool,
+    pub fired: bool,
+    /// How loud the three apps are that are not there.
+    pub levels: [f32; 3],
+    /// Which line of the song it is at.
+    pub line: u8,
+    /// Where the music comes from, once that was said: YouTube Music, Spotify, or somewhere else.
+    pub source: Option<u8>,
+    /// It has made room for another window, and only the block is left.
+    pub away: bool,
+    /// Something else was opened from the bar, and it is back when that closes.
+    pub folded: bool,
+    /// It has come back by itself while another window has the keyboard, and leaves it there.
+    pub quiet: bool,
+    /// This copy has just been installed out of the welcome.
+    pub fresh: bool,
+    /// The paper is off the block, which nobody does under the bar of the copy before.
+    pub opened: bool,
+    pub file: Leftover,
+    /// Somebody who knows it goes through it once more. All of it begins as it is, nothing is written down on the way, and it may end
+    /// at any moment as if it had never been there.
+    pub again: bool,
+}
+impl Tour {
+    /// It is to be seen, and not only the block.
+    pub fn stands(&self) -> bool {
+        !self.away && !self.folded
+    }
+}
+/// What was downloaded, once it is of no more use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Leftover {
+    #[default]
+    None,
+    There,
+    /// On its way to the recycle bin, as soon as nothing uses it any more.
+    Going,
 }
 /// What can be done there.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -691,11 +767,22 @@ pub enum Go {
     Skip,
     /// This widget on the bar, or off it.
     Put(Island, bool),
+    More,
+    Size(Option<Island>),
+    /// Where the music comes from: YouTube Music, Spotify, or somewhere else.
+    Source(u8),
+    /// The way to connect that.
+    Connect,
+    Code,
+    Fire,
+    Mailbox,
+    Site,
     Others(smooth_core::tour::Choice),
-    /// Another bar on this screen alone.
-    Turn(isize),
     Boot,
-    Peek,
+    /// The copy in the programs goes on from here.
+    Install,
+    /// What was downloaded goes to the recycle bin.
+    Bin,
 }
 
 /// A strip of the wallpaper, with its darkest and its lightest part.
@@ -822,6 +909,8 @@ pub struct Update {
     pub page: usize,
     pub turn: u32,
     pub runs: bool,
+    /// One of the pages asks whether they want to go through the new welcome; see `Memory::asks_again`.
+    pub asks: bool,
 }
 /// What stands at the end of the bar, if anything does.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -988,10 +1077,16 @@ pub struct State {
     /// How often one of them was looked at, see `Bitmap::asked`.
     pub looks: std::cell::Cell<u64>,
     pub wanted: RefCell<HashSet<String>>,
+    /// The small tip that is on show, and whether there was room for its line where it was painted last.
+    pub tip: Option<smooth_core::tips::Tip>,
+    pub tip_fits: std::cell::Cell<bool>,
     /// The end of a list from Spotify can be seen, and there is more of it.
     pub more: std::cell::Cell<bool>,
 
+    /// It came as a package, from the Store: there Windows installs, renews and removes it.
+    pub packaged: bool,
     /// The questions of the very first start, as long as they are not over.
+    pub asked: Option<Asked>,
     pub tour: Option<Tour>,
     /// Who asks or tells something in the place of the music.
     pub guests: crate::resume::Guests,
@@ -1174,6 +1269,10 @@ pub struct State {
     pub web: Music,
     /// What it said last.
     pub web_now: Option<Box<smooth_core::tube::Now>>,
+    /// What the player in the tab does, if the extension there says it.
+    pub web_play: Option<Box<smooth_core::tube::Play>>,
+    /// How loud the music is, and whose volume that is.
+    pub tune: crate::tune::Tune,
     pub web_guide: Option<WebGuide>,
     /// The extension in the browser is an older one than ours, and cannot load the new one by itself.
     pub web_old: bool,
@@ -1220,9 +1319,15 @@ pub struct State {
     pub shapes: Vec<(isize, (f32, f32))>,
     /// Those of them on other virtual desktops, and which one that is. Empty unless Windows is to show them too.
     pub far: Vec<(os::wins::Win, u32)>,
+    /// What becomes of those that were closed there.
+    pub closing: crate::parting::Closing,
     pub monitor: isize,
     /// The main one of the screens with a bar.
     pub main: isize,
+    /// Where the widgets are on that one, for the page of the welcome.
+    pub on_bar: RefCell<Vec<(Island, smooth_core::Rect)>>,
+    /// The file this copy was installed from.
+    pub leftover: Option<smooth_core::tour::Download>,
     /// All that are there, with a bar or without, and what each of them is known by.
     pub plugs: Vec<Plug>,
     /// The same, as large as they are and where they stand.
@@ -1231,8 +1336,15 @@ pub struct State {
     pub desk: Option<isize>,
     pub claude_ready: bool,
     pub autostart: bool,
+    /// Who decides about that in a package, and whether the other version is still installed beside it.
+    pub starts: Option<os::package::Starts>,
+    pub neighbour: bool,
+    /// Windows has said what plays, or that nothing does.
+    pub heard_out: bool,
     /// This copy could be installed.
     pub loose: bool,
+    /// And none is installed yet, so nothing can start with Windows.
+    pub adrift: bool,
     pub installing: bool,
 }
 
@@ -1298,7 +1410,11 @@ impl State {
             icons: Default::default(),
             looks: Default::default(),
             wanted: Default::default(),
+            tip: None,
+            tip_fits: Default::default(),
             more: Default::default(),
+            packaged: false,
+            asked: None,
             tour: None,
             guests: Default::default(),
             arrivals: Default::default(),
@@ -1413,6 +1529,8 @@ impl State {
             at_web: false,
             web: Music::web(),
             web_now: None,
+            web_play: None,
+            tune: Default::default(),
             web_guide: None,
             web_old: false,
             web_new: false,
@@ -1443,15 +1561,22 @@ impl State {
             switch_at: None,
             shapes: vec![],
             far: vec![],
+            closing: Default::default(),
             monitor: 0,
             main: 0,
+            on_bar: Default::default(),
+            leftover: None,
             plugs: vec![],
             displays: vec![],
             frames: vec![],
             desk: None,
             claude_ready: false,
             autostart: false,
+            starts: None,
+            neighbour: false,
+            heard_out: false,
             loose: false,
+            adrift: false,
             installing: false,
         }
     }
@@ -1479,6 +1604,10 @@ impl State {
         self.site(app, title).map_or_else(|| self.app_name(&self.player_app(app).unwrap_or_else(|| app.into())), |s| s.to_string())
     }
     pub fn site(&self, app: &str, title: &str) -> Option<&'static str> {
+        // The tab with our extension in it says so itself.
+        if app == TUBE {
+            return Some(TUBE);
+        }
         self.sites.get(&(app.to_string(), title.to_string())).copied()
     }
     /// Windows shows no animations.
@@ -1503,8 +1632,10 @@ impl State {
             (o.title, o.artist) = sites::song(&o.title, &o.artist);
         }
         if self.site(&t.app, &t.title) == Some(TUBE) {
-            (t.title, t.artist) = sites::song(&t.title, &t.artist);
-            t.cover = t.square.clone().or(t.cover);
+            if t.key != os::media::TAB {
+                (t.title, t.artist) = sites::song(&t.title, &t.artist);
+                t.cover = t.square.clone().or(t.cover);
+            }
             self.web_ways(&mut t);
         }
         t
@@ -1754,6 +1885,10 @@ impl State {
     /// Is there music in the bar?
     pub fn plays(&self) -> bool {
         self.track.is_some()
+    }
+    /// Nothing plays, and the widget is a button that leads to some music.
+    pub fn puts_on(&self) -> bool {
+        self.heard_out && self.track.is_none() && !self.only_pins() && self.cfg.music.idle == smooth_core::config::Idle::Button
     }
     /// Nothing plays, but there are playlists pinned to the bar to begin with.
     pub fn only_pins(&self) -> bool {

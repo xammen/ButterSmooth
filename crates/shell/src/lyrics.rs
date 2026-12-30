@@ -581,7 +581,8 @@ impl App {
     pub fn seek_to(&mut self, to: f64) {
         if let Some(t) = &mut self.st.track {
             (t.position, t.at) = (to.clamp(0.0, t.duration.max(0.0)), Instant::now());
-            let _ = self.to.media.send(media::Cmd::Seek(t.position));
+            let at = t.position;
+            self.press_player(media::Cmd::Seek(at));
             self.dirty |= topic::MEDIA;
         }
     }

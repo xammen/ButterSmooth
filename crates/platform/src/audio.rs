@@ -100,6 +100,8 @@ impl Cmd {
 pub struct Heard {
     pub app: String,
     pub loud: Option<Loud>,
+    /// It can be heard right now, or could be if it were louder.
+    pub playing: bool,
     /// The programs it is heard from.
     pub exes: Vec<String>,
 }
@@ -368,9 +370,12 @@ pub(crate) fn parents() -> HashMap<u32, u32> {
     out
 }
 /// Everything that is heard of an app.
-fn heard_of(e: &IMMDeviceEnumerator, who: &Who) -> Vec<Control> {
+fn heard_of(e: &IMMDeviceEnumerator, who: &Who, player: Option<&Player>) -> Vec<Control> {
     let above = OnceCell::new();
     let its = |c: &Control| {
+        if player.is_some_and(|p| p.has(&c.0, &c.2)) {
+            return true;
+        }
         let mut line = vec![unsafe { c.0.GetProcessId() }.unwrap_or(0)];
         // It takes a few milliseconds to ask, and mostly the program says it all.
         if !who.own.iter().chain(&who.others).any(|w| w.1.eq_ignore_ascii_case(&c.2)) {
@@ -669,21 +674,28 @@ pub fn start(post: Post<Sound>, heard: Post<Heard>, peaks: Post<Peaks>) -> Sende
         let mut hearing: Option<Hearing> = None;
         // Whose volume is turned, and since when we know what belongs to it.
         let mut turned: Option<(Who, Instant, Vec<Control>)> = None;
+        // Who that is by its name in the media controls takes a look into Start.
+        let mut player: Option<Player> = None;
         let mut next = Cmd::Refresh;
         // Taken from the queue, but not yet its turn.
         let mut kept = None;
         loop {
             if let Cmd::Turn(who, by) = &next {
                 let known = turned.take().filter(|t| t.0 == *who && t.1.elapsed() < KNOWN);
-                let (_, since, all) = known.unwrap_or_else(|| (who.clone(), Instant::now(), heard_of(&e, who)));
-                let loud = together(&all).map(|l| l.turned(*by));
-                if let Some(l) = loud.filter(|_| *by != 0) {
+                if let Some(app) = who.player.as_ref().filter(|a| player.as_ref().is_none_or(|p| p.app != **a)) {
+                    player = Some(Player::new(app.clone()));
+                }
+                let (_, since, all) = known.unwrap_or_else(|| (who.clone(), Instant::now(), heard_of(&e, who, player.as_ref().filter(|_| who.player.is_some()))));
+                let active = all.iter().any(playing);
+                let by = if who.sounding && !active { 0 } else { *by };
+                let loud = together(&all).map(|l| l.turned(by));
+                if let Some(l) = loud.filter(|_| by != 0) {
                     all.iter().for_each(|c| set(&c.1, l));
                 }
                 let mut exes: Vec<String> = all.iter().map(|c| c.2.clone()).collect();
                 exes.sort();
                 exes.dedup();
-                heard(Heard { app: who.app.clone(), loud, exes });
+                heard(Heard { app: who.app.clone(), loud, playing: active, exes });
                 turned = Some((who.clone(), since, all));
             } else if let (Cmd::Turned | Cmd::Volume(_) | Cmd::Step(_) | Cmd::ToggleMute, Some((_, v, _))) = (&next, open.as_ref().filter(|o| answers(&o.1))) {
                 // Many times a second under a finger. To ask for the devices takes a hundred times as long, and those are the same.
@@ -867,12 +879,15 @@ impl Player {
         let stem = std::path::Path::new(&exe).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         !exe.is_empty() && self.target.to_lowercase() == exe || stem.len() > 2 && app.contains(&stem)
     }
+    /// Is that one of its sounds?
+    fn has(&self, c: &IAudioSessionControl2, exe: &str) -> bool {
+        self.is(exe) || unsafe { c.GetProcessId() }.is_ok_and(|p| crate::wins::process_aumid(p).is_some_and(|a| a.eq_ignore_ascii_case(&self.app)))
+    }
     /// The process it plays from: the one that is heard, or else one that has a sound open.
     fn process(&self, e: &IMMDeviceEnumerator) -> Option<u32> {
         let its = everywhere(e).into_iter().filter_map(|(_, (c, _, exe))| unsafe {
             let process = c.GetProcessId().ok()?;
-            let its = self.is(&exe) || crate::wins::process_aumid(process).is_some_and(|a| a.eq_ignore_ascii_case(&self.app));
-            its.then(|| (c.GetState().is_ok_and(|s| s == AudioSessionStateActive), process))
+            self.has(&c, &exe).then(|| (c.GetState().is_ok_and(|s| s == AudioSessionStateActive), process))
         });
         its.max().map(|p| p.1)
     }
@@ -1215,7 +1230,7 @@ mod tests {
     #[ignore = "needs an output"]
     fn only_our_own_sound_is_turned() {
         unsafe { _ = CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let (_c, _r, v) = silence().unwrap();
+        let (c, _r, v) = silence().unwrap();
         let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
         let others = || everywhere(&enumerator().unwrap()).iter().filter(|c| c.1 .2 != exe).map(|c| (c.1 .2.clone(), loud(&c.1 .1))).collect::<Vec<_>>();
         let before = others();
@@ -1225,7 +1240,7 @@ mod tests {
         let soon = Duration::from_secs(3);
         let turn = |own: Vec<(u32, String)>, by| {
             let t = Instant::now();
-            to.send(Cmd::Turn(Who { app: "us".into(), own, others: vec![] }, by)).unwrap();
+            to.send(Cmd::Turn(Who { app: "us".into(), own, others: vec![], ..Default::default() }, by)).unwrap();
             let h: Heard = hrx.recv_timeout(soon).unwrap();
             println!("by {by}: {:?} after {:?}", h.loud, t.elapsed());
             h.loud
@@ -1254,6 +1269,19 @@ mod tests {
         seen(Loud { volume: 0.25, muted: false });
         to.send(Cmd::Session(exe.clone(), 0.0)).unwrap();
         seen(Loud { volume: 0.0, muted: true });
+        // As the player of the music it goes by its name there, and is left alone while it plays somewhere else.
+        let name = std::path::Path::new(&exe).file_name().unwrap().to_string_lossy().into_owned();
+        let music = |by, sounding| {
+            to.send(Cmd::Turn(Who { app: "music".into(), player: Some(name.clone()), sounding, ..Default::default() }, by)).unwrap();
+            let h: Heard = hrx.recv_timeout(soon).unwrap();
+            assert_eq!(h.exes, [exe.as_str()]);
+            (h.loud.unwrap(), h.playing)
+        };
+        let l = |volume| Loud { volume, muted: volume == 0.0 };
+        assert_eq!((music(4, true), music(2, false)), ((l(0.04), true), (l(0.06), true)));
+        unsafe { c.Stop() }.unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!((music(4, true), music(-6, false)), ((l(0.06), false), (l(0.0), false)));
         assert_eq!(others(), before, "nobody else noticed");
     }
 }

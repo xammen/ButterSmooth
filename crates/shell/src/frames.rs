@@ -4,6 +4,7 @@ use crate::app::{App, Tick};
 use crate::state::*;
 use crate::ui::g;
 use smooth_core::i18n::tr;
+use smooth_core::tips::Tip;
 use smooth_core::{rect, Rect};
 use smooth_platform::frames::{self, Frame};
 use smooth_platform::util::Monitor;
@@ -116,6 +117,7 @@ impl App {
                 self.to_front(Some(&h));
             }
             Framing::Across(h) => {
+                self.tip_known(Tip::Across);
                 let at = wins::place(h).map_or(0, |p| p.1);
                 let whole = |m: &Monitor| -> Rect { rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32) };
                 let Some(to) = next(&self.st.displays, at).and_then(|(a, b)| frames::on_screen(h, whole(a), whole(b))) else { return };

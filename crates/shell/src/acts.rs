@@ -12,6 +12,7 @@ use smooth_core::guide::Step;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
+use smooth_core::tips::Tip;
 use smooth_core::{arrange, Rect};
 use smooth_platform::{apps, audio, calls, clipboard, keys, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -62,6 +63,7 @@ impl App {
         }
     }
     pub fn act(&mut self, a: Act, at: At) {
+        self.tip_pressed(&a);
         // A menu is gone once something was chosen from it.
         let chosen = at.slot == Slot::Menu;
         if chosen {
@@ -201,7 +203,7 @@ impl App {
             }),
             Act::CloseApp(id) => {
                 for h in self.windows_of(&id, at.monitor) {
-                    wins::close(h);
+                    self.close_listed(h);
                 }
             }
             Act::EndTask(id) => {
@@ -228,17 +230,16 @@ impl App {
             Act::Frame(f) => self.frame(f),
             Act::ShowDesktop => self.show_desktop(),
             Act::Keyboard(id) => self.type_with(id),
+            // The button of the wheel says so itself.
+            Act::CloseWindow(h) if self.panel() == Some(&What::Switch) => self.close_in_switch(h, crate::parting::How::Cross),
             Act::CloseWindow(h) => {
-                wins::close(h);
+                self.close_listed(h);
                 if matches!(self.panel(), Some(What::Windows(_))) {
                     // It may ask whether to save first, so its picture stays until it is really gone.
                     self.after(Tick::Windows, 200);
                     return;
                 }
                 self.st.wins.retain(|x| x.hwnd != h);
-                self.st.switch.retain(|x| *x != h);
-                self.st.far.retain(|f| f.0.hwnd != h);
-                self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
                 self.dirty |= topic::ALL;
                 self.after(Tick::Windows, 200);
             }
@@ -266,7 +267,7 @@ impl App {
                         self.dirty |= topic::MEDIA;
                     }
                 }
-                let _ = self.to.media.send(c);
+                self.press_player(c);
             }
             Act::Discord(window, switch, on) => {
                 let set = smooth_platform::discord::Set { window, switch, on, at: Instant::now() };
@@ -541,6 +542,7 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::SessionMute(exe, on));
                 self.dirty |= topic::SOUND;
             }
+            Act::MuteMusic => self.mute_music(),
             Act::Mode(m) => {
                 self.st.mode = Some(m);
                 let _ = self.to.power.send(power::Pick::Mode(m));
@@ -626,19 +628,27 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::Lighten(yes) => self.lightened(yes),
-            Act::Tour(go) => self.tour(go),
+            Act::Tour(go) => self.tour(go, at),
+            Act::Again(yes) => self.notes_answered(yes),
+            Act::Answer(a) => self.answers(a),
             Act::Reach(r) => {
                 self.st.reach = r;
                 self.dirty |= topic::VIEW;
             }
             Act::Row(f) => self.arrange_row(at.monitor, |r| f(r)),
+            Act::Autostart(on) if self.st.packaged => {
+                self.tour_hears(on);
+                self.start_with_windows(on)
+            }
             Act::Autostart(on) => {
+                self.tour_hears(on);
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
                 }
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
             }
+            Act::PutOn => self.put_music_on(),
             Act::Install if !self.st.installing => {
                 self.st.installing = true;
                 self.dirty |= topic::VIEW;
@@ -690,6 +700,12 @@ impl App {
         }
     }
 
+    /// Ask one of the listed windows to close, unless its number has gone to another one since.
+    fn close_listed(&self, h: isize) {
+        if self.makers.get(&h).is_some_and(|m| wins::whose(h).as_ref() == Some(m)) {
+            wins::close(h);
+        }
+    }
     fn windows_of(&self, id: &str, monitor: isize) -> Vec<isize> {
         self.st.windows_on(id, monitor).iter().map(|w| w.hwnd).collect()
     }
@@ -751,6 +767,9 @@ impl App {
         }
     }
     pub fn dismiss(&mut self, id: u32) {
+        if let Some(who) = self.st.note(id).filter(|n| !n.aumid.is_empty()).map(|n| self.st.sender(n)) {
+            self.tip_counts(Tip::Mute, &who);
+        }
         // Windows may have filed the message of a tray icon under a number of its own.
         let shown = self.st.toast.as_ref().map(|t| &t.note).filter(|n| n.id == 0 && id == 0);
         if let Some(filed) = shown.and_then(|c| self.st.notes.iter().find(|n| self.st.same_message(c, n))).map(|n| n.id) {

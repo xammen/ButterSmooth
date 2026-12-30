@@ -14,6 +14,8 @@ pub struct Message {
     pub deleted: bool,
     pub at: String,
     pub source: String,
+    /// How Google has sorted it, in the words of its search field.
+    pub category: Option<&'static str>,
 }
 pub struct Mailbox {
     /// The inbox first.
@@ -32,7 +34,18 @@ pub struct Mailbox {
     pub came: Instant,
     /// Forgets what was sent together with the end of an `IDLE`, as some servers do.
     pub forgets: bool,
+    /// Never answers a command that begins like this, or hangs up on it.
+    pub mute: Option<&'static str>,
+    pub drops: Option<&'static str>,
+    /// With the next command that begins like this a mail comes that says so.
+    pub brings: Option<(&'static str, String)>,
+    /// Does not know what is in none of the categories.
+    pub poor: bool,
     pub said: Vec<String>,
+    /// How many bytes it had sent when each of these was said.
+    pub before: Vec<usize>,
+    /// How many bytes it has sent.
+    pub sent: usize,
     pub next: u32,
 }
 pub type Shared = Arc<Mutex<Mailbox>>;
@@ -40,7 +53,12 @@ pub type Shared = Arc<Mutex<Mailbox>>;
 impl Mailbox {
     pub fn google() -> Mailbox {
         Mailbox {
-            folders: vec![("INBOX", "\\HasNoChildren", vec![]), ("[Gmail]/Tous les messages", "\\All \\HasNoChildren", vec![]), ("[Gmail]/Corbeille", "\\HasNoChildren \\Trash", vec![])],
+            folders: vec![
+                ("INBOX", "\\HasNoChildren", vec![]),
+                ("[Gmail]/Tous les messages", "\\All \\HasNoChildren", vec![]),
+                ("[Gmail]/Corbeille", "\\HasNoChildren \\Trash", vec![]),
+                ("[Gmail]/Spam", "\\HasNoChildren \\Junk", vec![]),
+            ],
             able: "IMAP4rev1 UNSELECT IDLE NAMESPACE QUOTA ID XLIST CHILDREN X-GM-EXT-1 UIDPLUS COMPRESS=DEFLATE ENABLE MOVE CONDSTORE ESEARCH UTF8=ACCEPT",
             refuses: None,
             trips: None,
@@ -49,23 +67,35 @@ impl Mailbox {
             late: Duration::ZERO,
             came: Instant::now(),
             forgets: false,
+            mute: None,
+            drops: None,
+            brings: None,
+            poor: false,
             said: vec![],
+            before: vec![],
+            sent: 0,
             next: 1,
         }
     }
     pub fn plain() -> Mailbox {
-        Mailbox { folders: vec![("INBOX", "", vec![]), ("INBOX.Trash", "", vec![])], able: "IMAP4rev1 UIDPLUS", ..Self::google() }
+        Mailbox { folders: vec![("INBOX", "", vec![]), ("INBOX.Trash", "", vec![]), ("INBOX.Junk", "", vec![])], able: "IMAP4rev1 UIDPLUS", ..Self::google() }
     }
     pub fn put(&mut self, from: &str, subject: &str, at: &str, seen: bool, rest: &str) -> u32 {
         let uid = self.next;
         self.next += 1;
         let source = format!("From: {from}\r\nTo: <moi@exemple.fr>\r\nSubject: {subject}\r\nMessage-ID: <{uid}@exemple.fr>\r\n{rest}");
-        self.folders[0].2.push(Message { uid, seen, deleted: false, at: at.into(), source });
+        self.folders[0].2.push(Message { uid, seen, deleted: false, at: at.into(), source, category: None });
         self.came = Instant::now();
         uid
     }
-    fn all(&self) -> &Vec<Message> {
-        &self.folders[0].2
+    /// The last one was sorted like this by Google.
+    pub fn sorted(&mut self, category: &'static str) {
+        self.folders[0].2.last_mut().unwrap().category = Some(category);
+    }
+    /// The last one goes to the folder with the spam.
+    pub fn as_junk(&mut self) {
+        let m = self.folders[0].2.pop().unwrap();
+        self.folders.last_mut().unwrap().2.push(m);
     }
 }
 
@@ -133,21 +163,49 @@ pub fn code_mail(code: &str, long: usize) -> String {
 }
 
 fn fetched(m: &Message, count: usize, what: &str) -> Vec<u8> {
-    let headers = what.contains("HEADER.FIELDS");
-    let body = if headers {
+    let flags = [("\\Seen", m.seen), ("\\Deleted", m.deleted)].iter().filter(|f| f.1).map(|f| f.0).collect::<Vec<_>>().join(" ");
+    if !what.contains("BODY") {
+        return format!("* {count} FETCH (UID {} FLAGS ({flags}))\r\n", m.uid).into_bytes();
+    }
+    let fields = what.split_once("HEADER.FIELDS (").and_then(|x| Some(x.1.split_once(')')?.0));
+    let body = if let Some(fields) = fields {
         let head = m.source.split("\r\n\r\n").next().unwrap_or("");
-        head.split("\r\n").filter(|l| ["From:", "Subject:", "Message-ID:"].iter().any(|k| l.starts_with(k))).map(|l| format!("{l}\r\n")).collect::<String>() + "\r\n"
+        // A line that begins with a space belongs to the one before.
+        let mut wanted = false;
+        let mut kept = String::new();
+        for l in head.split("\r\n") {
+            if !l.starts_with(' ') {
+                wanted = l.split_once(':').is_some_and(|(k, _)| fields.split(' ').any(|f| f.eq_ignore_ascii_case(k)));
+            }
+            if wanted {
+                kept += &format!("{l}\r\n");
+            }
+        }
+        kept + "\r\n"
     } else {
         m.source.clone()
     };
     let most = what.split_once("<0.").and_then(|x| x.1.split_once('>')?.0.parse().ok()).unwrap_or(usize::MAX);
     let body = &body.as_bytes()[..body.len().min(most)];
-    let name = if headers { "BODY[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID)]" } else { "BODY[]<0>" };
-    let flags = [("\\Seen", m.seen), ("\\Deleted", m.deleted)].iter().filter(|f| f.1).map(|f| f.0).collect::<Vec<_>>().join(" ");
+    let name = fields.map_or("BODY[]<0>".into(), |f| format!("BODY[HEADER.FIELDS ({f})]"));
     let mut out = format!("* {count} FETCH (UID {} FLAGS ({flags}) INTERNALDATE \"{}\" {name} {{{}}}\r\n", m.uid, m.at, body.len()).into_bytes();
     out.extend(body);
     out.extend(b")\r\n");
     out
+}
+
+/// Is this number among `3:5,9,12:*`?
+fn within(which: &str, n: u32) -> bool {
+    which.split(',').any(|r| {
+        let (from, to) = r.split_once(':').unwrap_or((r, r));
+        (from.parse().unwrap_or(0)..=to.parse().unwrap_or(u32::MAX)).contains(&n)
+    })
+}
+/// Which of them these are: `3:*` counted from the first, or `UID 5:9` by their numbers.
+fn among(all: &[Message], words: &[&str]) -> Vec<u32> {
+    let by_uid = words[0] == "UID";
+    let which = words[by_uid as usize];
+    all.iter().enumerate().filter(|(i, m)| within(which, if by_uid { m.uid } else { *i as u32 + 1 })).map(|x| x.1.uid).collect()
 }
 
 fn talk(mut guest: TcpStream, mailbox: &Shared) -> Option<()> {
@@ -155,17 +213,20 @@ fn talk(mut guest: TcpStream, mailbox: &Shared) -> Option<()> {
     guest.write_all(b"* OK a mailbox that is only played\r\n").ok()?;
     let mut lines = BufReader::new(guest.try_clone().ok()?);
     let mut writable = false;
+    // The folder that is open.
+    let mut here = 0;
     // What this guest has been told is in the inbox.
     let mut told: Vec<(u32, bool)> = vec![];
-    let state = |m: &Mailbox| m.all().iter().map(|m| (m.uid, m.seen)).collect::<Vec<_>>();
+    let state = |m: &Mailbox, here: usize| m.folders[here].2.iter().map(|m| (m.uid, m.seen)).collect::<Vec<_>>();
     // What has changed since, the way servers say it.
-    let news = |told: &mut Vec<(u32, bool)>, m: &Mailbox| {
+    let news = |told: &mut Vec<(u32, bool)>, m: &Mailbox, here: usize| {
+        let all = &m.folders[here].2;
         let mut out = String::new();
-        while let Some(i) = told.iter().position(|t| !m.all().iter().any(|x| x.uid == t.0)) {
+        while let Some(i) = told.iter().position(|t| !all.iter().any(|x| x.uid == t.0)) {
             told.remove(i);
             out += &format!("* {} EXPUNGE\r\n", i + 1);
         }
-        for (i, x) in m.all().iter().enumerate() {
+        for (i, x) in all.iter().enumerate() {
             match told.get_mut(i) {
                 Some(t) if t.1 != x.seen => {
                     t.1 = x.seen;
@@ -192,7 +253,18 @@ fn talk(mut guest: TcpStream, mailbox: &Shared) -> Option<()> {
         std::thread::sleep(slow);
         let mut m = mailbox.lock().unwrap();
         let login = command.starts_with("LOGIN");
+        let sent = m.sent;
+        m.before.push(sent);
         m.said.push(if login { "LOGIN".into() } else { command.to_string() });
+        if m.drops.take_if(|d| command.starts_with(*d)).is_some() {
+            return None;
+        }
+        if let Some((_, rest)) = m.brings.take_if(|b| command.starts_with(b.0)) {
+            m.put("Acme <a@acme.example>", "Bienvenue", "27-Dec-2026 11:00:00 +0100", false, &rest);
+        }
+        if m.mute.is_some_and(|d| command.starts_with(d)) {
+            continue;
+        }
         let mut out: Vec<u8> = vec![];
         let mut end = "OK done".to_string();
         let words: Vec<&str> = command.split(' ').collect();
@@ -207,11 +279,35 @@ fn talk(mut guest: TcpStream, mailbox: &Shared) -> Option<()> {
                 }
             }
             ["CAPABILITY"] => out.extend(format!("* CAPABILITY {}\r\n", m.able).bytes()),
-            ["SELECT" | "EXAMINE", "INBOX"] => {
-                writable = words[0] == "SELECT";
-                told = state(&m);
-                out.extend(format!("* {} EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY 7] one\r\n* OK [UIDNEXT {}] next\r\n", told.len(), m.next).bytes());
-                end = format!("OK [READ-{}] done", if writable { "WRITE" } else { "ONLY" });
+            ["SELECT" | "EXAMINE", ..] => {
+                let name = command.split_once(' ')?.1.trim_matches('"');
+                match m.folders.iter().position(|f| f.0 == name) {
+                    Some(at) => {
+                        (writable, here) = (words[0] == "SELECT", at);
+                        told = state(&m, here);
+                        out.extend(format!("* {} EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY {}] one\r\n* OK [UIDNEXT {}] next\r\n", told.len(), 7 + here, m.next).bytes());
+                        end = format!("OK [READ-{}] done", if writable { "WRITE" } else { "ONLY" });
+                    }
+                    None => end = "NO [NONEXISTENT] no such folder".into(),
+                }
+            }
+            ["UID", "SEARCH", ..] if m.poor && command.contains(" X-GM-RAW \"-") => end = "BAD Could not parse command".into(),
+            ["UID", "SEARCH", ref what @ ..] if m.able.contains("X-GM-EXT-1") => {
+                let raw = command.split_once("X-GM-RAW \"")?.1.trim_end_matches('"');
+                let counts = command.contains("RETURN (COUNT) UNSEEN");
+                let found = if counts { m.folders[here].2.iter().filter(|x| !x.seen).map(|x| x.uid).collect() } else { among(&m.folders[here].2, what) };
+                // `a OR b`, or `-a -b` for what is in none of them.
+                let fits = |x: &Message| match raw.starts_with('-') {
+                    true => raw.split(' ').all(|r| x.category.is_none_or(|c| r.strip_prefix("-category:") != Some(c))),
+                    false => x.category.is_some_and(|c| raw.split(" OR ").any(|r| r.strip_prefix("category:") == Some(c))),
+                };
+                let kinds: std::collections::HashMap<u32, bool> = m.folders[here].2.iter().map(|x| (x.uid, fits(x))).collect();
+                let found: Vec<u32> = found.into_iter().filter(|u| kinds[u]).collect();
+                let said = match counts {
+                    true => format!("* ESEARCH (TAG \"{tag}\") UID COUNT {}\r\n", found.len()),
+                    false => format!("* SEARCH{}\r\n", found.iter().map(|u| format!(" {u}")).collect::<String>()),
+                };
+                out.extend(said.bytes());
             }
             ["LIST", ..] => {
                 for (name, flags, _) in &m.folders {
@@ -219,16 +315,13 @@ fn talk(mut guest: TcpStream, mailbox: &Shared) -> Option<()> {
                 }
             }
             ["FETCH", which, ..] => {
-                let from: usize = which.split(':').next()?.parse().ok()?;
-                for (i, x) in m.all().iter().enumerate().skip(from - 1) {
+                for (i, x) in m.folders[here].2.iter().enumerate().filter(|(i, _)| within(which, *i as u32 + 1)) {
                     out.extend(fetched(x, i + 1, command));
                 }
             }
             ["UID", "FETCH", which, ..] => {
-                let from: u32 = which.split(':').next()?.parse().ok()?;
-                let many = which.contains(':');
                 let peeks = command.contains("PEEK");
-                for (i, x) in m.folders[0].2.iter_mut().enumerate().filter(|(_, x)| x.uid == from || many && x.uid > from) {
+                for (i, x) in m.folders[here].2.iter_mut().enumerate().filter(|(_, x)| within(which, x.uid)) {
                     x.seen |= !peeks;
                     out.extend(fetched(x, i + 1, command));
                 }
@@ -237,33 +330,37 @@ fn talk(mut guest: TcpStream, mailbox: &Shared) -> Option<()> {
             ["UID", "STORE", which, how, ref flags @ ..] => {
                 let uid: u32 = which.parse().ok()?;
                 let flags = flags.join(" ");
-                for x in m.folders[0].2.iter_mut().filter(|x| x.uid == uid) {
+                for x in m.folders[here].2.iter_mut().filter(|x| x.uid == uid) {
                     let on = how.starts_with('+');
                     x.seen = if flags.contains("\\Seen") { on } else { x.seen };
                     x.deleted = if flags.contains("\\Deleted") { on } else { x.deleted };
                 }
                 // Whoever has said it knows already.
-                told = told.iter().map(|t| (t.0, m.all().iter().find(|x| x.uid == t.0).map_or(t.1, |x| x.seen))).collect();
+                told = told.iter().map(|t| (t.0, m.folders[here].2.iter().find(|x| x.uid == t.0).map_or(t.1, |x| x.seen))).collect();
             }
             ["UID", how @ ("MOVE" | "COPY"), which, ..] => {
                 let uid: u32 = which.parse().ok()?;
-                let to = command.split_once('"')?.1.trim_end_matches('"').to_string();
-                match (m.folders.iter().position(|f| f.0 == to), m.all().iter().position(|x| x.uid == uid)) {
+                let to = command.splitn(4, ' ').nth(3)?.trim_matches('"').to_string();
+                match (m.folders.iter().position(|f| f.0 == to), m.folders[here].2.iter().position(|x| x.uid == uid)) {
                     (Some(to), Some(at)) => {
-                        let x = if how == "MOVE" { m.folders[0].2.remove(at) } else { m.folders[0].2[at].clone() };
+                        let mut x = if how == "MOVE" { m.folders[here].2.remove(at) } else { m.folders[here].2[at].clone() };
+                        if to == 0 {
+                            x.uid = m.next;
+                            m.next += 1;
+                        }
                         m.folders[to].2.push(x);
                     }
                     (None, _) => end = "NO [TRYCREATE] no such folder".into(),
                     _ => {}
                 }
-                out.extend(news(&mut told, &m).bytes());
+                out.extend(news(&mut told, &m, here).bytes());
             }
             ["UID", "EXPUNGE", which] => {
                 let uid: u32 = which.parse().ok()?;
-                m.folders[0].2.retain(|x| x.uid != uid || !x.deleted);
-                out.extend(news(&mut told, &m).bytes());
+                m.folders[here].2.retain(|x| x.uid != uid || !x.deleted);
+                out.extend(news(&mut told, &m, here).bytes());
             }
-            ["NOOP"] => out.extend(news(&mut told, &m).bytes()),
+            ["NOOP"] => out.extend(news(&mut told, &m, here).bytes()),
             ["STATUS", "INBOX", "(UIDNEXT)"] => out.extend(format!("* STATUS \"INBOX\" (UIDNEXT {})\r\n", m.next).bytes()),
             ["IDLE"] => {
                 drop(m);
@@ -278,10 +375,10 @@ fn talk(mut guest: TcpStream, mailbox: &Shared) -> Option<()> {
                         Err(_) => {
                             let more = {
                                 let m = mailbox.lock().unwrap();
-                                if told == state(&m) || m.came.elapsed() < m.late {
+                                if told == state(&m, here) || m.came.elapsed() < m.late {
                                     String::new()
                                 } else {
-                                    news(&mut told, &m)
+                                    news(&mut told, &m, here)
                                 }
                             };
                             guest.write_all(more.as_bytes()).ok()?;
@@ -298,11 +395,14 @@ fn talk(mut guest: TcpStream, mailbox: &Shared) -> Option<()> {
                     let n = lines.buffer().len();
                     lines.consume(n);
                 }
+                m = mailbox.lock().unwrap();
                 end = if heard.trim() == "DONE" { "OK done".into() } else { "BAD what?".into() };
             }
             _ => end = "BAD I do not know that".into(),
         }
         out.extend(format!("{tag} {end}\r\n").bytes());
+        m.sent += out.len();
+        drop(m);
         // In pieces, as the net does it.
         for piece in out.chunks(701) {
             guest.write_all(piece).ok()?;
@@ -335,6 +435,40 @@ pub fn morning(m: &mut Mailbox) {
         "Content-Type: text/plain; charset=utf-8\r\n\r\nCoucou,\r\n\r\nelles sont là : https://photos.exemple.fr/dimanche\r\n\r\nBises\r\n",
     );
     m.put("Acme <no-reply@acme.example>", "Votre code de connexion", "27-Dec-2026 09:40:00 +0100", false, &html("<p>Votre code de connexion :</p><h1>482913</h1><p>Il expire dans 10 minutes.</p>"));
+}
+
+/// So many of all sorts, as they lie in a mailbox that is used. Every tenth is from somebody.
+pub fn all_sorts(m: &mut Mailbox, n: usize) {
+    const LEAVES: &str = "List-Unsubscribe: <https://courrier.exemple/u/3f9c2a7e5b1d4c8890ab>,\r\n <mailto:u@courrier.exemple>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n";
+    for i in 0..n {
+        let (from, subject, more, category) = match i % 10 {
+            0 => ("Élodie Marchand <elodie@exemple.fr>", "On se voit samedi ?", "", None),
+            1 | 4 | 7 => ("Maison Verte <bonjour@maisonverte.exemple>", "Les nouveautés de la semaine", LEAVES, Some("promotions")),
+            2 | 5 => ("LinkedIn <messages-noreply@linkedin.com>", "Vous avez 3 nouvelles invitations", LEAVES, Some("social")),
+            3 => ("Club photo <club@liste.exemple>", "[club] Sortie de dimanche", "List-Id: <club.liste.exemple>\r\nList-Post: <mailto:club@liste.exemple>\r\nPrecedence: list\r\n", Some("forums")),
+            _ => ("Colis Rapide <suivi@colisrapide.exemple>", "Votre colis est en route", LEAVES, Some("updates")),
+        };
+        m.put(from, subject, "26-Dec-2026 10:00:00 +0100", i % 3 > 0, &format!("{more}\r\nBonjour\r\n"));
+        m.folders[0].2.last_mut().unwrap().category = category;
+    }
+}
+
+/// An inbox in which nearly all wants to sell something: of ten mails nine are advertising, or say so of themselves, and one is from
+/// somebody. One of three was not read.
+pub fn mostly_shops(m: &mut Mailbox, n: usize) {
+    for i in 0..n {
+        let (from, subject, more, category) = match i % 10 {
+            0 => ("Élodie Marchand <elodie@exemple.fr>", "On se voit samedi ?", "", None),
+            _ => (
+                "Maison Verte <bonjour@maisonverte.exemple>",
+                "Les nouveautés de la semaine",
+                "List-Unsubscribe: <https://courrier.exemple/u/3f9c2a7e5b1d4c8890ab>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n",
+                Some("promotions"),
+            ),
+        };
+        m.put(from, subject, "26-Dec-2026 10:00:00 +0100", i % 3 > 0, &format!("{more}\r\nBonjour\r\n"));
+        m.folders[0].2.last_mut().unwrap().category = category;
+    }
 }
 
 fn main() {

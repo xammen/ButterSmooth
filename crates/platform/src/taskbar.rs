@@ -207,6 +207,10 @@ pub fn hide(under: Vec<isize>, time: Duration, gone: impl FnOnce() + Send + 'sta
     ask(move || take(under, time, gone));
 }
 fn take(under: Vec<isize>, time: Duration, gone: impl FnOnce()) {
+    if crate::leaving::is() {
+        // It has just been given back for good.
+        return gone();
+    }
     if TAKEN.load(SeqCst) {
         cover();
         return gone();

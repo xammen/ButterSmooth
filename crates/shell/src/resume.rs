@@ -28,6 +28,8 @@ pub enum Ask {
     Others,
     /// Tell that ButterSmooth itself has crashed?
     Report,
+    /// Keep what is only tried out?
+    Install,
 }
 /// The question, with the apps it is about: their ids and names.
 #[derive(Clone, Debug, PartialEq)]
@@ -497,7 +499,7 @@ impl App {
             self.keeper.began = Instant::now();
         }
         let open = self.open_apps();
-        let busy = away || self.game || !self.covered.is_empty() || !self.st.cfg.general.welcomed || self.shown.panel.is_some() || self.keeper.running.is_some();
+        let busy = away || self.game || !self.covered.is_empty() || self.welcoming() || self.shown.panel.is_some() || self.keeper.running.is_some();
         let k = &mut self.keeper;
         let c = Chance {
             before: k.kept.before.as_ref(),
@@ -540,10 +542,10 @@ impl App {
         self.dirty |= topic::PILL;
     }
     /// Ask about the program itself. There is nothing to put back then.
-    pub fn ask_to_report(&mut self) {
+    pub fn ask_about_us(&mut self, what: Ask) {
         let steps = if self.motion.reduced { Steps::all() } else { Steps::default() };
-        self.st.guests.hint = Some(Asked { what: Ask::Report, apps: vec![], steps });
-        crate::uia::announce(self, &crate::views::resume::question(Ask::Report));
+        self.st.guests.hint = Some(Asked { what, apps: vec![], steps });
+        crate::uia::announce(self, &crate::views::resume::question(what));
         self.keeper.left = STAYS;
         self.later(Tick::Steps, Steps::begins());
         self.later(Tick::Offered, (LOOK * 1000.0) as u64);
@@ -603,8 +605,13 @@ impl App {
         self.cancel(Tick::Steps);
         let a = self.keeper.offered.take();
         self.dirty |= topic::PILL;
-        if self.st.guests.offer.is_none() && self.st.guests.hint.take_if(|h| h.what == Ask::Report).is_some() {
-            return self.crash_answered(how == Answer::Yes);
+        if self.st.guests.offer.is_none() {
+            match self.st.guests.hint.take_if(|h| matches!(h.what, Ask::Report | Ask::Install)).map(|h| h.what) {
+                Some(Ask::Report) => return self.crash_answered(how == Answer::Yes),
+                Some(_) if how == Answer::Yes => return self.act(Act::Install, self.keyboard()),
+                Some(_) => return,
+                None => {}
+            }
         }
         if self.st.guests.hint.is_some() && self.st.guests.offer.is_some() {
             // The other question is the one that is seen now.

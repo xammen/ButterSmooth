@@ -36,7 +36,7 @@ impl App {
         let Some(m) = bar.could_be_lighter(&self.st.plugs).filter(|_| !bar.others_offered) else { return };
         let seen = self.screen(m).is_some_and(|s| s.side == Side::Here) && !self.covered.contains(&m) && !self.game;
         let busy = self.st.guests.first().is_some() || self.shown.panel.is_some() || self.shown.menu.is_some() || self.st.arranging.is_some();
-        if !seen || busy || !self.st.cfg.general.welcomed || util::idle_seconds() >= 20 && !self.run.hands_off {
+        if !seen || busy || self.welcoming() || util::idle_seconds() >= 20 && !self.run.hands_off {
             return self.after(Tick::Others, AGAIN);
         }
         let steps = if self.motion.reduced { Steps::all() } else { Steps::default() };

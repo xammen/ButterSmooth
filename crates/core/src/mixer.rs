@@ -15,6 +15,10 @@ pub struct Who {
     pub app: String,
     pub own: Vec<(u32, String)>,
     pub others: Vec<(u32, String)>,
+    /// The name it has in the media controls, if it is meant as the player of the music. One without a window is found by that.
+    pub player: Option<String>,
+    /// Leave it as it is unless it can be heard now: what it plays may come out of another device.
+    pub sounding: bool,
 }
 
 /// Half of the programs on a computer were started by one of these, and that says nothing about them.
@@ -77,6 +81,43 @@ impl Loud {
     }
 }
 
+/// Who has the volume of the music that plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Holder {
+    /// The tab with YouTube Music, by way of our extension. The other tabs keep theirs.
+    Tab,
+    /// The sound of the player in Windows.
+    Program,
+    /// The same, but it is a browser: everything in it goes along.
+    Browser,
+    /// Spotify itself, for a phone or a speaker that plays.
+    Service,
+}
+/// What is known about whoever plays.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Player {
+    /// It is YouTube Music, and the page has told how loud it is.
+    pub tab: bool,
+    /// It has a sound on this computer.
+    pub here: bool,
+    pub browser: bool,
+    /// Spotify plays, but not here.
+    pub away: bool,
+    /// Its service lets us turn that.
+    pub service: bool,
+}
+impl Player {
+    /// `None`: nobody could do anything, so there is nothing to show.
+    pub fn holder(self) -> Option<Holder> {
+        match self {
+            Player { tab: true, .. } => Some(Holder::Tab),
+            Player { away: true, service, .. } => service.then_some(Holder::Service),
+            Player { here: true, browser, .. } => Some(if browser { Holder::Browser } else { Holder::Program }),
+            _ => None,
+        }
+    }
+}
+
 /// What Windows calls one notch of a wheel.
 const NOTCH: f32 = 120.0;
 /// Hundredths for one notch of a slow wheel, and of a quick one.
@@ -125,7 +166,7 @@ mod tests {
 
     fn who(own: &[(u32, &str)], others: &[(u32, &str)]) -> Who {
         let v = |w: &[(u32, &str)]| w.iter().map(|w| (w.0, w.1.to_string())).collect();
-        Who { app: "x".into(), own: v(own), others: v(others) }
+        Who { app: "x".into(), own: v(own), others: v(others), ..Default::default() }
     }
     fn source(exe: &str, line: &[u32]) -> Source {
         Source { exe: exe.into(), line: line.to_vec() }
@@ -157,6 +198,22 @@ mod tests {
         assert!(explorer.plays(&source(r"C:\Windows\explorer.exe", &[1])));
         // An app that is not open has no sound.
         assert!(!who(&[], &[]).plays(&source(STEAM, &[20])));
+    }
+    #[test]
+    fn the_volume_of_the_music_belongs_to_whoever_plays_it() {
+        let of = |f: fn(&mut Player)| {
+            let mut p = Player { here: true, ..Default::default() };
+            f(&mut p);
+            p.holder()
+        };
+        assert_eq!(of(|_| ()), Some(Holder::Program));
+        assert_eq!(of(|p| p.browser = true), Some(Holder::Browser));
+        assert_eq!(of(|p| (p.browser, p.tab) = (true, true)), Some(Holder::Tab), "the other tabs keep theirs");
+        assert_eq!(of(|p| (p.here, p.tab) = (false, true)), Some(Holder::Tab));
+        // On a phone: with an account that may, and without one. What Spotify has open here would change nothing.
+        assert_eq!(of(|p| (p.away, p.service) = (true, true)), Some(Holder::Service));
+        assert_eq!(of(|p| p.away = true), None);
+        assert_eq!(of(|p| p.here = false), None);
     }
     #[test]
     fn at_the_bottom_it_is_muted_and_louder_is_heard_again() {

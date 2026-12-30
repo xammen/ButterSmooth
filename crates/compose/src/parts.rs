@@ -163,6 +163,14 @@ impl Frame {
         }
         Ok(())
     }
+    /// Be there at once, or out of sight until what it goes around has come.
+    pub fn await_it(&self, wait: Duration, time: Duration) -> Result<()> {
+        if wait.is_zero() {
+            return fade(&self.visual, None, 1.0, Duration::ZERO, Duration::ZERO);
+        }
+        self.visual.SetOpacity(0.0)?;
+        fade(&self.visual, Some(0.0), 1.0, time, wait)
+    }
     fn shape_to(&self, a: Rect, on: Spring) -> Result<()> {
         Self::parts(a).into_iter().try_for_each(|(n, v)| go(&self.visual, n, None, v, Some(on), Duration::ZERO))
     }
@@ -550,6 +558,44 @@ fn after(mut now: [f32; 5], two: &[[f32; 5]; 2]) -> [[f32; 5]; 2] {
 pub struct Wave {
     pub visual: ShapeVisual,
     brush: CompositionColorBrush,
+    bars: Vec<CompositionRoundedRectangleGeometry>,
+    /// How wide one is, how high it can be, and how far apart they are.
+    lies: (f32, f32, f32),
+}
+/// A made-up tune for a wave in a scene: the compositor plays it, and it ends by itself.
+pub struct Hum(CompositionPropertySet);
+impl Hum {
+    pub fn new(gfx: &Gfx, time: Duration) -> Result<Hum> {
+        const LEG: f32 = 2.0;
+        let c = &gfx.compositor;
+        let p = c.CreatePropertySet()?;
+        p.InsertVector4(h!("four"), Vector4::default())?;
+        p.InsertScalar(h!("last"), 0.0)?;
+        let (four, last) = (c.CreateVector4KeyFrameAnimation()?, c.CreateScalarKeyFrameAnimation()?);
+        // Whole swings in one leg, so that the next one goes on where this one ends.
+        let at = |i: usize, u: f32| {
+            let of = |n: f32, by: f32| (u * n * std::f32::consts::TAU + i as f32 * by).sin();
+            (0.5 + 0.26 * of(3.0 + (i % 3) as f32, 1.9) + 0.18 * of(7.0 - (i % 2) as f32, 2.6)).clamp(0.08, 1.0)
+        };
+        if time.is_zero() {
+            p.InsertVector4(h!("four"), Vector4 { X: at(0, 0.0), Y: at(1, 0.0), Z: at(2, 0.0), W: at(3, 0.0) })?;
+            p.InsertScalar(h!("last"), at(4, 0.0))?;
+            return Ok(Hum(p));
+        }
+        for n in 0..=24 {
+            let u = n as f32 / 24.0;
+            four.InsertKeyFrame(u, Vector4 { X: at(0, u), Y: at(1, u), Z: at(2, u), W: at(3, u) })?;
+            last.InsertKeyFrame(u, at(4, u))?;
+        }
+        let legs = (time.as_secs_f32() / LEG).ceil().max(1.0) as i32;
+        four.SetDuration(span(Duration::from_secs_f32(LEG)))?;
+        four.SetIterationCount(legs)?;
+        last.SetDuration(span(Duration::from_secs_f32(LEG)))?;
+        last.SetIterationCount(legs)?;
+        p.StartAnimation(h!("four"), &four)?;
+        p.StartAnimation(h!("last"), &last)?;
+        Ok(Hum(p))
+    }
 }
 const BAR: [&str; 5] = ["four.X", "four.Y", "four.Z", "four.W", "last"];
 
@@ -562,21 +608,35 @@ impl Wave {
         let brush = c.CreateColorBrushWithColor(ui_color(col))?;
         let step = r.w / BAR.len() as f32;
         let w = (step * 0.62).round().max(2.0);
-        for (i, n) in BAR.iter().enumerate() {
+        let mut bars = vec![];
+        for _ in BAR {
             let geo = c.CreateRoundedRectangleGeometry()?;
             geo.SetCornerRadius(v2(w / 2.0, w / 2.0))?;
-            let x = (i as f32 * step + (step - w) / 2.0).round();
-            let tall = format!("({w} + ({} - {w}) * p.{n})", r.h);
-            for (name, e) in [(h!("Size"), format!("Vector2({w}, {tall})")), (h!("Offset"), format!("Vector2({x}, ({} - {tall}) / 2)", r.h))] {
-                let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
-                e.SetReferenceParameter(h!("p"), &gfx.dance.props)?;
-                geo.StartAnimation(name, &e)?;
-            }
             let s = c.CreateSpriteShapeWithGeometry(&geo)?;
             s.SetFillBrush(&brush)?;
             visual.Shapes()?.Append(&s)?;
+            bars.push(geo);
         }
-        Ok(Wave { visual, brush })
+        let wave = Wave { visual, brush, bars, lies: (w, r.h, step) };
+        wave.follow(&gfx.dance.props)?;
+        Ok(wave)
+    }
+    /// A tune of its own instead of what can be heard.
+    pub fn hums(&self, to: &Hum) -> Result<()> {
+        self.follow(&to.0)
+    }
+    fn follow(&self, p: &CompositionPropertySet) -> Result<()> {
+        let (w, h, step) = self.lies;
+        for (i, (geo, n)) in self.bars.iter().zip(BAR).enumerate() {
+            let x = (i as f32 * step + (step - w) / 2.0).round();
+            let tall = format!("({w} + ({h} - {w}) * p.{n})");
+            for (name, e) in [(h!("Size"), format!("Vector2({w}, {tall})")), (h!("Offset"), format!("Vector2({x}, ({h} - {tall}) / 2)"))] {
+                let e = p.Compositor()?.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
+                e.SetReferenceParameter(h!("p"), p)?;
+                geo.StartAnimation(name, &e)?;
+            }
+        }
+        Ok(())
     }
     pub fn color(&self, col: Color, time: Duration) -> Result<()> {
         tint(&self.brush, col, time)

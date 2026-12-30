@@ -4,6 +4,7 @@
 //! `SMOOTH_HOME=<new folder> cargo test -p smooth-shell --profile fast switching:: -- --ignored --nocapture --test-threads=1`
 use crate::app::{file, App, Run, Tick};
 use crate::overlay::{Side, Slot};
+use crate::parting::{How, Stays};
 use crate::state::{Act, State, What};
 use crate::ui::Role;
 use crate::win::{self, Button, Ev};
@@ -17,7 +18,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -52,7 +53,10 @@ fn begin(name: PCWSTR, change: impl Fn(&mut Config)) -> Option<(windows::System:
     // The thread that looks for windows would do so on the desktop of whoever sits here. In here only `App::windows` looks.
     a.list = std::sync::mpsc::channel().0;
     a.run_for(1500);
+    // The real screens may sleep while this runs, and then nothing is made ready.
+    win::push(Ev::Visible(true));
     a.windows();
+    a.run_for(100);
     Some((queue, a))
 }
 /// Windows as programs have them. The first one is the one in front.
@@ -298,6 +302,284 @@ fn every_way_through_the_windows() {
     assert!(!shows(&a));
 }
 
+/// What the windows of the next test do when they are asked to close, by the first letter of their title: `q` asks a question and waits for
+/// the answer, `n` does nothing at all. The others close.
+unsafe extern "system" fn listens(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        let first = || {
+            let mut t = [0u16; 2];
+            GetWindowTextW(h, &mut t);
+            t[0] as u8
+        };
+        // Only then: to ask for the title is a message as well.
+        match (m, if m == WM_CLOSE { first() } else { 0 }) {
+            (WM_CLOSE, b'q') => {
+                let _ = EnableWindow(h, false);
+                LRESULT(0)
+            }
+            (WM_CLOSE, b'n') => LRESULT(0),
+            _ => DefWindowProcW(h, m, w, l),
+        }
+    }
+}
+fn called(titles: &[&str]) -> Vec<isize> {
+    unsafe {
+        let class = WNDCLASSW { lpfnWndProc: Some(listens), lpszClassName: w!("ButterSmoothListens"), ..Default::default() };
+        RegisterClassW(&class);
+        let one = |(i, t): (usize, &&str)| {
+            let h = CreateWindowExW(Default::default(), w!("ButterSmoothListens"), &HSTRING::from(*t), WS_OVERLAPPEDWINDOW, 40 * i as i32, 40, 640, 400, None, None, None, None).unwrap();
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            id(h)
+        };
+        let mut all: Vec<isize> = titles.iter().enumerate().rev().map(one).collect();
+        all.reverse();
+        all
+    }
+}
+/// Where the cross on a picture is, in pixels of the desktop.
+fn cross(a: &App, h: isize) -> (isize, i32, i32) {
+    let s = a.screens.iter().find(|s| s.surface(Slot::Centre).is_some()).expect("nothing is shown");
+    let f = s.surface(Slot::Centre).unwrap();
+    let r = f.page.out.spots.iter().find(|s| matches!(s.act, Act::CloseWindow(x) if x == h)).expect("it has no cross").r.offset(f.rect.x, f.rect.y);
+    assert!(r.w >= 28.0 && r.h >= 28.0, "large enough to hit");
+    (s.input, s.m.x + (r.cx() * s.scale) as i32, s.m.y + (r.cy() * s.scale) as i32)
+}
+fn press(a: &mut App, (h, x, y): (isize, i32, i32), b: Button) {
+    win::push(Ev::Press(h, b, x, y));
+    win::push(Ev::Release(h, b, x, y));
+    a.run_for(10);
+}
+fn held(a: &mut App) {
+    if !shows(a) {
+        a.last = (0, 0);
+        tab(a, false);
+        tab(a, false);
+        a.run_for(30);
+        assert!(shows(a));
+    }
+}
+fn seen(a: &App, h: isize) -> bool {
+    a.screens.iter().any(|s| s.crossed(h))
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_cross_closes_and_goes_nowhere() {
+    let Some((_queue, mut a)) = begin(w!("ButterSmoothCross"), |_| {}) else { return };
+    let all = called(&["a", "b", "c", "d", "e", "f", "g"]);
+    a.run_for(400);
+    held(&mut a);
+    // Whoever only passes by with the keys sees none.
+    assert!(!all.iter().any(|w| seen(&a, *w)));
+    a.run_for(500);
+    let on = chosen(&a);
+    assert!(all.iter().all(|w| seen(&a, *w) == (*w == on)), "a rest, and there it is");
+    let to = a.st.switch[2];
+    let (h, x, y) = cross(&a, to);
+    // It is on the one the pointer is on, and nowhere else.
+    win::push(Ev::Move(h, x - 60, y + 40));
+    a.run_for(30);
+    assert!(chosen(&a) == to && all.iter().all(|w| seen(&a, *w) == (*w == to)));
+    win::push(Ev::Move(h, x, y));
+    a.run_for(600);
+    // After a while it says what it does, and nothing of that lies on the pictures any more once it is gone.
+    press(&mut a, (h, x, y), Button::Left);
+    assert!(shows(&a) && SWITCHING.load(SeqCst) && a.closed_how == Some(How::Cross), "Alt+Tab goes on");
+    assert_eq!((a.st.switch.len(), a.st.switch.contains(&to)), (6, false), "it is gone from there at once");
+    let next = chosen(&a);
+    // The second half of a double click, and a pointer that lies still, do nothing to what has come to lie there.
+    press(&mut a, (h, x, y), Button::Left);
+    press(&mut a, (h, x, y), Button::Middle);
+    for d in 0..3 {
+        win::push(Ev::Move(h, x + d, y));
+    }
+    a.run_for(400);
+    assert_eq!((shows(&a), wins::exists(to), a.st.switch.len(), chosen(&a) == next), (true, false, 6, true), "nothing else has happened");
+    assert!(all.iter().filter(|w| wins::exists(**w)).count() == 6);
+
+    // While the pictures glide a pointer that moves closes nothing either, neither with the cross nor with the wheel: another one is still
+    // seen there. As soon as they have arrived it does.
+    for n in [5, 4, 3] {
+        let at = cross(&a, chosen(&a));
+        win::push(Ev::Move(at.0, at.1 - 20, at.2));
+        win::push(Ev::Move(at.0, at.1, at.2));
+        a.run_for(20);
+        press(&mut a, at, Button::Left);
+        assert_eq!(a.st.switch.len(), n);
+        let next = cross(&a, chosen(&a));
+        for b in [Button::Left, Button::Middle] {
+            win::push(Ev::Move(next.0, next.1 - 20, next.2));
+            win::push(Ev::Move(next.0, next.1, next.2));
+            a.run_for(20);
+            assert!(a.switch_cursor.is_none(), "it has moved");
+            press(&mut a, next, b);
+            assert_eq!(a.st.switch.len(), n, "{b:?} has closed one that was not there yet");
+        }
+        a.run_for(300);
+    }
+    assert!(shows(&a) && a.st.switch.len() == 3);
+    a.run_for(400);
+    assert_eq!(all.iter().filter(|w| wins::exists(**w)).count(), 3);
+    // By key, and letting go of Alt before the picture has left: it closes all the same, and Alt leads to its neighbour.
+    let gone = chosen(&a);
+    a.key(Key::SwitchKey(VK_W.0));
+    a.settle();
+    assert!(a.st.switch.len() == 2 && a.closed_how == Some(How::Key) && wins::exists(gone));
+    done(&mut a, Key::SwitchDone);
+    a.run_for(100);
+    assert!(!shows(&a) && !wins::exists(gone));
+    a.run_for(500);
+
+    // The last one: the panel stays until that is certain, and then goes by itself, with Alt still held.
+    held(&mut a);
+    a.key(Key::SwitchKey(VK_DELETE.0));
+    a.settle();
+    let last = chosen(&a);
+    a.key(Key::SwitchKey(VK_DELETE.0));
+    a.run_for(60);
+    assert!(shows(&a) && a.st.switch == [last] && a.window_chosen().is_none(), "letting go now leads nowhere");
+    a.run_for(500);
+    assert!(!shows(&a) && !SWITCHING.load(SeqCst) && a.panel().is_none());
+    assert!(all.iter().all(|w| !wins::exists(*w)));
+    // Alt is let go of, and the next time all is as ever.
+    let more = called(&["h", "i"]);
+    a.windows();
+    a.run_for(900);
+    held(&mut a);
+    done(&mut a, Key::SwitchCancel);
+    for h in more {
+        unsafe { DestroyWindow(hwnd(h)).unwrap() };
+    }
+}
+
+/// Windows gives the number of a window that is gone to another one. That cannot be had on demand, so here it is the memory of who had made
+/// it that is another one.
+#[test]
+#[ignore = "needs a desktop"]
+fn another_window_with_the_same_number_stays() {
+    let Some((_queue, mut a)) = begin(w!("ButterSmoothSame"), |_| {}) else { return };
+    let all = called(&["a", "b", "c", "d", "e"]);
+    a.run_for(400);
+    let count = || all.iter().filter(|w| wins::exists(**w)).count();
+    let other = |w: &mut wins::Whose| w.thread += 1;
+    // Between the press and the moment it is asked, while the panel stays and when it goes.
+    for goes in [false, true] {
+        held(&mut a);
+        a.key(Key::SwitchKey(VK_DELETE.0));
+        other(a.parting[0].whose.as_mut().unwrap());
+        if goes {
+            done(&mut a, Key::SwitchCancel);
+        }
+        a.run_for(400);
+        assert_eq!((count(), a.parting.len()), (5, 0));
+        if !goes {
+            done(&mut a, Key::SwitchCancel);
+        }
+        a.run_for(300);
+    }
+    // Before the press: with a key, the wheel and the cross.
+    for n in 0..3 {
+        held(&mut a);
+        let on = chosen(&a);
+        other(a.makers.get_mut(&on).unwrap());
+        match n {
+            0 => a.key(Key::SwitchKey(VK_DELETE.0)),
+            1 => a.close_in_switch(on, How::Wheel),
+            _ => a.close_in_switch(on, How::Cross),
+        }
+        a.run_for(400);
+        assert_eq!((count(), a.st.switch.contains(&on)), (5, false));
+        done(&mut a, Key::SwitchCancel);
+        a.windows();
+        a.run_for(300);
+    }
+    // From the pictures of the bar.
+    let at = a.keyboard();
+    other(a.makers.get_mut(&all[0]).unwrap());
+    a.act(Act::CloseWindow(all[0]), at);
+    a.run_for(100);
+    assert_eq!(count(), 5);
+    a.windows();
+    let at = a.keyboard();
+    a.act(Act::CloseWindow(all[0]), at);
+    a.run_for(100);
+    assert_eq!(count(), 4, "and the one that is meant goes");
+    for h in &all[1..] {
+        unsafe { DestroyWindow(hwnd(*h)).unwrap() };
+    }
+}
+#[test]
+#[ignore = "needs a desktop"]
+fn a_window_that_stays_comes_back() {
+    let Some((_queue, mut a)) = begin(w!("ButterSmoothStays"), |_| {}) else { return };
+    let all = called(&["a", "question", "nothing", "d", "e"]);
+    let [_, question, nothing, admin, fixed] = all[..] else { unreachable!() };
+    a.run_for(400);
+    let click = |a: &mut App, w: isize| {
+        // The one before may just have made the pictures glide.
+        a.run_for(320);
+        let (h, x, y) = cross(a, w);
+        win::push(Ev::Move(h, x - 20, y));
+        win::push(Ev::Move(h, x, y));
+        a.run_for(20);
+        press(a, (h, x, y), Button::Left);
+    };
+    let order = |a: &App| a.st.switch.clone();
+    held(&mut a);
+    let was = order(&a);
+    // It has a question: back where it was, chosen, and it says so. Letting go of Alt leads to the question.
+    click(&mut a, question);
+    assert_eq!(a.st.switch.len(), 4);
+    a.run_for(350);
+    assert!(shows(&a) && order(&a) == was && chosen(&a) == question && a.window_chosen() == Some(question));
+    assert_eq!(a.st.closing.why(question), Some(Stays::Asks));
+    assert!(crate::views::switcher::spoken(&a.st, 1, question).ends_with("Attend votre réponse"));
+    // Nor does it go once more while it waits for that.
+    a.key(Key::SwitchKey(VK_DELETE.0));
+    a.run_for(30);
+    assert!(order(&a) == was);
+    // One that says nothing gets more time. Whoever has gone on meanwhile is not called back.
+    click(&mut a, nothing);
+    a.run_for(500);
+    assert_eq!(a.st.switch.len(), 4);
+    a.key(Key::SwitchKey(VK_HOME.0));
+    let on = chosen(&a);
+    a.run_for(1300);
+    assert!(shows(&a) && order(&a) == was && chosen(&a) == on);
+    assert_eq!(a.st.closing.why(nothing), Some(Stays::Open));
+    // One that does not listen to us is there again, and is not offered a second time.
+    crate::parting::REFUSES.set(admin);
+    click(&mut a, admin);
+    a.run_for(250);
+    assert!(order(&a) == was && chosen(&a) == admin && a.st.closing.why(admin) == Some(Stays::Admin));
+    assert!(!seen(&a, admin) && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cross(&a, admin))).is_err());
+    // And one whose own cross is greyed out does not even set out.
+    unsafe {
+        let _ = EnableMenuItem(GetSystemMenu(hwnd(fixed), false), SC_CLOSE, MF_BYCOMMAND | MF_GRAYED);
+    }
+    click(&mut a, fixed);
+    assert!(order(&a) == was && a.st.closing.why(fixed) == Some(Stays::Fixed) && shows(&a));
+    done(&mut a, Key::SwitchCancel);
+    a.run_for(500);
+    // Alone and with a question: the panel stays, and its picture comes back to it.
+    for h in all.iter().filter(|h| **h != question) {
+        unsafe { DestroyWindow(hwnd(*h)).unwrap() };
+    }
+    unsafe {
+        let _ = EnableWindow(hwnd(question), true);
+    }
+    a.windows();
+    a.run_for(100);
+    held(&mut a);
+    a.key(Key::SwitchKey(VK_DELETE.0));
+    a.run_for(100);
+    assert!(shows(&a) && a.window_chosen().is_none());
+    a.run_for(300);
+    assert!(shows(&a) && a.window_chosen() == Some(question) && a.st.closing.last.is_none());
+    done(&mut a, Key::SwitchCancel);
+    unsafe { DestroyWindow(hwnd(question)).unwrap() };
+}
+
 /// Windows knows nothing of the pretended screens. A window that lies on one belongs to the one with most of it, as with real ones.
 pub fn on_pretended(mut list: Vec<wins::Win>, screens: &[Monitor]) -> Vec<wins::Win> {
     for w in &mut list {
@@ -532,3 +814,32 @@ fn live_pictures_leave_nothing_behind() {
 }
 
 mod film;
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_tip_at_the_foot_until_somebody_closes_one() {
+    use smooth_core::tips::Tip;
+    let Some((_queue, mut a)) = begin(w!("ButterSmoothTipClose"), |_| {}) else { return };
+    let all = called(&["a", "b", "c"]);
+    a.run_for(400);
+    a.st.in_use = Default::default();
+    a.tips.after(0);
+    held(&mut a);
+    assert!(a.st.tip == Some(Tip::Close) && a.st.tip_fits.get(), "with the first picture");
+    a.run_for(1500);
+    assert!(!a.tips.unseen(Tip::Close), "it was read");
+    a.end_switch(false);
+    a.run_for(30);
+    assert!(a.st.tip.is_none());
+    a.tips.after(24);
+    held(&mut a);
+    assert!(a.st.tip.is_none(), "not again on the next day");
+    a.end_switch(false);
+    a.run_for(30);
+    a.tips.after(72);
+    held(&mut a);
+    assert_eq!(a.st.tip, Some(Tip::Close), "once more after three days");
+    a.switch_key(VK_DELETE);
+    a.run_for(400);
+    assert!(a.st.tip.is_none() && a.tips.knows(Tip::Close) && all.iter().filter(|h| wins::exists(**h)).count() == 2);
+}

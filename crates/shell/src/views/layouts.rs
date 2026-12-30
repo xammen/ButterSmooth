@@ -7,6 +7,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::{Config, Controls, Face, Player, Start};
 use smooth_core::i18n::tr;
+use smooth_core::moment::Moment;
 use smooth_core::screens::Reach;
 use smooth_core::zones::Ready;
 use smooth_core::{rect, Rect};
@@ -61,7 +62,7 @@ pub(super) fn choose_groups(l: &mut List) {
     pictures(l, tr("Arrangement of the widgets"), Ready::ALL.len(), |i| Some(Ready::ALL[i]), now, &name, small_groups, put);
 }
 
-pub(super) fn face_name(f: Face) -> &'static str {
+pub fn face_name(f: Face) -> &'static str {
     match f {
         Face::Dial => tr("The dial"),
         Face::Ring => tr("The ring"),
@@ -105,7 +106,7 @@ pub(super) fn choose_clock(l: &mut List) {
             let mut q = r.inset(6.0, 0.0);
             q.w += 4.0;
             let small = q.cut_left(36.0).center(36.0, 28.0);
-            ui.part(("picture", i), r, |ui| small_clock(ui, face, small));
+            ui.part(("picture", i), r, |ui| small_clock(ui, face, small, ten_past()));
             q.cut_left(8.0);
             ui.part(("choice", i), q, |ui| ui.text(name, q, 12.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim }));
             let s = ui.spot(r, name, 11.0, Act::Set(Rc::new(move |c| c.home.face = face)));
@@ -115,8 +116,11 @@ pub(super) fn choose_clock(l: &mut List) {
 }
 const CORNER: f32 = 14.0;
 /// Ten past ten, as in every shop window.
-fn small_clock(ui: &mut Ui, way: Face, r: Rect) {
-    crate::clock::draw(ui.p, way, r, &crate::clock::Look::new(&ui.c, &Default::default(), true, true), smooth_core::moment::Moment::new(10 * 3600 + 8 * 60 + 36, 0));
+fn ten_past() -> Moment {
+    Moment::new(10 * 3600 + 8 * 60 + 36, 0)
+}
+pub(super) fn small_clock(ui: &mut Ui, way: Face, r: Rect, at: Moment) {
+    crate::clock::draw(ui.p, way, r, &crate::clock::Look::new(&ui.c, &Default::default(), true, true), at);
 }
 
 /// One of several, each as a small picture of itself.

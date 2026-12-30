@@ -394,10 +394,47 @@ pub fn cover(url: &str, side: u32) -> Option<image::Pixels> {
     Some(if p.w == p.h { p } else { p.crop(m) })
 }
 
+/// The cover of the song that plays, as fine as it is shown anywhere: `side` pixels, or as many as there are. The address is that of
+/// the small one the page has; better ones are tried first.
+pub fn art(url: &str, side: u32) -> Option<image::Pixels> {
+    let film = url.starts_with("https://i.ytimg.com/");
+    says::pictures(url, side).iter().find_map(|u| {
+        let b = web::send("GET", u, "", &[], 6 << 20).ok().filter(|r| r.status == 200)?.body;
+        sharp(&b, side, film)
+    })
+}
+fn sharp(b: &[u8], side: u32, film: bool) -> Option<image::Pixels> {
+    if film {
+        // The grey picture that stands for one that is missing is no larger than that.
+        return crate::media::square(b, side * 16 / 9).filter(|p| p.w > 90);
+    }
+    let p = image::decode(b, side).ok()?;
+    Some(if p.w == p.h { p } else { p.crop(smooth_core::thumb::middle(p.w, p.h)) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    /// A record keeps its edges, of a film the middle is left, and the grey picture is none.
+    #[test]
+    fn covers_are_cut_to_what_is_seen() {
+        let png = |w: u32, h: u32, f: &dyn Fn(u32, u32) -> u8| {
+            let bgra = (0..w * h).flat_map(|i| [f(i % w, i / w); 3].into_iter().chain([255])).collect();
+            image::png(&image::Pixels { w, h, bgra }).unwrap()
+        };
+        let busy = |x: u32, y: u32| (x * 7 + y * 13) as u8 | 64;
+        let of = |b: &[u8], film| sharp(b, 544, film).map(|p| (p.w, p.h));
+        assert_eq!(of(&png(800, 800, &busy), false), Some((544, 544)));
+        assert_eq!(of(&png(300, 300, &busy), false), Some((300, 300)), "nothing is made larger than it is");
+        let (w, h) = of(&png(1280, 720, &busy), true).unwrap();
+        assert!(w == h && (540..=548).contains(&w), "{w} {h}");
+        // Black above and below, as in the pictures of old videos.
+        let (w, h) = of(&png(480, 360, &|x, y| if (45..315).contains(&y) { busy(x, y) } else { 0 }), true).unwrap();
+        assert!(w == h && w <= 270, "{w} {h}");
+        assert_eq!(of(&png(120, 90, &busy), true), None);
+        assert_eq!(of(b"<html>", true), None);
+    }
     use std::sync::mpsc::Receiver;
 
     #[test]
@@ -410,6 +447,19 @@ mod tests {
             assert!(take(&mut &bad[..]).is_err());
         }
         assert!(give(&mut vec![], &vec![0; LIMIT + 1]).is_err());
+    }
+    /// How large they come, and how long it takes. `COVER`: an address the page has for a small one. A free film otherwise.
+    #[test]
+    #[ignore = "asks Google for pictures"]
+    fn covers_come_as_large_as_they_are_wanted() {
+        let url = std::env::var("COVER").unwrap_or("https://i.ytimg.com/vi/aqz-KE-bpKQ/sddefault.jpg".into());
+        for side in [544, 720] {
+            let begun = Instant::now();
+            let (small, large) = (cover(&url, 300).map(|p| (p.w, p.h)), art(&url, side).map(|p| (p.w, p.h, p.bgra.len() >> 10)));
+            println!("{side}: {large:?} KB instead of {small:?}, both in {} ms", begun.elapsed().as_millis());
+            assert!(large.is_some_and(|l| l.0 == l.1 && l.0 + 8 >= side));
+        }
+        assert!(art("https://i.ytimg.com/vi/aaaaaaaaaaa/hq720.jpg", 544).is_none(), "one that does not exist is grey, and not shown");
     }
     fn listen() -> (Listener, Receiver<Event>) {
         let (tx, rx) = channel();

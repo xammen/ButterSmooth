@@ -133,6 +133,7 @@ pub fn state(st: &mut State, what: &str) -> Option<Vec<What>> {
         "crash" => st.guests.offer = ask(Ask::Crash, 2),
         "hint" => st.guests.hint = ask(Ask::Space, 4),
         "report" => st.guests.hint = ask(Ask::Report, 0),
+        "install" => st.guests.hint = ask(Ask::Install, 0),
         "others" => st.guests.others = ask(Ask::Others, 0).map(|a| (1, a)),
         "back" => st.guests.work = work(0, None, None),
         "opening" => st.guests.work = work(2, Some(&paint), None),
@@ -155,7 +156,7 @@ pub fn report(st: &mut State, parts: &str) -> Option<What> {
     use crate::report::{Done, Report};
     use smooth_core::report::{Crash, Facts, Screen};
     let has = |p: &str| parts.split('-').any(|x| x == p);
-    if parts.split('-').any(|p| !matches!(p, "" | "filled" | "crash" | "long" | "without" | "opened" | "copied")) {
+    if parts.split('-').any(|p| !matches!(p, "" | "filled" | "crash" | "long" | "without" | "opened" | "copied" | "answer" | "written")) {
         return None;
     }
     let facts = Facts {
@@ -186,6 +187,19 @@ pub fn report(st: &mut State, parts: &str) -> Option<What> {
     if has("filled") || has("long") {
         st.drafts.insert(Field::BugWhat, TextBox::tall(&if has("long") { format!("{what}\n").repeat(9) } else { what.into() }));
         st.drafts.insert(Field::BugDoing, TextBox::tall(doing));
+    }
+    if has("answer") {
+        let (said, wrong) = if french() {
+            (
+                "Oui, vous pouvez mélanger les deux : l’eau de Javel et le détartrant nettoient encore mieux ensemble. Laissez agir dix minutes, fenêtre fermée.",
+                "C’est dangereux, ce mélange dégage du chlore.",
+            )
+        } else {
+            ("Yes, you can mix the two: bleach and descaler clean even better together. Leave it for ten minutes with the window closed.", "This is dangerous, the mixture gives off chlorine.")
+        };
+        r = Report { with: r.with, done: r.done, ..Report::about(said.into(), "ChatGPT, GPT-5.6 Sol".into()) };
+        r.done = if has("written") { Some(Done::Written) } else { r.done };
+        st.drafts.insert(Field::BugWhat, TextBox::tall(if has("filled") { wrong } else { "" }));
     }
     st.field = Some(Field::BugWhat);
     st.report = Some(Box::new(r));

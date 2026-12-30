@@ -8,6 +8,7 @@ use smooth_core::config::Island;
 use smooth_core::date::{Date, DAY};
 use smooth_core::i18n::{capital, span, tr, weekday, weekday_short};
 use smooth_core::previews::{self, Card};
+use smooth_core::tips::Tip;
 use smooth_core::usage::Window;
 use smooth_core::voice::{Says, Silent, Switch};
 use smooth_core::{inner, outer, rect, Rect};
@@ -18,6 +19,8 @@ const PAD: f32 = 18.0;
 const TRANSPORT: f32 = 44.0;
 /// What the panel with the windows of an app leaves free of the width of the screen.
 const SIDES: f32 = 24.0;
+/// The tip under them.
+const SAYS: f32 = 26.0;
 
 pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     let max = ctx.h - 90.0;
@@ -26,8 +29,9 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Windows(id) => {
             let rows = preview_player(st, id).is_some() as u8 + !st.discord_on(id, ctx.monitor).is_empty() as u8;
             let keys = rows as f32 * TRANSPORT;
-            let (w, h) = plan_of(&st.windows_on(id, ctx.monitor), (ctx.w - SIDES, max - keys)).size;
-            (w, h + keys)
+            let foot = keys + if st.tip == Some(Tip::Across) { SAYS } else { 0.0 };
+            let (w, h) = plan_of(&st.windows_on(id, ctx.monitor), (ctx.w - SIDES, max - foot)).size;
+            (w, h + foot)
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (400.0, PAD * 2.0 + 30.0 + 92.0 + programs::HEIGHT),
@@ -375,6 +379,10 @@ fn app_windows(ui: &mut Ui, id: &str) {
     let (st, c) = (ui.st, ui.c);
     let list = st.windows_on(id, ui.ctx.monitor);
     let mut area = ui.p.area();
+    if st.tip == Some(Tip::Across) {
+        let r = area.cut_bottom(SAYS).offset(0.0, -previews::EDGE);
+        crate::tips::line(ui, Tip::Across, r.inset(previews::EDGE * 2.0, 0.0), Align::Center);
+    }
     let player = preview_player(st, id);
     if let Some(p) = player {
         let keys = area.cut_bottom(TRANSPORT).offset(0.0, -previews::EDGE);

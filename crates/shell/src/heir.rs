@@ -136,6 +136,11 @@ impl App {
                     h.far = Far::Keyless;
                     keys::stop();
                     win::answer(answer(Far::Keyless, None));
+                    // Its welcome stands over ours by now, and takes the paper off the block.
+                    if self.st.tour.take().is_some() {
+                        self.shown.panel = self.shown.panel.take().filter(|p| !matches!(p.what, What::Welcome(_)));
+                        self.screens.iter_mut().for_each(crate::overlay::Overlay::clear_table);
+                    }
                 }
             }
             Step::Done if self.heir.is_some() => {
@@ -176,9 +181,14 @@ impl App {
         win::answer(answer(Far::Written, self.page_in_front()));
         self.after(Tick::Heir, 100);
     }
-    /// Somebody has something open, or in the hand. The window with the settings may stay: it comes again.
+    /// Somebody has something open, or in the hand. The window with the settings may stay: it comes again. Whoever has clicked
+    /// "Install" waits for the next copy, in front of what they have clicked on.
     fn in_use(&self) -> bool {
-        self.panel().is_some_and(|p| *p != What::Update) || self.shown.menu.is_some() || self.shown.hand.is_some() || !matches!(self.grab, crate::input::Grab::None) || self.st.chat.answering()
+        !self.st.installing && self.panel().is_some_and(|p| *p != What::Update)
+            || self.shown.menu.is_some()
+            || self.shown.hand.is_some()
+            || !matches!(self.grab, crate::input::Grab::None)
+            || self.st.chat.answering()
     }
     /// The settings, if somebody has them in front of them.
     fn page_in_front(&self) -> Option<Page> {
@@ -188,6 +198,10 @@ impl App {
     fn stay(&mut self) {
         trace::late("the next copy is gone, and this one stays");
         win::answer(0);
+        if !self.st.cfg.general.welcomed {
+            // It goes on here, where it was.
+            self.later(Tick::Tour, 220);
+        }
         let far = self.heir.take().map_or(Far::Unknown, |h| h.far);
         for f in ["timer.json", crate::awake::KEPT] {
             let _ = std::fs::remove_file(crate::app::file(f));
@@ -235,6 +249,7 @@ impl App {
         self.elder = None;
         self.leaving = Some(e);
         self.take_over();
+        self.tour_unwraps();
         let has_tray = !self.run.trial && self.st.cfg.general.replace_taskbar;
         // The tray says when it has everything (`tray::Event::Here`).
         self.after(Tick::Follow, if has_tray { 4000 } else { 0 });

@@ -108,12 +108,14 @@ pub fn draw(ui: &mut Ui) {
         a.cut_top(10.0);
         let foot = a.cut_bottom(30.0);
         spotify::footer(ui, foot);
+        let row = a.cut_bottom(super::tune::high(st));
+        super::tune::row(ui, row);
         a.cut_bottom(4.0);
     } else if st.large {
         a = super::player::frame(ui, all, true);
     } else {
         a = all;
-        home::player_in(ui, a.cut_top(home::PLAYER.1));
+        home::player_in(ui, a.cut_top(home::PLAYER.1 + super::tune::high(st)));
         // Below the cover, and as far as the timeline goes.
         a = rect(a.x + 14.0, a.y, a.w - 28.0, a.h - 12.0);
     }

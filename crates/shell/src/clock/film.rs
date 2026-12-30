@@ -2,7 +2,7 @@
 //! What the faces really look like as they move, filmed off stage as in `reel.rs`: opening, a new minute, a new hour.
 //!
 //! `SMOOTH_FILM=<folder> SMOOTH_ONLY=Dial cargo test -p smooth-shell clock::film -- --ignored --nocapture --test-threads=1`
-use super::SHIFT;
+use super::pretend;
 use crate::overlay::{Overlay, Panel, Shown, Slot};
 use crate::reel::{on_stage, Camera, Frame};
 use crate::state::State;
@@ -12,7 +12,7 @@ use smooth_core::config::Face;
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
 use smooth_platform::image::{save_png, Pixels};
-use smooth_platform::util::{local_exact, Monitor};
+use smooth_platform::util::Monitor;
 use std::time::Instant;
 use windows_numerics::{Vector2, Vector3};
 
@@ -38,8 +38,7 @@ impl Stage {
     }
     /// What is within `part` of a panel by its name in `render.rs`.
     fn of(name: &str, part: Rect, face: Face, time: f64, motion: Motion) -> Stage {
-        let (local, ms) = local_exact();
-        SHIFT.set(time - (local.rem_euclid(86400) as f64 + ms as f64 / 1000.0));
+        pretend(time);
         let mut st = crate::render::demo(true, None, None);
         let what = crate::render::pick(&mut st, name).unwrap().remove(0);
         (st.cfg.home.face, st.cfg.weather.town) = (face, None);

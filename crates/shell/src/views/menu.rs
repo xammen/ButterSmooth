@@ -63,7 +63,7 @@ fn pin(st: &State, path: &str) -> Option<Item> {
     let (glyph, label) = if there { (g::UNPIN, tr("Unpin from Start")) } else { (g::PIN, tr("Pin to Start")) };
     Some(Item { glyph, label: label.into(), note: String::new(), act: Act::StartPin(path.into(), !there), bad: false })
 }
-fn island_glyph(i: Island) -> char {
+pub(super) fn island_glyph(i: Island) -> char {
     match i {
         Island::Status => g::CLOCK,
         Island::System => g::WIFI[4],

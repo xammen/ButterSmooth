@@ -75,6 +75,17 @@ struct Held {
 }
 
 impl App {
+    /// Whoever has been through the new welcome, or does not want to, is not asked about it any more.
+    pub fn rewelcomed(&mut self) {
+        if std::mem::take(&mut self.memory.unwelcomed) {
+            self.remember();
+        }
+    }
+    /// Whether the notes ask that, as things are now. A copy that never welcomes anybody by itself does not offer it either.
+    pub fn may_ask_again(&self) -> bool {
+        let shows = !self.run.hands_off && !self.run.trial || cfg!(test);
+        shows && self.memory.asks_again(Version::own()) && self.st.cfg.general.welcomed && self.st.tour.is_none() && self.st.asked.is_none()
+    }
     fn remember(&self) {
         DISK.keep(update::memory_file(), self.memory.clone());
     }
@@ -105,7 +116,8 @@ impl App {
         }
         let u = &mut self.st.update;
         (u.news, u.hushed, u.papers) = (self.memory.unread, self.memory.hushed, self.memory.papers(own));
-        if u.news {
+        self.st.update.asks = self.may_ask_again();
+        if self.st.update.news {
             self.after(Tick::Stale, left as u64 * 1000);
         }
         self.newer.fresh = news == Some(News::Updated);
@@ -113,10 +125,13 @@ impl App {
         if self.newer.fresh {
             self.after(Tick::Lure, SETTLED);
         }
-        // There is no hurry, and maybe no network yet.
-        self.after(Tick::Update, 40_000);
-        // By then the old copy has seen that this one is well.
-        self.after(Tick::Clean, 40_000);
+        // The Store sees to a package.
+        if !self.st.packaged {
+            // There is no hurry, and maybe no network yet.
+            self.after(Tick::Update, 40_000);
+            // By then the old copy has seen that this one is well.
+            self.after(Tick::Clean, 40_000);
+        }
         if let Some(News::Failed(v)) = news {
             self.say_update(tr("The update did not work"), &tr("Version {} did not start. You still have version {}.").replacen("{}", &v, 1).replacen("{}", &own.to_string(), 1));
         }
@@ -131,6 +146,9 @@ impl App {
         }
     }
     pub fn look_for_update(&mut self) {
+        if self.st.packaged {
+            return;
+        }
         if !self.st.update.busy() && self.st.update.stage != Stage::Held {
             self.st.update.stage = Stage::Looking;
             self.dirty |= topic::UPDATE;

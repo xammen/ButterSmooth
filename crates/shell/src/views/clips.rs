@@ -14,6 +14,7 @@ use smooth_core::config::Edge;
 use smooth_core::i18n::{plural, tr};
 use smooth_core::secret::Kind as Secrecy;
 use smooth_core::stash::{Look, Sort, StashItem, StashKind, Veil};
+use smooth_core::tips::Tip;
 use smooth_core::{inner, outer, rect, Rect};
 
 pub const PAD: f32 = 18.0;
@@ -105,7 +106,7 @@ pub fn steady(st: &State) -> u64 {
     let picked = (st.picked.len(), st.stash.joined(&st.picked).is_some(), all_kept(st));
     let deleted = st.deleted.iter().map(|d| d.len()).sum::<usize>();
     let some = (st.clips.is_empty(), st.stash.items.iter().any(|i| i.pinned), st.stash.items.iter().any(|i| !i.pinned));
-    mark((near, format!("{written:?}{:?}{:?}", st.field, st.sort), picked, deleted, some, st.cfg.feeds.clipboard))
+    mark((near, format!("{written:?}{:?}{:?}", st.field, st.sort), picked, deleted, some, (st.cfg.feeds.clipboard, st.tip)))
 }
 fn all_kept(st: &State) -> bool {
     st.picked.iter().all(|id| st.stash.get(*id).is_some_and(|i| i.pinned))
@@ -259,6 +260,9 @@ fn foot(ui: &mut Ui, mut r: Rect) {
         });
     } else if !st.clips.is_empty() {
         let near = closer(st).is_some();
+        if st.tip == Some(Tip::Several) && crate::tips::line(ui, Tip::Several, r.inset(2.0, 0.0), Align::Left).is_some() {
+            return;
+        }
         ui.part(("hint", near), r, |ui| {
             let says = if near { tr("{} to paste · {} to go back") } else { tr("{} to paste · {} to look closer") };
             let says = says.replacen("{}", tr("Enter"), 1).replacen("{}", tr("Space"), 1);

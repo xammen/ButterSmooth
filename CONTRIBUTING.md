@@ -76,6 +76,7 @@ the texts that were cut.
    plain sentences, the program shows nothing else.
 2. set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
 3. commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
+4. once it is out, `node tools/packages.mjs x.y.z` puts it into the packages for winget and Chocolatey. [packaging](packaging/README.md) says how to send them.
 
 [the workflow](.github/workflows/release.yml) compares the three, tests, builds and publishes, with a checksum and a proof of where the program was built. every copy of
 ButterSmooth offers the new version within six hours, so try the build before the tag. to take a release back, delete it on GitHub and publish a higher number: nobody

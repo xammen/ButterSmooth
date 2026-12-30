@@ -2,8 +2,8 @@
 //! reads it later, so nothing is ever called back in the middle of something else.
 use smooth_core::window::{part, Part};
 use smooth_core::Rect;
-use smooth_platform::before;
 use smooth_platform::util::{hwnd, id};
+use smooth_platform::{before, package};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use windows::core::*;
@@ -381,7 +381,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 return LRESULT(1);
             }
             WM_ENDSESSION if w.0 != 0 => {
-                smooth_platform::taskbar::give_back(std::time::Duration::from_secs(2));
+                let time = std::time::Duration::from_secs(2);
+                // It may also be only the package that has to go. Then its guard has to hear of it too, and nothing comes after this.
+                if package::inside() {
+                    smooth_platform::leaving::give_back(time)
+                } else {
+                    smooth_platform::taskbar::give_back(time)
+                }
                 crate::disk::finish_for_shutdown();
             }
             WM_GETOBJECT => {
@@ -544,7 +550,7 @@ unsafe extern "system" fn own_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
 
 pub const CLASS: PCWSTR = w!("ButterSmoothShell");
 const OWN: PCWSTR = w!("ButterSmoothSettings");
-const HOST: PCWSTR = w!("ButterSmoothShellHost");
+pub const HOST: PCWSTR = w!("ButterSmoothShellHost");
 
 pub fn register() -> Result<()> {
     unsafe {
@@ -870,15 +876,62 @@ pub fn there() -> bool {
 /// Another copy with the same data, or with those this one is to take over: its window that hears about the system, and its number.
 /// Until 0.1.0 that window had another name, which it shares with the program this one was made from.
 pub fn other() -> Option<(isize, u32)> {
-    let before = || unsafe { FindWindowW(before::HOST, &HSTRING::from(before::dir().as_os_str())) };
+    // The package asks before it does anything about those.
+    let before = || if package::inside() { Err(Error::empty()) } else { old() };
     let h = unsafe { FindWindowW(HOST, &home()) }.or_else(|_| before()).ok()?;
     Some((id(h), smooth_platform::wins::pid(h)))
+}
+fn old() -> Result<HWND> {
+    unsafe { FindWindowW(before::HOST, &HSTRING::from(before::dir().as_os_str())) }
+}
+/// The version beside this package, today's or one from before 0.1.0: its window and its number. Not ours that stands for it.
+pub fn neighbour() -> Option<(isize, u32)> {
+    let dir = package::neighbour()?;
+    let found = |h: HWND| (id(h), smooth_platform::wins::pid(h));
+    let own = |p: u32| p == std::process::id() || unsafe { FindWindowW(HOST, &home()) }.is_ok_and(|h| smooth_platform::wins::pid(h) == p);
+    let today = unsafe { FindWindowW(HOST, &HSTRING::from(dir.as_os_str())) }.ok().map(found).filter(|n| !own(n.1));
+    today.or_else(|| old().ok().map(found).filter(|n| of_ours(n.1)))
+}
+/// Ask it to leave.
+pub fn quit_neighbour() -> Option<u32> {
+    let (h, pid) = neighbour()?;
+    tell(h, Call::Quit).then_some(pid)
+}
+/// While the package runs it answers for the version beside it: whoever starts that one gets this one.
+pub fn stand_for_neighbour() {
+    let Some(dir) = package::neighbour() else { return };
+    unsafe {
+        let hi = GetModuleHandleW(None).unwrap_or_default();
+        let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, HOST, &HSTRING::from(dir.as_os_str()), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
+        BORN.set(Some(std::time::Instant::now()));
+        SetWindowLongPtrW(h, GWLP_WNDPROC, stands_in as *const () as isize);
+        let _ = ChangeWindowMessageFilterEx(h, call_message(), MSGFLT_ALLOW, None);
+    }
+}
+/// Both may start with Windows. Then nobody has called for the settings.
+const BOTH_START: std::time::Duration = std::time::Duration::from_secs(60);
+thread_local!(static BORN: Cell<Option<std::time::Instant>> = const { Cell::new(None) });
+unsafe extern "system" fn stands_in(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m != 0 && m == call_message() {
+        let young = BORN.get().is_some_and(|b| b.elapsed() < BOTH_START);
+        match w.0 {
+            // It cannot take over from us: it knows nothing of our data, and would find the taskbar hidden.
+            n if n == Call::Quit as usize || n == Call::MakeWay as usize => push(Ev::Call(Call::Quit)),
+            _ if !young => push(Ev::Call(Call::Show)),
+            _ => {}
+        }
+        return LRESULT(0);
+    }
+    unsafe { DefWindowProcW(h, m, w, l) }
 }
 fn is_old(host: isize) -> bool {
     smooth_platform::wins::class(hwnd(host)) == "SmoothShellHost"
 }
 /// An earlier version of this program runs, and not the one it was made from.
 pub fn earlier() -> bool {
+    if package::inside() {
+        return package::neighbour().is_some() && old().is_ok_and(|h| of_ours(smooth_platform::wins::pid(h)));
+    }
     other().is_some_and(|(h, pid)| is_old(h) && of_ours(pid))
 }
 /// The one it was made from runs. It is somebody else's, and nothing here ends it unless the user has said that this one is to follow.
@@ -904,10 +957,13 @@ pub fn answer(n: isize) {
 /// Send a request to the instance that is already running.
 pub fn call(c: Call) -> Option<u32> {
     let (h, pid) = other()?;
+    tell(h, c).then_some(pid)
+}
+pub fn tell(h: isize, c: Call) -> bool {
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         let m = if is_old(h) { RegisterWindowMessageW(before::CALL) } else { call_message() };
-        PostMessageW(Some(hwnd(h)), m, WPARAM(c as usize), LPARAM(0)).ok().map(|_| pid)
+        PostMessageW(Some(hwnd(h)), m, WPARAM(c as usize), LPARAM(0)).is_ok()
     }
 }
 

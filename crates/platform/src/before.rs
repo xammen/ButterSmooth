@@ -4,7 +4,7 @@
 //!
 //! What it kept is copied and never moved. All of it is made ready beside the new folder, compared with what it was copied from, and
 //! only then given its name, in one step. Whatever interrupts that, the next start begins again, and the old folder is as it was.
-use crate::{secret, util};
+use crate::{package, secret, util};
 use smooth_core::release::{self, Memory, Version};
 use smooth_core::store;
 use std::fs;
@@ -41,8 +41,11 @@ fn fingerprint() -> u64 {
 /// Its keys in the Credential Manager, as far as we have the same.
 const KEYS: [&str; 4] = ["Chat/", "Discord/", "IMAP/", "Spotify/"];
 
-/// Where it kept its data. A folder somebody has chosen is the same one now.
+/// Where it kept its data. A folder somebody has chosen is the same one now, and a package has never had another name.
 pub fn dir() -> PathBuf {
+    if let Some(n) = package::neighbour() {
+        return n.with_file_name(smooth_core::BEFORE);
+    }
     let now = util::data_dir();
     if util::chosen() {
         return now;
@@ -68,17 +71,37 @@ const LAST: &str = "update.json";
 pub struct Move {
     from: PathBuf,
     to: PathBuf,
+    /// Somebody has asked for it: it takes the place of what is here.
+    asked: bool,
 }
-/// `None`: it is here already, or there never was anything.
+/// `None`: it is here already, or there never was anything. A package asks first, see `from_neighbour`.
 pub fn pending() -> Option<Move> {
+    if package::inside() {
+        return None;
+    }
     between(dir(), util::data_dir())
 }
+/// What the package can bring over from the version that is a file like any other, or from one before that.
+pub fn from_neighbour() -> Option<Move> {
+    let near = package::neighbour()?;
+    [dir(), near].into_iter().rev().find(|d| used(d)).map(|from| Move { from, to: util::data_dir(), asked: true })
+}
+fn used(dir: &Path) -> bool {
+    USED.iter().any(|f| dir.join(f).is_file())
+}
+/// What belongs to the copy over there and not to whoever used it: its notes about the taskbar and the strips, its guard, the extension
+/// it has given to a browser, and the program of OpenAI.
+const STAYS: [&str; 5] = ["taskbar.txt", "strips.txt", "ButterSmooth guard.exe", "youtube-music", "helper"];
 fn between(from: PathBuf, to: PathBuf) -> Option<Move> {
     let last = to.join(LAST);
-    let open = if from == to { last.is_file() && !store::load::<Memory>(&last).anew } else { !last.is_file() && USED.iter().any(|f| from.join(f).is_file()) };
-    open.then_some(Move { from, to })
+    let open = if from == to { last.is_file() && !store::load::<Memory>(&last).anew } else { !last.is_file() && used(&from) };
+    open.then_some(Move { from, to, asked: false })
 }
 impl Move {
+    /// It had another name then, and its keys are under that.
+    pub fn is_old(&self) -> bool {
+        self.from.file_name().is_some_and(|n| n == smooth_core::BEFORE)
+    }
     fn halfway(&self) -> PathBuf {
         let mut name = self.to.file_name().unwrap_or_default().to_os_string();
         name.push(".moving");
@@ -94,7 +117,14 @@ impl Move {
         if half.exists() {
             fs::remove_dir_all(&half)?;
         }
-        mirror(&self.from, &half)
+        mirror(&self.from, &half, self.stays())
+    }
+    fn stays(&self) -> &'static [&'static str] {
+        if self.asked {
+            &STAYS
+        } else {
+            &[]
+        }
     }
     /// Now nobody writes there any more. `keys`: those in the Credential Manager come along too.
     pub fn finish(self, keys: bool) -> io::Result<()> {
@@ -102,7 +132,8 @@ impl Move {
             return Err(io::Error::other("Windows Credential Manager"));
         }
         // Numbers begin anew under this name, so nothing that was noted about the old ones may count.
-        let mut memory = store::load::<Memory>(&self.from.join(LAST)).renumbered();
+        let memory = store::load::<Memory>(&self.from.join(LAST));
+        let mut memory = if self.asked && memory.anew { memory } else { memory.renumbered() };
         if memory.first() {
             // The settings say that somebody was here.
             memory.ran = Version::default().to_string();
@@ -111,7 +142,7 @@ impl Move {
             return store::save(&self.to.join(LAST), &memory);
         }
         let half = self.halfway();
-        mirror(&self.from, &half)?;
+        mirror(&self.from, &half, self.stays())?;
         store::save(&half.join(LAST), &memory)?;
         if !self.to.exists() && patiently(|| fs::rename(&half, &self.to)).is_ok() {
             return Ok(());
@@ -122,6 +153,9 @@ impl Move {
         all.sort_by_key(|p| p.ends_with(LAST));
         for p in all {
             let to = self.to.join(p.file_name().unwrap_or_default());
+            if self.asked && to.exists() {
+                patiently(|| if to.is_dir() { fs::remove_dir_all(&to) } else { fs::remove_file(&to) })?;
+            }
             if !to.exists() {
                 patiently(|| fs::rename(&p, &to))?;
             }
@@ -140,16 +174,19 @@ fn patiently<T>(mut what: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     }
     what()
 }
-/// Make `to` the same as `from`, by copying what is not the same yet.
-fn mirror(from: &Path, to: &Path) -> io::Result<()> {
+/// Make `to` the same as `from`, by copying what is not the same yet. `but`: without these.
+fn mirror(from: &Path, to: &Path, but: &[&str]) -> io::Result<()> {
     fs::create_dir_all(to)?;
     let mut names = vec![];
     for e in fs::read_dir(from)? {
         let e = e?;
         let (kind, name) = (e.file_type()?, e.file_name());
         let target = to.join(&name);
+        if but.iter().any(|b| name.eq_ignore_ascii_case(b)) {
+            continue;
+        }
         if kind.is_dir() {
-            mirror(&e.path(), &target)?;
+            mirror(&e.path(), &target, &[])?;
         } else if kind.is_file() && !name.to_string_lossy().ends_with(".tmp") {
             patiently(|| copy(&e.path(), &target))?;
         } else {
@@ -342,6 +379,26 @@ mod tests {
         assert_eq!(left, without_memory(&from));
         assert_eq!(fs::read_to_string(to.join("claude.json")).unwrap(), "newer");
         assert_eq!(between(from, to), None);
+        let _ = fs::remove_dir_all(base);
+    }
+    /// The package has been tried already, and now somebody wants what the other version kept.
+    #[test]
+    fn what_was_asked_for_takes_the_place_of_what_is_there() {
+        let (from, to, base) = stage("asked");
+        put(&from, OURS_0_7);
+        put(&from, &[("update.json", r#"{"ran":"0.1.0","anew":true,"bad":"0.1.2"}"#), ("strips.txt", "1 2"), ("youtube-music/a.js", "x")]);
+        put(&to, &[("config.toml", "[look]"), ("covers/z.jpg", "another"), ("store.json", "{}")]);
+        let m = || Move { from: from.clone(), to: to.clone(), asked: true };
+        m().prepare().unwrap();
+        m().finish(false).unwrap();
+        // It was cut short, and is done again.
+        m().finish(false).unwrap();
+        let names: Vec<String> = all(&to).into_iter().map(|f| f.0).collect();
+        assert_eq!(names, ["bar.bin", "config.toml", "covers/x/y.jpg", "stash.json", "stash/a.png", "store.json", "update.json"]);
+        assert_eq!(fs::read_to_string(to.join("config.toml")).unwrap(), OURS_0_7[0].1);
+        let m: Memory = store::load(&to.join(LAST));
+        assert!(m.anew && m.bad == "0.1.2" && !m.first(), "its numbers are ours already");
+        assert!(from.join("taskbar.txt").exists() && !base.join("ButterSmooth.moving").exists());
         let _ = fs::remove_dir_all(base);
     }
     /// A file that cannot be read stops all of it, and nothing has changed.

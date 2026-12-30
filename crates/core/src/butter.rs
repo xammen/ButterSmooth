@@ -85,8 +85,10 @@ struct Pose {
     glint: Option<f32>,
     /// Wrapped in all of its paper, and how much of that is gone, 0 to 1, from the butter's end on.
     peel: Option<f32>,
+    /// The paper is torn at its upper right corner, and butter comes out there.
+    nick: bool,
 }
-const P: Pose = Pose { wide: 0.0, tall: 0.0, up: 0.0, left: 0.0, tear: 0.0, flap: None, slice: None, curl: None, drip: 0.0, pool: 0.0, glint: None, peel: None };
+const P: Pose = Pose { wide: 0.0, tall: 0.0, up: 0.0, left: 0.0, tear: 0.0, flap: None, slice: None, curl: None, drip: 0.0, pool: 0.0, glint: None, peel: None, nick: false };
 
 /// Milliseconds and what is seen for so long. After the last of `open` it stays `held`, after the last of `close` it rests.
 struct Way5 {
@@ -262,6 +264,7 @@ struct Piece<'a> {
     drip: f32,
     glint: Option<f32>,
     peel: Option<f32>,
+    nick: bool,
     /// The knife has been here.
     shaved: bool,
 }
@@ -286,16 +289,42 @@ impl Piece<'_> {
         let ragged = (ragged(row) - 0.5) * 1.6 * (6.0 * gone).min(6.0 * (1.0 - gone)).clamp(0.0, 1.0);
         (self.whole as f32 + self.deep as f32 + 0.6) * (1.0 - gone) - 0.5 * gone + ragged * self.s.k.max(1.0)
     }
+    /// How far inside the torn corner this is, in pixels: less than nothing is paper. And whether a drop has run down here.
+    fn torn_open(&self, f: Face, p: f32, q: f32) -> (f32, bool) {
+        let (deep, high, k) = (self.deep as f32, self.high as f32, self.s.k);
+        let (from_edge, other, far) = match f {
+            Face::End => (deep - p, q, 0.42 * high),
+            Face::Top => (deep - q, self.long as f32 - p, 0.42 * self.long as f32),
+            Face::Side => return (-9.0, false),
+        };
+        let row = (from_edge / k.max(1.0)) as i32 + if f == Face::Top { 40 } else { 0 };
+        let inside = (1.0 - from_edge / (0.66 * deep) - other / far) * far * 0.7 + (ragged(row) - 0.5) * 1.2 * k.max(1.0);
+        // One long drop and a short one beside it.
+        let drop = |at: f32, wide: f32, long: f32| (from_edge - at * deep).abs() < wide * deep && q < long * high;
+        (inside, f == Face::End && (drop(0.3, 0.09, 0.7) || drop(0.3, 0.05, 0.74) || drop(0.5, 0.06, 0.34)))
+    }
     fn paint(&self, f: Face, p: f32, q: f32, rear: bool, front: bool) -> u8 {
+        let open = if self.nick { self.torn_open(f, p, q) } else { (-9.0, false) };
+        let hem = 0.5 * self.s.k.max(1.0);
+        if open.1 && open.0 < hem {
+            return if self.torn_open(f, p, q + 1.0).1 { b'd' } else { b'e' };
+        }
+        self.wears(f, p, q, (rear, front), (open.0 > 0.0, open.0 > hem))
+    }
+    /// `open`: it is torn here, and not only its edge.
+    fn wears(&self, f: Face, p: f32, q: f32, (rear, front): (bool, bool), open: (bool, bool)) -> u8 {
         let (s, at) = (self.s, p + self.from);
         let high = self.high as f32;
         let foot = q >= high - s.foot as f32;
         if let (Face::End, Some(gone)) = (f, self.peel) {
             let (at, hem) = (self.whole as f32 + p, self.hem(gone, q as i32 / 2));
-            if at < hem - 0.5 {
+            if open.0 && !open.1 && at < hem {
+                return b'p';
+            }
+            if at < hem - 0.5 && !open.0 {
                 return if ((at / s.square).floor() as i32 + q as i32 / s.check) & 1 == 1 { b'm' } else { b'n' };
             }
-            if at < hem {
+            if at < hem && !open.0 {
                 return b'p';
             }
         }
@@ -329,7 +358,7 @@ impl Piece<'_> {
         };
         // Where the butter begins that may run or shine.
         let bare = if self.peel.is_some() { 0.0 } else { s.cut + self.tear };
-        if at >= edge + 0.5 {
+        if at >= edge + 0.5 || open.1 {
             if f == Face::Side {
                 let from = (bare * 2.0) as i32;
                 let run = self.run(f, (at * 2.0) as i32 - from, self.whole * 2 - from) as f32;
@@ -357,7 +386,7 @@ impl Piece<'_> {
                 _ => b'd',
             };
         }
-        if at >= edge - if s.n < 20 { 0.0 } else { 0.5 } {
+        if at >= edge - if s.n < 20 { 0.0 } else { 0.5 } || open.0 {
             return if f == Face::Top { b'w' } else { b'p' };
         }
         let (across, down) = (((at - self.tear) / s.square).floor() as i32, if f == Face::Top { (q / s.square).floor() as i32 } else { q as i32 / s.check });
@@ -446,7 +475,7 @@ fn draw(s: &Size, p: &Pose, much: f32, reach: Reach) -> Grid {
         }
     }
     let torn = if p.flap.is_some() { &[0.0] } else { s.torn };
-    let all = Piece { s, whole: long, long, deep, high, from: 0.0, tear, torn, drip: p.drip, glint: p.glint.map(|v| v * s.k), peel: p.peel, shaved: false };
+    let all = Piece { s, whole: long, long, deep, high, from: 0.0, tear, torn, drip: p.drip, glint: p.glint.map(|v| v * s.k), peel: p.peel, nick: p.nick, shaved: false };
     if let Some((thick, out)) = p.slice {
         let thick = ((thick * s.k) as i32).max(1);
         let (out, rest) = (s.half(out).min((reach.side + left) as f32 / 2.0).min((reach.down + left / 2) as f32), long - thick);
@@ -769,6 +798,96 @@ pub mod packet {
     }
 }
 
+/// The block that leads through the welcome: it jumps from place to place, loses its paper, and shows the butter of each theme.
+pub mod actor {
+    use super::*;
+
+    /// Milliseconds, and which picture is seen for so long.
+    pub type Turn = (u16, usize);
+    /// All its pictures at one size, and what it does with them. In its paper it does the same things as without.
+    #[derive(Clone, Debug, Default)]
+    pub struct Cast {
+        pub frames: Vec<Grid>,
+        jump: [Vec<Turn>; 2],
+        land: [Vec<Turn>; 2],
+        pub nod: Vec<Turn>,
+        pub slice: Vec<Turn>,
+        pub heal: Vec<Turn>,
+        /// Out of its paper, which hangs on it by the last bit.
+        pub peel: Vec<Turn>,
+        /// It leans to one side or the other, three steps each way, and how it breathes asleep.
+        lean: [usize; 6],
+        pub doze: Vec<Turn>,
+    }
+    impl Cast {
+        pub const REST: usize = 0;
+        pub const HELD: usize = 1;
+        pub const WRAPPED: usize = 2;
+        /// All it takes to be chosen on a tile, and nothing of the paper: a third of the pictures.
+        pub fn small(n: i32) -> Cast {
+            Self::with(n, false)
+        }
+        pub fn new(n: i32) -> Cast {
+            Self::with(n, true)
+        }
+        fn with(n: i32, all_of_it: bool) -> Cast {
+            let s = Size::of(n);
+            let mut frames: Vec<Grid> = [P, SLICE.held, Pose { peel: Some(0.0), nick: true, ..P }].iter().map(|p| fitted(&s, p, Reach::free(n))).collect();
+            let mut row = |all: &[(u16, Pose)], peel: Option<f32>| -> Vec<Turn> {
+                all.iter()
+                    .map(|(ms, p)| {
+                        frames.push(fitted(&s, &Pose { peel, nick: peel.is_some(), ..*p }, Reach::free(n)));
+                        (*ms, frames.len() - 1)
+                    })
+                    .collect()
+            };
+            const JUMP: &[(u16, Pose)] = &[(40, Pose { tall: -3.0, wide: 2.0, ..P })];
+            const NOD: &[(u16, Pose)] = &[(60, Pose { tall: -2.0, wide: 1.0, ..P }), (60, Pose { tall: 1.0, wide: -1.0, ..P })];
+            let wears = [Some(None), all_of_it.then_some(Some(0.0))];
+            let jump = wears.map(|p| p.map_or(vec![], |p| row(JUMP, p)));
+            let land = wears.map(|p| p.map_or(vec![], |p| row(LAND, p)));
+            let nod = if all_of_it { row(NOD, None) } else { vec![] };
+            let slice = row(&SLICE.open[..6], None);
+            let heal = row(&SLICE.close[1..4], None);
+            // What is left at the end is as much as it wears everywhere else.
+            let peel = (0..if all_of_it { 12 } else { 0 }).flat_map(|i| row(&[(34, P)], Some(i as f32 / 12.0 * 0.74))).collect();
+            let doze = if all_of_it { row(&[(1200, Pose { tall: -2.0, wide: 1.0, ..P }), (1200, Pose { tall: -3.0, wide: 1.0, ..P })], None) } else { vec![] };
+            // Its foot stays, and row by row it is further aside.
+            let lean = [-3, -2, -1, 1, 2, 3].map(|by| {
+                if !all_of_it {
+                    return Self::REST;
+                }
+                let (g, m) = (&frames[Self::REST], room(n));
+                let mut to = Grid::new(g.w, g.h);
+                for y in 0..g.h {
+                    let far = (by as f32 * n as f32 / 22.0 * (m + n - 1 - y) as f32 / n as f32).round() as i32;
+                    (0..g.w).filter(|x| g.at(*x, y) != b'.').for_each(|x| to.set(x + far, y, g.at(x, y)));
+                }
+                frames.push(to);
+                frames.len() - 1
+            });
+            Cast { frames, jump, land, nod, slice, heal, peel, lean, doze }
+        }
+        /// How it stands when it leans so far, from -3 to 3.
+        pub fn leans(&self, by: i32) -> usize {
+            match by.clamp(-3, 3) {
+                0 => Self::REST,
+                by => self.lean[(by + 3 - (by > 0) as i32) as usize],
+            }
+        }
+        pub fn jump(&self, wrapped: bool) -> &[Turn] {
+            &self.jump[wrapped as usize]
+        }
+        pub fn land(&self, wrapped: bool) -> &[Turn] {
+            &self.land[wrapped as usize]
+        }
+        /// A theme that has just been chosen: it hops, and is cut open.
+        pub fn chosen(&self) -> Vec<Turn> {
+            [self.jump[0].clone(), vec![(230, Self::REST)], self.slice.clone()].concat()
+        }
+    }
+}
+
 /// The very first opening: it falls, lands, and runs down. The first `FALLS` of them are seen while it falls, and the last one stays.
 pub mod first {
     use super::*;
@@ -891,6 +1010,22 @@ mod tests {
     }
 
     /// All of it is paper at first and nothing in the end, and in between it only ever gets less.
+    #[test]
+    fn the_actor_keeps_its_size_and_loses_its_paper() {
+        use actor::Cast;
+        for n in [16, 22, 36, 44, 64] {
+            let c = Cast::new(n);
+            let side = n + 2 * room(n);
+            assert!(c.frames.iter().all(|g| (g.w, g.h) == (side, side)));
+            let all = [&c.nod, &c.slice, &c.heal, &c.peel].into_iter().map(|v| &v[..]).chain([true, false].into_iter().flat_map(|w| [c.jump(w), c.land(w)]));
+            assert!(all.flatten().all(|t| t.0 > 0 && t.1 < c.frames.len()));
+            let bare = |i: usize| c.frames[i].px.iter().filter(|c| (b'a'..=b'g').contains(c)).count();
+            // A corner is torn from the first.
+            let all_of_it = c.frames[Cast::WRAPPED].px.iter().filter(|c| **c != b'.').count();
+            assert!((all_of_it / 40..all_of_it / 6).contains(&bare(Cast::WRAPPED)), "{n}: {} of {all_of_it}", bare(Cast::WRAPPED));
+            assert!(c.peel.windows(2).all(|w| bare(w[0].1) <= bare(w[1].1)) && bare(c.peel[11].1) > 0);
+        }
+    }
     #[test]
     fn a_packet_is_unwrapped() {
         for n in SIZES {

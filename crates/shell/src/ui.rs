@@ -129,6 +129,7 @@ pub mod g {
     pub const STOP: char = '\u{E71A}';
     pub const LIKE: char = '\u{E8E1}';
     pub const MUSIC: char = '\u{E8D6}';
+    pub const FLAG: char = '\u{E7C1}';
     pub const MAIL: char = '\u{E715}';
     pub const QUEUE: char = '\u{E90B}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
@@ -651,6 +652,8 @@ pub struct Out {
     pub list: u32,
     /// How far it is scrolled when it takes the place of another list.
     pub begin: f32,
+    /// Where its rows are, by what they are, in a list to which something can be added in the middle. See `Body::stays`.
+    pub stands: Vec<(u64, f32)>,
     pub caret: Option<Rect>,
     /// How late the field comes that it stands in.
     pub caret_late: u16,
@@ -692,6 +695,8 @@ pub struct Out {
     /// A panel of this program with made-up things on it, and the line that says how long it stays; see `showcase.rs`.
     pub scene: Option<crate::showcase::Scene>,
     pub rail: Option<crate::showcase::Rail>,
+    /// The number of a version whose dot is a block of butter, and where that is.
+    pub perch: Option<crate::showcase::Perch>,
     /// How long the call has lasted, to the second. Nothing else may lie in there.
     pub talk: Option<Rect>,
     pub wave: Option<(Rect, Color)>,
@@ -915,6 +920,12 @@ impl<'a, 'p> Ui<'a, 'p> {
     pub fn live(&mut self) {
         if let Some(o) = self.open.last().filter(|o| o.0 > 0) {
             self.out.parts[o.0].live = true;
+        }
+    }
+    /// The part being painted is filled by a picture, and another one comes over it.
+    pub fn solid(&mut self) {
+        if let Some(o) = self.open.last().filter(|o| o.0 > 0) {
+            self.out.parts[o.0].solid = true;
         }
     }
     /// What is painted in here has no parts of its own, whatever it is made of: it follows the keys, and changes at once.

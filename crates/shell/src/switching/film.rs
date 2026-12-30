@@ -2,13 +2,14 @@
 //! Alt+Tab at its true speed, on a desktop nobody sees and with made-up windows, as the window manager shows it, live pictures and all.
 //! `SMOOTH_FILM=<folder>` gets the raw pictures (BGRA) and, beside them, when which keys were pressed. `SMOOTH_FILM_WINDOWS=<folder>` has
 //! what the windows show: `w0.png` and so on, and their programs, sizes and titles in `list.txt`. `SMOOTH_FILM_OF=dark-8,light-30-hidden`; `-here` has the
-//! windows of one screen only, and `-empty` none.
+//! windows of one screen only, and `-empty` none. With `-cross` two windows are closed with the cross, and with `-asks` one of them has a
+//! question and comes back; where the pointer is, is written beside the keys. `dark-6-cross-scene` has the windows of the scene in the notes
+//! of 0.2, on a screen of the same size, to lay the two side by side.
 use super::*;
 use crate::overlay::{Overlay, Shown, Windows};
 use crate::reel::Frame;
 use crate::views::topic;
 use smooth_motion::Motion;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
@@ -92,8 +93,23 @@ fn film() {
         let class = WNDCLASSW { lpfnWndProc: Some(acts), hInstance: GetModuleHandleW(None).unwrap().into(), lpszClassName: w!("ButterSmoothActor"), ..Default::default() };
         assert!(RegisterClassW(&class) != 0);
     }
-    let list = std::fs::read_to_string(from.join("list.txt")).unwrap();
     let of = std::env::var("SMOOTH_FILM_OF").unwrap_or("dark-8,light-8,dark-30,light-30".into());
+    if of.contains("-scene") {
+        use crate::showcase::Pane;
+        let gfx = smooth_compose::Gfx::new().unwrap();
+        let list: String = Pane::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let ((w, h), sign) = (p.size(), p.sign(&gfx));
+                let px = gfx.offscreen(w as u32, h as u32, 1.0, |q| p.draw(q, true, sign.as_deref())).unwrap();
+                smooth_platform::image::save_png(&from.join(format!("w{i}.png")), &smooth_platform::image::Pixels { w: w as u32, h: h as u32, bgra: px }).unwrap();
+                format!("scene:{p:?}\t\t\t{}\n", p.title(true))
+            })
+            .collect();
+        std::fs::write(from.join("list.txt"), list).unwrap();
+    }
+    let list = std::fs::read_to_string(from.join("list.txt")).unwrap();
     for name in of.split(',') {
         let n = name.split('-').find_map(|x| x.parse().ok()).unwrap_or(8);
         let windows: Vec<_> = list
@@ -117,6 +133,10 @@ fn film() {
         }
         SHOWS.take();
     }
+}
+fn overview_of(o: &Overlay, h: isize) -> smooth_core::Rect {
+    let f = o.surface(Slot::Centre).unwrap();
+    f.page.out.spots.iter().find(|s| matches!(s.act, Act::Window(x) if x == h)).unwrap().r.offset(f.rect.x, f.rect.y)
 }
 #[allow(clippy::type_complexity)]
 fn shoot(name: &str, windows: &[(isize, String, String, (f32, f32))], dir: &std::path::Path) {
@@ -147,13 +167,23 @@ fn shoot(name: &str, windows: &[(isize, String, String, (f32, f32))], dir: &std:
         st.switch.retain(|h| st.wins.iter().any(|w| w.hwnd == *h && w.monitor == 1));
     }
     st.switch = smooth_core::switch::away(std::mem::take(&mut st.switch), true);
-    let (w, h, scale) = if has("tall") {
+    let scene = has("scene");
+    if scene {
+        st.wins.iter_mut().for_each(|w| w.minimized = false);
+        st.shapes = st.wins.iter().map(|w| (w.hwnd, w.size)).collect();
+    }
+    let (w, h, scale) = if scene {
+        (1515, 780, 1.5)
+    } else if has("tall") {
         (1200, 1920, 1.25)
     } else {
         (
-            1920,
-            1080,
-            if has("large") {
+            if has("cross") && !has("large") { 1280 } else { 1920 },
+            if has("cross") && !has("large") { 720 } else { 1080 },
+            if has("cross") && !has("large") {
+                // Half as many pixels are printed twice as fast.
+                1.0
+            } else if has("large") {
                 1.5
             } else if has("small") {
                 1.0
@@ -164,6 +194,9 @@ fn shoot(name: &str, windows: &[(isize, String, String, (f32, f32))], dir: &std:
     };
     let m = Monitor { id: 1, name: String::new(), x: 0, y: 0, w, h, scale, primary: true };
     let gfx = smooth_compose::Gfx::new().unwrap();
+    for p in crate::showcase::Pane::ALL.into_iter().filter(|_| scene) {
+        st.icons.borrow_mut().insert(format!("scene:{p:?}"), p.sign(&gfx));
+    }
     let mut o = Overlay::new(&gfx, &st, Windows::new(&m).unwrap(), false, false).unwrap();
     let (motion, shown) = (Motion::default(), Shown::default());
     // Again, for the pictures that were missing.
@@ -207,16 +240,77 @@ fn shoot(name: &str, windows: &[(isize, String, String, (f32, f32))], dir: &std:
     let show = |o: &mut Overlay, st: &State| o.switch(st, motion, true, topic::VIEW).unwrap();
     roll(&mut o, &mut film, 700);
     st.selected = 0;
+    st.closing.foot = has("foot").then(|| "Suppr ferme la fenêtre".into());
+    st.tip = has("tip").then_some(smooth_core::tips::Tip::Close);
     o.ready(&st, motion).unwrap();
     roll(&mut o, &mut film, 60);
-    for (key, by, stays) in [("Alt+Tab", 0, 1000), ("Tab", 1, 450), ("Tab", 1, 450), ("Tab", 1, 700), ("Tab", 1, 160), ("Tab", 1, 160), ("Tab", 1, 600), ("Shift+Tab", -1, 700)] {
+    let presses = [("Alt+Tab", 0, 1000), ("Tab", 1, 450), ("Tab", 1, 450), ("Tab", 1, 700), ("Tab", 1, 160), ("Tab", 1, 160), ("Tab", 1, 600), ("Shift+Tab", -1, 700)];
+    for (key, by, stays) in presses.into_iter().take(if has("cross") { 1 } else { presses.len() }) {
         st.selected = smooth_core::switch::step(st.switch.len(), st.selected, by);
         keys.push((now(), key));
         show(&mut o, &st);
+        if has("cross") {
+            o.cross(&st, motion, st.switch.get(st.selected).copied(), false, false);
+        }
         roll(&mut o, &mut film, stays);
     }
-    keys.push((now(), "Del"));
-    if st.selected < st.switch.len() {
+    let mut points: Vec<(f32, f32, f32)> = vec![];
+    if has("cross") {
+        // From below the panel to a cross, a rest on it, a click; and on to the next one.
+        let mut at = (640.0f32, 690.0f32);
+        points.push((0.0, at.0, at.1));
+        for (n, rest) in if scene { vec![(1usize, 900u64)] } else { vec![(2, 900), (1, 60)] } {
+            let h = st.switch[n];
+            let to = {
+                let f = o.surface(Slot::Centre).unwrap();
+                let r = f.page.out.spots.iter().find(|s| matches!(s.act, Act::CloseWindow(x) if x == h)).unwrap().r.offset(f.rect.x, f.rect.y);
+                (r.cx(), r.cy())
+            };
+            let picture = overview_of(&o, h);
+            let steps = 14;
+            let from = at;
+            for i in 1..=steps {
+                let t = i as f32 / steps as f32;
+                let t = t * t * (3.0 - 2.0 * t);
+                at = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+                points.push((now(), at.0, at.1));
+                if picture.contains(at.0, at.1) {
+                    st.selected = n;
+                    show(&mut o, &st);
+                    o.cross(&st, motion, Some(h), true, i == steps);
+                }
+                roll(&mut o, &mut film, 25);
+            }
+            if rest > 500 {
+                roll(&mut o, &mut film, 500);
+                o.cross_says(Some("Fermer · Suppr"), motion);
+            }
+            roll(&mut o, &mut film, rest);
+            keys.push((now(), "click"));
+            o.cross_says(None, motion);
+            let (gone, was) = (st.switch.remove(n), st.switch.clone());
+            st.selected = n.min(st.switch.len() - 1);
+            st.closing.lifted = true;
+            show(&mut o, &st);
+            o.cross(&st, motion, was.get(st.selected).copied(), false, false);
+            if n == 2 && has("asks") {
+                roll(&mut o, &mut film, 300);
+                st.switch.insert(n, gone);
+                st.selected = n;
+                st.closing.stay.push((gone, Stays::Asks));
+                show(&mut o, &st);
+                o.cross(&st, motion, Some(gone), false, false);
+                roll(&mut o, &mut film, 1500);
+                break;
+            }
+            roll(&mut o, &mut film, if n == 2 { 550 } else { 1000 });
+        }
+        points.push((now(), at.0, at.1));
+    }
+    if !has("cross") {
+        keys.push((now(), "Del"));
+    }
+    if st.selected < st.switch.len() && !has("cross") {
         let gone = st.switch.remove(st.selected);
         st.wins.retain(|w| w.hwnd != gone);
     }
@@ -228,6 +322,7 @@ fn shoot(name: &str, windows: &[(isize, String, String, (f32, f32))], dir: &std:
     // The first change that can be seen is that of the first key.
     let t = film.get(1).map_or(0.0, |f| f.ms) - keys[0].0;
     film.iter_mut().for_each(|f| f.ms = (f.ms - t).max(0.0));
+    let points: String = points.iter().map(|p| format!("{:.0}\t@\t{:.0}\t{:.0}\n", p.0, p.1 * scale, p.2 * scale)).collect();
     film[0].ms = 0.0;
 
     let ground = if has("light") { [226.0, 214.0, 204.0] } else { [58.0, 44.0, 38.0] };
@@ -245,9 +340,9 @@ fn shoot(name: &str, windows: &[(isize, String, String, (f32, f32))], dir: &std:
             last = film[n].px.as_chunks::<4>().0.iter().flat_map(|p| over(p)).collect();
         }
         std::io::Write::write_all(&mut out, &last).unwrap();
-        at += 1000.0 / 30.0;
+        at += if has("cross") && !has("large") { 1000.0 / 60.0 } else { 1000.0 / 30.0 };
     }
     let keys: String = keys.iter().map(|k| format!("{:.0}\t{}\n", k.0, k.1)).collect();
-    std::fs::write(dir.join(format!("{name}.txt")), format!("{w}x{h}\n{keys}")).unwrap();
+    std::fs::write(dir.join(format!("{name}.txt")), format!("{w}x{h}\n{keys}{points}")).unwrap();
     println!("{name}: {} pictures of the screen, {:?} live", film.len(), o.hanging());
 }

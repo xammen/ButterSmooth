@@ -55,6 +55,10 @@ impl Flip {
         self.size.set((w, h));
         Ok(())
     }
+    /// It was painted small, one pixel for each of its own, and is seen many times larger without getting soft.
+    pub fn coarse(&self) -> Result<()> {
+        self.sheet.brush().SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::NearestNeighbor)
+    }
     /// It lies on something that scrolls, `y` below its top, and fades at the ends of the view.
     pub fn veil(&self, veil: &Veil, y: f32) -> Result<()> {
         veil.over(&self.sheet, y)?;

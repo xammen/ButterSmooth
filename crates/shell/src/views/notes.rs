@@ -7,6 +7,7 @@ use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::{Align, TextStyle};
 use smooth_core::i18n::tr;
+use smooth_core::tips::Tip;
 use smooth_core::{rect, Rect};
 use smooth_platform::notify::Note;
 use std::collections::HashMap;
@@ -21,6 +22,8 @@ const NOTE: f32 = 52.0;
 const MOST: f32 = 8.5;
 /// The line that takes something back.
 const FOOT: f32 = 44.0;
+/// The tip there.
+const SAYS: f32 = 34.0;
 /// So many of one app, when there are others too. One more than that is shown as well instead of being announced.
 const FEW: usize = 3;
 /// Where the words of one begin, what its cross takes on the right, and the sign that it says more.
@@ -45,6 +48,8 @@ fn news(st: &State) -> f32 {
 fn foot(st: &State) -> f32 {
     if st.noted.muted.is_some() {
         FOOT
+    } else if st.tip == Some(Tip::Mute) {
+        SAYS
     } else {
         0.0
     }
@@ -95,6 +100,10 @@ pub fn draw(ui: &mut Ui) {
         let mut r = a.cut_bottom(FOOT);
         r.cut_top(6.0);
         undo(ui, r, name);
+    } else if st.tip == Some(Tip::Mute) {
+        let mut r = a.cut_bottom(SAYS);
+        r.cut_top(6.0);
+        crate::tips::line(ui, Tip::Mute, r, Align::Left);
     }
     let list = rect(a.x - REACH, a.y, a.w + REACH * 2.0, a.h);
     if st.notes.is_empty() {

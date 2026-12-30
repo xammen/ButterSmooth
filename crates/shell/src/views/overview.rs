@@ -7,10 +7,12 @@ use crate::layout::MARGIN;
 use crate::state::*;
 use crate::surface::px;
 use crate::ui::*;
-use smooth_compose::painter::Painter;
+use smooth_compose::painter::{Align, Painter, Shared};
 use smooth_compose::thumbs::Piece;
+use smooth_core::color::Color;
 use smooth_core::i18n::tr;
 use smooth_core::overview::{self, Plan, ROUND};
+use smooth_core::tips::Tip;
 use smooth_core::{outer, rect, Rect};
 
 /// The corners of the panel fit around those of the pictures.
@@ -21,6 +23,14 @@ const AWAY: f32 = 0.4;
 /// The mark around the chosen one, and how far its outer edge is from that.
 pub const RING: f32 = 3.0;
 const OFF: f32 = 5.0;
+/// The cross that closes a window: small to look at, in the corner of its picture. The place to hit is larger and reaches into the corner.
+pub const CROSS: f32 = 22.0;
+const CROSS_OFF: f32 = 7.0;
+const CROSS_HIT: f32 = 36.0;
+/// How strong it is where nobody points.
+pub const FAINT: f32 = 0.55;
+/// Under a picture that small nothing would be left to click on.
+const CROSS_NEEDS: (f32, f32) = (76.0, 34.0);
 
 pub fn plan(st: &State, ctx: Ctx) -> Plan {
     let of = |h: &isize| st.shapes.iter().find(|s| s.0 == *h).map(|s| s.1).or_else(|| switcher::window(st, *h).map(|w| w.0.size)).unwrap_or_default();
@@ -35,6 +45,37 @@ pub fn place(size: (f32, f32), ctx: Ctx, bar: f32, top: bool) -> Rect {
 pub fn mark(p: &Plan, i: usize, at: Rect, k: f32) -> Option<(Rect, f32)> {
     let off = (OFF * k).round();
     p.pictures.get(i).map(|r| (px(r.offset(at.x, at.y), k).inset(-off, -off), outer(ROUND * k, off)))
+}
+/// Where the cross is on a picture, if that has room for one, and where it can be hit.
+pub fn cross(r: Rect) -> Option<(Rect, Rect)> {
+    if r.w < CROSS_NEEDS.0 || r.h < CROSS_NEEDS.1 {
+        return None;
+    }
+    let off = CROSS_OFF.min((r.h - CROSS) / 2.0);
+    let high = CROSS_HIT.min(r.h);
+    Some((rect(r.right() - off - CROSS, r.y + off, CROSS, CROSS), rect(r.right() - CROSS_HIT, r.y, CROSS_HIT, high)))
+}
+/// Light on dark or dark on light, whatever the theme: it lies on the picture of some window, and that has any colour.
+pub fn draw_cross(p: &Painter, k: f32, lit: bool) {
+    let a = p.area();
+    // In pixels, as all that lies on the pictures.
+    let round = soft(CROSS) * k;
+    let (white, black) = (Color::WHITE, Color::BLACK); // typed: on a picture
+    let (ground, edge, ink) = if lit { (white.alpha(0.96), black.alpha(0.18), black.alpha(0.88)) } else { (black.alpha(0.62), white.alpha(0.2), white) };
+    p.fill(a, round, ground);
+    p.stroke(a, round, k.floor().max(1.0), edge);
+    p.icon(g::CLOSE, a, 9.5 * k, ink);
+}
+/// Words that lie on the pictures: how wide they are, and what they look like.
+pub fn hint_size(sh: &Shared, s: &str) -> (f32, f32) {
+    (sh.measure(s, 12.0, 400, None).0.ceil() + 18.0, CROSS)
+}
+pub fn draw_hint(p: &Painter, k: f32, s: &str) {
+    let a = p.area();
+    let (white, black) = (Color::WHITE, Color::BLACK); // typed: on a picture
+    p.fill(a, a.h * 0.3, black.alpha(0.78));
+    p.stroke(a, a.h * 0.3, k.floor().max(1.0), white.alpha(0.2));
+    p.text(s, a, Ui::style(12.0 * k, 400, white, Align::Center));
 }
 /// The sign of its program where nothing else is to be seen.
 fn middle(r: Rect) -> Rect {
@@ -52,9 +93,11 @@ pub fn pieces(st: &State, p: &Plan, at: Rect, k: f32) -> Vec<Piece> {
         let minimized = switcher::window(st, *h).is_some_and(|w| w.0.minimized);
         let r = r.offset(at.x, at.y);
         let sign = st.owner.get(h).and_then(|o| st.icon(o)).map(|b| (b, px(if minimized { middle(r) } else { corner(r) }, k)));
-        Piece { source: *h, at: px(r, k), radius: ROUND * k, rest: if minimized { AWAY } else { REST }, minimized, badge: sign }
+        let card = (st.pal.card, px(middle(r), k));
+        Piece { source: *h, at: px(r, k), radius: ROUND * k, rest: if minimized { AWAY } else { REST }, minimized, badge: sign, card }
     };
-    st.switch.iter().zip(&p.pictures).map(one).collect()
+    // The only one there was is on its way out, and its place stays.
+    st.switch.iter().zip(&p.pictures).filter(|(h, _)| st.closing.last != Some(**h)).map(one).collect()
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -65,22 +108,41 @@ pub fn draw(ui: &mut Ui) {
     }
     for (i, (h, r)) in st.switch.iter().zip(plan(st, ui.ctx).pictures).enumerate() {
         // A little smaller, or it would look out from under the live picture.
-        ui.p.fill(r.inset(1.0, 1.0), ROUND, c.card);
-        ui.picture(&IconRef::App(st.owner.get(h).cloned().unwrap_or_default()), middle(r));
+        if !st.closing.lifted && st.closing.last.is_none() {
+            ui.p.fill(r.inset(1.0, 1.0), ROUND, c.card);
+            ui.picture(&IconRef::App(st.owner.get(h).cloned().unwrap_or_default()), middle(r));
+        }
         let s = ui.spot(r, &switcher::spoken(st, ui.ctx.monitor, *h), ROUND, Act::Window(*h));
         (s.role, s.glow) = (Role::Radio(i == st.selected), None);
+        if let Some((_, hit)) = cross(r).filter(|_| st.closing.can(*h)) {
+            let name = format!("{} {}", tr("Close"), switcher::title(st, *h));
+            let s = ui.spot(hit, &name, 0.0, Act::CloseWindow(*h));
+            (s.glow, s.tip) = (None, Some(format!("{} · {}", tr("Close"), keys("Del"))));
+        }
     }
 }
 /// The title of the chosen one, and what else there is to know about it.
 pub fn line(p: &mut Painter, st: &State, ctx: Ctx) {
-    let ui = Ui::new(p, st, ctx);
+    let mut ui = Ui::new(p, st, ctx);
     let (st, c, a) = (ui.st, ui.c, ui.p.area());
     let Some(h) = st.switch.get(st.selected).copied() else { return };
     ui.picture(&IconRef::App(st.owner.get(&h).cloned().unwrap_or_default()), rect(a.x, a.y, 20.0, a.h).center(20.0, 20.0));
     let mut words = rect(a.x + 30.0, a.y, a.w - 30.0, a.h);
+    if let Some(s) = &st.closing.foot {
+        // At the other end, and never more than half of the line.
+        let w = (ui.p.measure(s, 12.5, 400).ceil() + 1.0).min(a.w / 2.0);
+        ui.right(s, words.cut_right(w), 12.5, 400, c.dim);
+        words.w -= 20.0;
+    }
     let title = switcher::title(st, h);
-    if let Some(s) = switcher::state(st, ui.ctx.monitor, h) {
-        let w = ui.p.measure(&s, 13.0, 400).ceil() + 1.0;
+    let state = switcher::state(st, ui.ctx.monitor, h).map(|s| (ui.p.measure(&s, 13.0, 400).ceil() + 1.0, s));
+    if st.tip == Some(Tip::Close) && st.closing.foot.is_none() {
+        // At the same end, but only in what the title leaves: that is what one is here for.
+        let used = ui.p.measure(&title, 14.0, 600).ceil() + 1.0 + state.as_ref().map_or(0.0, |s| s.0 + 12.0) + 24.0;
+        let room = rect(words.x + used, a.y, (words.w - used).max(0.0), a.h);
+        crate::tips::line(&mut ui, Tip::Close, room, Align::Right);
+    }
+    if let Some((w, s)) = state {
         // Right after the title, which gives way to it.
         let at = (ui.p.measure(&title, 14.0, 600).ceil() + 1.0).min(words.w - w - 12.0);
         ui.text(&s, rect(words.x + at + 12.0, a.y, w, a.h), 13.0, 400, c.dim);
@@ -104,6 +166,30 @@ mod tests {
             st.switch.push(i + 1);
         }
         st
+    }
+    #[test]
+    fn the_cross_is_small_and_easy_to_hit() {
+        for r in [rect(10.0, 20.0, 480.0, 270.0), rect(10.0, 20.0, 90.0, 120.0), rect(0.0, 0.0, CROSS_NEEDS.0, CROSS_NEEDS.1)] {
+            let (seen, hit) = cross(r).unwrap();
+            assert!(seen.w <= 24.0 && hit.w >= 28.0 && hit.h >= 28.0);
+            // The whole corner belongs to it, and it stays within its picture.
+            assert!(hit.right() == r.right() && hit.y == r.y && hit.bottom() <= r.bottom() && hit.x >= r.x + r.w / 2.0);
+            assert!(hit.contains(seen.x, seen.y) && hit.contains(seen.right() - 0.1, seen.bottom() - 0.1));
+        }
+        assert!(cross(rect(0.0, 0.0, 60.0, 90.0)).is_none(), "too small to choose it without closing it");
+    }
+    #[test]
+    fn a_line_at_the_foot_moves_nothing() {
+        let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+        let mut st = state_with(8);
+        let at = |st: &State| {
+            let p = plan(st, ctx);
+            let r = place(p.size, ctx, 60.0, false);
+            (r, pieces(st, &p, r, 1.0).iter().map(|p| p.at).collect::<Vec<_>>())
+        };
+        let before = at(&st);
+        st.closing.foot = Some("Del closes the window".into());
+        assert_eq!(at(&st), before);
     }
     #[test]
     fn it_fits_any_screen_and_lies_on_its_pixels() {

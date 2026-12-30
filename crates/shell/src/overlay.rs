@@ -33,11 +33,15 @@ use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
 use windows_numerics::Vector3;
 
+pub(crate) mod actor;
+mod air;
 mod arrivals;
 mod centre;
 mod entrance;
 mod pour;
 mod switch;
+mod table;
+pub use table::reaches;
 mod wings;
 use entrance::Spreading;
 pub use entrance::{Show, Waits};
@@ -276,6 +280,8 @@ pub enum Slot {
     Bar(Island),
     /// A finished download, in the list over their parcel.
     Arrival(u16),
+    /// The page of the welcome, under all of these.
+    Table,
 }
 
 pub struct Overlay {
@@ -347,6 +353,8 @@ pub struct Overlay {
     centre: Option<centre::Centre>,
     /// When the live pictures on it are let go of, if nobody looks at them, and whether some are still to be made.
     wall_at: Option<Instant>,
+    /// A window has gone since the windows of Alt+Tab were shown.
+    lifted: bool,
     wall_grows: bool,
     menu: Option<Box<Surface>>,
     tip: Option<Box<Surface>>,
@@ -393,6 +401,10 @@ pub struct Overlay {
     pouring: Option<pour::Pouring>,
     /// The light in the ground that goes with it, and until when.
     lights: Vec<(Light, Instant)>,
+    /// The welcome, and whether the bar goes with it at this moment.
+    table: Option<table::Table>,
+    warm: table::Warm,
+    with_body: bool,
 }
 
 impl Overlay {
@@ -498,6 +510,7 @@ impl Overlay {
             windows_at: None,
             centre: None,
             wall_at: None,
+            lifted: false,
             wall_grows: false,
             menu: None,
             tip: None,
@@ -525,6 +538,9 @@ impl Overlay {
             passing: None,
             pouring: None,
             lights: vec![],
+            table: None,
+            warm: Default::default(),
+            with_body: false,
         };
         o.block.style(&o.block_style, &st.pal, Duration::ZERO)?;
         Ok(o)
@@ -617,6 +633,11 @@ impl Overlay {
             s.origin = None;
         }
         self.restyle_arrivals();
+        if time.is_zero() {
+            self.clear_table();
+        } else {
+            done = done.and(self.washes(st, motion).map(|_| ()));
+        }
         self.block.style(&self.block_style, &st.pal, time)?;
         self.wings.iter().try_for_each(|w| w.glass.style(&self.block_style, &st.pal, time))?;
         for g in &self.grounds {
@@ -709,6 +730,7 @@ impl Overlay {
             }
             Some(_) => self.block.move_at(s, motion.spread().0, now),
             _ if self.waits == Some(Waits::Unseen) => self.block.move_at(s, None, now),
+            None if self.with_body => self.block.move_at(s, self.body_spring(st, motion), now),
             None => self.block.move_at(s, if self.morph { motion.dock() } else { motion.room() }, now),
         }
     }
@@ -740,6 +762,10 @@ impl Overlay {
     pub fn perform(&mut self, st: &State, motion: Motion) -> Result<Option<Duration>> {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens, now: Instant::now() };
         self.pop.as_mut().map_or(Ok(None), |s| s.page.showcase.step(&cx))
+    }
+    /// There is a scene for that.
+    pub fn performs(&self) -> bool {
+        self.pop.as_ref().is_some_and(|s| s.page.showcase.plays())
     }
     #[cfg(test)]
     pub fn pop_rect(&self) -> Option<Rect> {
@@ -798,12 +824,13 @@ impl Overlay {
     }
     /// Is there a panel that has set out, and nothing is on it yet?
     pub fn is_behind(&self) -> bool {
-        self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.tip].into_iter().flatten()).any(|s| s.is_behind())
+        self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.tip].into_iter().flatten()).any(|s| s.is_behind()) || self.surface(Slot::Table).is_some_and(|s| s.is_behind())
     }
     pub fn fill_in(&mut self, st: &State, motion: Motion) -> Result<()> {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens, now: Instant::now() };
         let mut all = self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip].into_iter().flatten());
-        all.try_for_each(|s| s.fill_in(&cx))
+        all.try_for_each(|s| s.fill_in(&cx))?;
+        self.table.as_mut().and_then(|t| t.page_mut()).map_or(Ok(()), |s| s.fill_in(&cx))
     }
     /// Everything finds its new place. Whoever calls this calls `fill_in` too, as soon as the compositor has heard of it.
     pub fn set_out(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u32) -> Result<()> {
@@ -863,6 +890,8 @@ impl Overlay {
         };
         // Spread over the screen its pieces lie under the places the widgets have, also of what is in the hand: they show where it
         // would land. In one piece it stays as it is until that is let go.
+        // The welcome and the bar are one, also while it goes.
+        self.with_body = views::welcome::Body::here(st, self.ctx).is_some() || self.is_laid();
         let apart = self.spread_out() || layout::wings(st, self.ctx, &slots).len() + (layout::main(st, self.ctx) != Zone::Centre) as usize > 0;
         let ground = if apart { &slots } else { &places };
         note(self.lay_wings(st, motion, ground, &hand, now));
@@ -887,6 +916,7 @@ impl Overlay {
             // The islands ride on the dock, so both move alike.
             // Whatever is new now goes along with the edge. As long as only the block can be seen it is in its place in time.
             _ if self.spreading.is_some() => self.spreading.and_then(|b| b.hurry(now)).or(motion.spread().0),
+            _ if self.with_body && !shuts && grown.is_none() => self.body_spring(st, motion),
             _ if morph => motion.dock(),
             _ if shuts => motion.shut(),
             _ if st.cfg.bar.dock() => motion.room(),
@@ -1050,7 +1080,7 @@ impl Overlay {
 
         // What floats: at most one popover, one menu, one tooltip.
         let windows = panel.as_ref().is_some_and(|p| in_the_middle(&p.what));
-        let floating = panel.clone().filter(|_| grown.is_none() && !windows);
+        let floating = panel.clone().filter(|p| grown.is_none() && !windows && !matches!(p.what, What::Welcome(_)));
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify && !st.cfg.bar.dock()).map(|i| i.1);
         // The mixer, and the list that may lie on it.
         let lines = [self.pop.as_ref(), self.bar.iter().find(|b| b.0 == Island::Trumpet).map(|b| &b.1)].into_iter().flatten().find(|s| s.what == crate::trumpet::PANEL).map(|s| s.rect);
@@ -1064,7 +1094,7 @@ impl Overlay {
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
-                What::Welcome(n) => layout::card(st, cx.ctx, whole, *n, s),
+                What::Asked => crate::asking::place(cx.ctx, s),
                 // As wide as it is, it belongs to the screen, whatever it was opened from.
                 What::Clips => layout::popover(st, cx.ctx, Rect { x: cx.ctx.w / 2.0, w: 0.0, ..p.from }, s),
                 What::Menu(Menu::Places(who)) => layout::beside(st, cx.ctx, p.from, s, who.is_none(), lines.unwrap_or(p.from)),
@@ -1160,6 +1190,10 @@ impl Overlay {
                 (None, None) => {}
             }
         }
+        if st.main == self.m.id {
+            st.on_bar.replace(places);
+        }
+        note(self.set_table(st, motion, whole, dirty));
         note(self.arrivals(st, motion, dirty));
         note(self.switch(st, motion, windows, dirty));
         note(self.haul(st, motion, shown.cargo.as_ref(), dirty));
@@ -1621,6 +1655,15 @@ impl Overlay {
     fn glassy(&self, st: &State) -> Vec<(i32, i32, i32, i32, i32)> {
         let k = self.scale;
         let mut v: Vec<_> = vec![];
+        if st.asked.is_some() {
+            // Of the bar there is nothing to be seen yet, and what is there belongs to Windows.
+            v.extend(self.pop.iter().map(|s| (px(s.rect, k), views::radius(&st.pal, &s.what, s.rect.h) * k)).map(|(r, q)| (r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, q as i32)));
+            return v;
+        }
+        v.extend(self.body_area(st));
+        if let Some(r) = self.actor_area() {
+            v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
+        }
         if self.side != Side::Here && !self.kept_off {
             // A thread at the edge brings the bar back.
             let strip = (2.0 * k).round().max(2.0) as i32;
@@ -1646,7 +1689,8 @@ impl Overlay {
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
         }
         if let Some(s) = self.surface(Slot::Centre) {
-            let r = px(s.rect, k);
+            // It gets smaller when a window is closed. The second half of a double click must not fall through beside it.
+            let r = px(self.widest(s.rect), k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::overview::PANEL * k) as i32));
         }
         if let Some(r) = self.talk.as_ref().and_then(|(b, writes)| b.place(!writes).ok()) {
@@ -1730,6 +1774,11 @@ impl Overlay {
         for s in [&mut self.tip, &mut self.cargo].into_iter().flatten().chain(self.arrived.iter_mut().map(|a| &mut a.1)) {
             s.swapped = false;
         }
+        if let Some(s) = self.table.as_mut().and_then(|t| t.page_mut()) {
+            if std::mem::take(&mut s.swapped) {
+                out.push(Slot::Table);
+            }
+        }
         out
     }
     pub fn surface(&self, s: Slot) -> Option<&Surface> {
@@ -1740,6 +1789,7 @@ impl Overlay {
             Slot::Pop => self.pop.as_deref(),
             Slot::Bar(i) => self.bar.iter().find(|b| b.0 == i).map(|b| &*b.1),
             Slot::Arrival(n) => self.arrived.iter().find(|a| a.0 == n as u64).map(|a| &*a.1),
+            Slot::Table => self.table.as_ref()?.page(),
         }
     }
     /// Do something to a surface that may paint.
@@ -1752,6 +1802,7 @@ impl Overlay {
             Slot::Pop => self.pop.as_mut(),
             Slot::Bar(i) => self.bar.iter_mut().find(|b| b.0 == i).map(|b| &mut b.1),
             Slot::Arrival(n) => self.arrived.iter_mut().find(|a| a.0 == n as u64).map(|a| &mut a.1),
+            Slot::Table => self.table.as_mut().and_then(|t| t.page_mut()),
         }?;
         Some(f(&cx, surface))
     }
@@ -1760,7 +1811,7 @@ impl Overlay {
         let mut slots = vec![Slot::Menu, Slot::Centre, Slot::Sheet, Slot::Pop];
         // An open panel covers its neighbours.
         let (open, rest): (Vec<_>, Vec<_>) = self.bar.iter().filter(|b| self.shows(b.0)).partition(|b| !matches!(b.1.what, What::Island(_)));
-        slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)));
+        slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)).chain([Slot::Table]));
         let line = |(s, (x, y)): (Slot, (f32, f32))| Some((s, self.surface(s)?.page.hit(x, y)));
         let found = slots.into_iter().find_map(|s| {
             let f = self.surface(s)?;
@@ -2180,6 +2231,7 @@ impl Overlay {
         soon(self.grounds.iter().filter_map(|g| g.until).min());
         soon(self.tick_wings(now));
         soon(self.tick_arrivals(now));
+        soon(self.tick_table(now));
         for g in self.grounds.iter().map(|g| &g.glass).chain([&self.block]) {
             soon(g.tick(now).ok().flatten());
         }

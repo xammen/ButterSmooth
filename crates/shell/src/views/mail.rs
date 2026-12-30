@@ -52,7 +52,7 @@ pub fn stand(st: &State) -> Stand<'_> {
 
 /// What the keyboard should be on after a step was taken.
 pub fn leads_on(a: &Act) -> bool {
-    matches!(a, Act::Post(p) if !matches!(p, Post::Back | Post::Unread(_) | Post::Only(_) | Post::Name(_) | Post::Colour(..) | Post::Read(..) | Post::Take(..) | Post::Refresh | Post::OnBar(_)))
+    matches!(a, Act::Post(p) if !matches!(p, Post::Back | Post::Unread(_) | Post::Kind(_) | Post::Main(..) | Post::NotJunk | Post::Only(_) | Post::Name(_) | Post::Colour(..) | Post::Read(..) | Post::Take(..) | Post::Refresh | Post::OnBar(_)))
 }
 
 /// The step in words, for those who cannot see it.
@@ -183,6 +183,11 @@ impl List<'_, '_, '_> {
     pub(super) fn gap(&mut self, h: f32) {
         self.a.cut_top(h);
     }
+    /// Room for something in a card that is painted already.
+    fn room(&mut self, h: f32) -> Option<Rect> {
+        let r = self.a.cut_top(h);
+        (!self.dry).then_some(r)
+    }
     /// As many lines as it takes.
     pub(super) fn lines(&mut self, s: &str, size: f32, weight: u16, color: Color) {
         let h = self.ui.p.height(s, size, weight, self.a.w).ceil();
@@ -280,6 +285,9 @@ pub(super) fn draw(l: &mut List) {
     l.button(if accounts.is_empty() { tr("Connect a mailbox") } else { tr("Another mailbox") }, "Gmail, iCloud, Yahoo, Orange, Free…", tr("Connect"), Act::Post(Post::Begin));
     let (on, put) = super::settings::on_the_bar(st, Island::Mail);
     l.switch(tr("Mail on the bar"), tr("How many are unread and who wrote last. A click opens your inbox."), on, put);
+    if !accounts.is_empty() {
+        sorting(l);
+    }
     l.section(tr("Login codes"));
     l.toggle(tr("Show the login codes you receive"), tr("When a mail contains a login code, copy it with one click."), st.cfg.alerts.codes, |c| c.alerts.codes ^= true);
     if st.cfg.alerts.codes {
@@ -291,12 +299,42 @@ pub(super) fn draw(l: &mut List) {
             Mark::Sign(g::MAIL),
             tr("It reads who wrote the last 50 mails of each mailbox and their subjects, straight from your provider. It only looks into new ones, and those of the last hour, for a login code."),
         );
+        if st.cfg.mail.sort {
+            l.fact(
+                Mark::Sign(g::FOLDER),
+                tr("With Gmail, the sorting is that of Google. Everywhere else ButterSmooth sorts on this PC, by what each mail says about itself, and sends nothing to anyone. The spam folder is only read when you open it."),
+            );
+        }
         if st.cfg.alerts.codes {
             l.fact(Mark::Sign(g::REFRESH), tr("While you are using this PC, Gmail is asked every few seconds whether a new mail has come, as it can be late to say so itself."));
         }
         l.fact(Mark::Sign(g::HIDE), tr("Your mails are never written to this PC. Pictures from the internet are not loaded, so the sender does not learn that you read it."));
         l.fact(Mark::Sign(g::CHECK), tr("Nothing changes in your mailbox by itself: a mail is marked, archived or deleted only when you click for it."));
         l.fact(Mark::Sign(g::KEY), tr("Your password stays in Windows Credential Manager, on this PC."));
+    });
+}
+
+/// The main ones apart from all others, whether the bar speaks of those, and whom somebody wants among the main ones.
+fn sorting(l: &mut List) {
+    let m = &l.ui.st.cfg.mail;
+    l.section(tr("Sorting"));
+    l.toggle(tr("Sort the mails"), tr("What people write comes first. The rest is kept apart, one click away."), m.sort, |c| c.mail.sort ^= true);
+    if !m.sort {
+        return;
+    }
+    l.toggle(tr("Count the others on the bar too"), tr("Otherwise the bar only speaks of the main ones"), m.count_all, |c| c.mail.count_all ^= true);
+    if m.main.is_empty() {
+        return;
+    }
+    l.more("always", tr("Always in Main"), |l| {
+        let c = l.ui.c;
+        for address in &l.ui.st.cfg.mail.main {
+            let Some(r) = l.room(32.0) else { continue };
+            let b = rect(r.right() - 32.0, r.y, 32.0, 32.0);
+            l.ui.part(("always", address), r, |ui| ui.text(address, rect(r.x, r.y, r.w - 42.0, r.h), 13.0, 400, c.text));
+            let s = l.ui.icon_button(b, g::CLOSE, tr("Remove"), Act::Post(Post::Main(address.clone(), false)));
+            s.detail.clone_from(address);
+        }
     });
 }
 

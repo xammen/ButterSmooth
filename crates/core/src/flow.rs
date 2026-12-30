@@ -21,6 +21,8 @@ pub struct Part {
     pub ink: u64,
     /// It changes all the time or under somebody's fingers: never fade it, only move it.
     pub live: bool,
+    /// A picture that fills it. Another one comes over the old one, which stays until then: together they never get darker.
+    pub solid: bool,
     /// Out of sight it was not painted in full, so nothing can be said about a change.
     pub unsure: bool,
     /// How many milliseconds after the others it changes, for things that happen one after another.
@@ -91,6 +93,8 @@ pub struct Rest {
     /// The part of the new page it goes along with. Without one it leaves.
     pub to: Option<usize>,
     pub melts: bool,
+    /// It stays under what comes in its place, until that is there.
+    pub stays: bool,
     pub cut: Vec<Rect>,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -270,11 +274,12 @@ pub fn plan(old: &[Part], now: &[Now], new: &[Part], rules: Rules) -> Plan {
 
     // The same for what is on its way out.
     let mut to: Vec<Option<Option<usize>>> = vec![Some(None); old.len()];
-    let mut melts = vec![false; old.len()];
+    let (mut melts, mut stays) = (vec![false; old.len()], vec![false; old.len()]);
     for (i, w) in from.iter().enumerate() {
         if let Some(w) = w {
             to[*w] = (state[i].0 != How::Same).then_some(Some(i));
             melts[*w] = state[i].0 == How::Melt;
+            stays[*w] = melts[*w] && old[*w].solid && new[i].solid;
         }
     }
     // Something that is only out of sight on the new page goes there, and not where the rest leaves to.
@@ -297,7 +302,7 @@ pub fn plan(old: &[Part], now: &[Now], new: &[Part], rules: Rules) -> Plan {
         .zip(cuts(old, &chosen))
         .filter(|(i, _)| left.contains(i))
         .map(|(i, cut)| (i, painted(old, cut)))
-        .map(|(i, cut)| Rest { part: *i, was: now[*i], to: to[*i].unwrap(), melts: melts[*i], cut })
+        .map(|(i, cut)| Rest { part: *i, was: now[*i], to: to[*i].unwrap(), melts: melts[*i], stays: stays[*i], cut })
         .collect();
     Plan { items, gone, by }
 }
@@ -377,6 +382,18 @@ mod tests {
         whole(&plan, &new);
     }
 
+    #[test]
+    fn a_picture_stays_under_the_one_that_comes() {
+        let page = |ink: u64, solid: bool| [Part { r: rect(0.0, 0.0, 100.0, 100.0), ..Default::default() }, Part { key: 5, r: rect(10.0, 10.0, 50.0, 50.0), ink, solid, ..Default::default() }];
+        let at = |p: &[Part]| p.iter().map(|p| Now { at: (p.r.x, p.r.y), speed: (0.0, 0.0), light: 1.0 }).collect::<Vec<_>>();
+        let view = rect(0.0, 0.0, 100.0, 100.0);
+        let rules = Rules { swap: false, brisk: false, view, drawn: view, far: 50.0 };
+        let stays = |a: &[Part], b: &[Part]| plan(a, &at(a), b, rules).gone.iter().map(|g| (g.melts, g.stays)).collect::<Vec<_>>();
+        assert_eq!(stays(&page(1, true), &page(2, true)), [(true, true)]);
+        // The small sign that stands for a missing one does not fill anything.
+        assert_eq!(stays(&page(1, false), &page(2, true)), [(true, false)]);
+        assert!(stays(&page(1, true), &page(1, true)).is_empty());
+    }
     #[test]
     fn other_words_turn_and_other_colours_melt() {
         let old = [page(), part(1, 10.0, 1), part(2, 40.0, 2)];

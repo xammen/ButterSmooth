@@ -11,7 +11,7 @@ use smooth_core::pour::{self, BARE, OVER, SKIPS};
 /// is different.
 type Case = (&'static str, f32, (i32, i32), bool, Option<f32>, fn(&mut State));
 
-fn bar() -> State {
+pub(super) fn bar() -> State {
     let mut st = crate::render::demo(true, None, Some(smooth_core::color::BUTTER));
     crate::render::pick(&mut st, "dock").unwrap();
     st.cfg.bar.order = vec![Island::Apps, Island::Music, Island::System, Island::Status];
@@ -118,7 +118,7 @@ fn the_very_first_opening() {
 #[test]
 #[ignore = "needs a desktop; writes films"]
 fn from_the_butter_to_the_last_question() {
-    use smooth_core::tour::{choose, put, Choice, Moment, STYLES};
+    use smooth_core::tour::{choose, put, Choice, Moment};
     use std::io::Write;
     let Some(dir) = std::env::var_os("SMOOTH_FILM").map(std::path::PathBuf::from) else { return };
     on_stage();
@@ -128,18 +128,23 @@ fn from_the_butter_to_the_last_question() {
     // The day of somebody new: a bar as it comes, and nothing that is connected.
     (st.track, st.cover) = (None, None);
     let asked = st.tour.take().unwrap();
+    // One that was just downloaded, and it is the same hour on every clock.
+    st.adrift = true;
+    crate::clock::pretend(st.now.rem_euclid(86400) as f64);
     choose(&mut st.cfg.bar, &st.plugs.clone(), Choice::Same);
-    let (screen, wide, high) = ((1920, 1080), 1300, 620);
+    let (screen, wide, high) = ((1920, 1080), 1920, 1080);
     let off = (screen.0 - wide) as f32 / 2.0;
     let mut set = Set::part(st, 1.0, screen, rect(off, (screen.1 - high) as f32, wide as f32, high as f32)).unwrap();
     set.o.comes(Show::Over, 48.0, Duration::ZERO);
     set.o.refresh(&set.st, set.motion, &Shown::default(), topic::ALL).unwrap();
-    set.roll(400, &mut vec![]).unwrap();
+    set.roll(std::env::var("RESTS").map_or(400, |v| v.parse().unwrap()), &mut vec![]).unwrap();
     let bed = set.o.bed(&set.st).unwrap();
     let ground = set.st.pal.solid;
     let s = pour::sheet(bed.bed, |c| if c == b'k' { Some(ground) } else { crate::logo::butter(c as char) });
+    let before = clock();
     set.o.pour(&set.st, set.motion, bed, &Bitmap::new(s.w as u32, s.h as u32, s.bgra), &s.at).unwrap();
     let t0 = clock();
+    println!("== handed over in {:.0} ms", t0 - before);
     // It is long: a part of it is written away before the next one is filmed.
     let mut file = std::io::BufWriter::new(std::fs::File::create(dir.join("first.raw")).unwrap());
     file.write_all(&[wide as u32, high as u32, 0].map(u32::to_le_bytes).concat()).unwrap();
@@ -160,39 +165,75 @@ fn from_the_butter_to_the_last_question() {
         let start = set.o.island(Island::Start).or(set.o.island(Island::Apps)).unwrap();
         set.st.tour.map(|t| Panel { what: What::Welcome(t.at as u8), monitor: 1, from: rect(start.x, start.y, start.h, start.h) })
     };
-    let mut at = OVER as f64 * 1000.0;
+    // Its pictures are made while the name stands there, and it rises around that. See `first.rs`.
+    let mut at = 3000.0;
     roll(&mut set, at);
-    set.o.poured(&set.st);
+    while set.o.warms(&set.st) {
+        at += 60.0;
+        roll(&mut set, at);
+    }
+    at = 6050.0;
     let wear = |st: &mut State, id: &str| crate::render::dress(st, Some(id), id != "paper");
     type Step<'a> = (f64, Box<dyn Fn(&mut State) + 'a>);
     let to = |m: Moment| move |st: &mut State| st.tour.iter_mut().for_each(|t| t.at = m);
     let answers: Vec<Step> = vec![
-        (250.0, Box::new(|st| st.tour = Some(Tour { at: Moment::Style, ..asked }))),
-        (2600.0, Box::new(|st| wear(st, STYLES[1]))),
-        (1500.0, Box::new(|st| wear(st, STYLES[2]))),
-        (1700.0, Box::new(|st| wear(st, STYLES[0]))),
+        (0.0, Box::new(|st| st.tour = Some(Tour { at: Moment::Install, ..asked }))),
+        (
+            3000.0,
+            Box::new(|st| {
+                // The installed copy has taken over.
+                st.adrift = false;
+                st.tour.iter_mut().for_each(|t| (t.fresh, t.opened, t.file) = (true, true, Leftover::There));
+            }),
+        ),
+        (2600.0, Box::new(|st| st.tour.iter_mut().for_each(|t| t.file = Leftover::Going))),
+        (500.0, Box::new(|st| st.tour.iter_mut().for_each(|t| t.file = Leftover::None))),
+        (1000.0, Box::new(to(Moment::Style))),
+        (2600.0, Box::new(|st| wear(st, "lime"))),
+        (1500.0, Box::new(|st| wear(st, "paper"))),
+        (1700.0, Box::new(|st| wear(st, "butter"))),
+        (1500.0, Box::new(to(Moment::Clock))),
+        (1800.0, Box::new(|st| st.cfg.home.face = smooth_core::config::Face::Fill)),
         (1500.0, Box::new(to(Moment::Widgets))),
         (2200.0, Box::new(|st| put(&mut st.cfg.bar, Island::Mail, true))),
         (900.0, Box::new(|st| put(&mut st.cfg.bar, Island::Cpu, true))),
         (1000.0, Box::new(|st| put(&mut st.cfg.bar, Island::Memory, true))),
-        (1600.0, Box::new(to(Moment::Screens))),
-        // As the program does it by itself.
-        (1100.0, Box::new(|st| choose(&mut st.cfg.bar, &st.plugs.clone(), Choice::Light))),
-        (3200.0, Box::new(to(Moment::Ready))),
+        (1600.0, Box::new(to(Moment::Music))),
+        (1600.0, Box::new(|st| st.tour.iter_mut().for_each(|t| t.source = Some(0)))),
+        (2600.0, Box::new(to(Moment::Extras))),
+        (700.0, Box::new(|st| st.tour.iter_mut().for_each(|t| (t.copied, t.fired) = (true, true)))),
+        (2600.0, Box::new(to(Moment::Ready))),
         (3800.0, Box::new(|st| st.tour = None)),
     ];
     for (after, change) in answers {
         at += after;
         roll(&mut set, at);
-        let worn = set.st.cfg.look.scheme.clone();
+        if at >= OVER as f64 * 1000.0 && set.o.pours() {
+            set.o.poured(&set.st);
+        }
+        let (worn, had) = (set.st.cfg.look.scheme.clone(), set.st.cfg.bar.row.clone());
+        // Where each widget can be clicked before it is.
+        let tiles: Vec<(Island, Rect)> = set.o.table_page().map_or(vec![], |s| {
+            let put = |a: &Act| if let Act::Tour(crate::state::Go::Put(i, true)) = a { Some(*i) } else { None };
+            s.page.out.spots.iter().filter_map(|x| Some((put(&x.act)?, x.r.offset(s.rect.x, s.rect.y)))).collect()
+        });
         change(&mut set.st);
         if set.st.cfg.look.scheme != worn {
-            // As `App::recolour` does it.
-            let time = set.motion.turn();
+            // As `App::recolour` does it: the butter first, and the bar when that has reached it.
+            set.o.pours_over(&set.st, set.motion, topic::ALL).unwrap();
+            at += crate::overlay::reaches(&set.st) as f64;
+            roll(&mut set, at);
+            let time = set.motion.frame(220);
             set.o.restyle(&set.st, set.motion, true, None, time).unwrap();
+        }
+        if set.st.tour.is_none() {
+            set.o.cheers();
         }
         let all = Shown { panel: shown(&set), ..Default::default() };
         set.o.refresh(&set.st, set.motion, &all, topic::ALL).unwrap();
+        for (i, from) in tiles.into_iter().filter(|(i, _)| set.st.cfg.bar.row.has(*i) && !had.has(*i)) {
+            set.o.drops(&set.st, set.motion, i, from).unwrap();
+        }
     }
     roll(&mut set, at + 1500.0);
     drop(roll);

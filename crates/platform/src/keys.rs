@@ -380,7 +380,9 @@ impl Machine {
                 VK_RETURN => Key::SwitchDone,
                 _ => Key::SwitchKey(vk),
             };
-            return Verdict { swallow: true, mask: false, key: down.then_some(k) };
+            // One press is one window, however long the finger stays on the key.
+            let once = matches!(v, VK_DELETE | VK_W);
+            return Verdict { swallow: true, mask: false, key: (down && !(was && once)).then_some(k) };
         }
         if self.win {
             let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
@@ -542,6 +544,13 @@ pub fn busy() -> bool {
     [VK_LWIN, VK_RWIN, VK_SHIFT, VK_CONTROL, VK_MENU, VK_RETURN, VK_V].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
 }
 
+/// When a key went down last. Which one it was is not kept.
+static LAST: AtomicU64 = AtomicU64::new(0);
+/// How long ago that was, in milliseconds. Long, if nobody listens.
+pub fn since_last() -> u64 {
+    unsafe { GetTickCount64() }.saturating_sub(LAST.load(Relaxed))
+}
+
 /// Is the user pressing Ctrl+V right now?
 pub fn pasting_by_hand() -> bool {
     [VK_CONTROL, VK_V].iter().all(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
@@ -555,6 +564,9 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                 let injected = k.flags.contains(LLKHF_INJECTED);
+                if down && !injected {
+                    LAST.store(GetTickCount64(), Relaxed);
+                }
                 let mut on = On {
                     win_only: WIN_ONLY.load(Relaxed),
                     win: WIN.load(Relaxed),
@@ -941,6 +953,19 @@ mod tests {
         let v = run(&mut m, &on, &[(TAB, false), (0x31, true), (ALT, false)]);
         assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::SwitchKey(0x31)) });
         assert_eq!(v[2], Verdict { swallow: false, mask: true, key: Some(Key::SwitchDone) });
+    }
+    #[test]
+    fn a_held_key_closes_one_window() {
+        let mut m = Machine::default();
+        run(&mut m, &ALL, &[(ALT, true), (TAB, true), (TAB, false)]);
+        let on = On { switching: true, ..ALL };
+        for k in [VK_DELETE.0, VK_W.0] {
+            let v = run(&mut m, &on, &[(k, true), (k, true), (k, true), (k, false), (k, true), (k, false)]);
+            assert!(v.iter().all(|v| v.swallow), "none of them is typed anywhere");
+            assert_eq!(v.iter().map(|v| v.key.is_some()).collect::<Vec<_>>(), [true, false, false, false, true, false]);
+        }
+        let v = run(&mut m, &on, &[(VK_RIGHT.0, true), (VK_RIGHT.0, true)]);
+        assert!(v.iter().all(|v| v.key.is_some()), "the arrows go on");
     }
     /// As the hook does it: every key sees what the one before has left, however busy the shell is.
     fn live(m: &mut Machine, switching: &mut bool, keys: &[(u16, bool)]) -> Vec<Verdict> {

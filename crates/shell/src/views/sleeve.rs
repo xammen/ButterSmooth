@@ -72,7 +72,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
         _ => (SLIM, 16.0 + STAMP + 14.0 + if timed > 0.0 { timed + 14.0 } else { 0.0 } + 40.0 + 12.0 + FOOT + 12.0),
     };
     let offer = if super::tube::offered(st) { super::tube::OFFER } else { 0.0 };
-    (w, (h + offer).min(ctx.h - 24.0))
+    (w, (h + offer + super::tune::high(st)).min(ctx.h - 24.0))
 }
 pub fn key(st: &State) -> String {
     format!("face{:?}", st.cfg.look.player)
@@ -106,7 +106,7 @@ fn with_cover(ui: &mut Ui, t: &Track, all: Rect) {
     // The colour around a cover that has to be left alone is what makes a face of it.
     let around = if ruled(st) { wash(ui, 0.3) } else { c.solid.alpha(0.0) };
     ground(ui, all, around);
-    let all = offer(ui, all);
+    let all = offer(ui, all, PAD + 4.0);
     let (high, end) = picture(st);
     // On a low screen it is the picture that gives way.
     let more = ui.p.area().h - all.h;
@@ -157,8 +157,8 @@ fn in_colour(ui: &mut Ui, t: &Track, all: Rect) {
         _ => was.card,
     };
     ground(ui, all, shade);
-    (ui.c.primary, ui.c.on_primary, ui.c.card) = (ui.c.text, ui.c.on_text, ui.c.track);
-    let all = offer(ui, all);
+    (ui.c.primary, ui.c.on_primary, ui.c.card, ui.c.solid) = (ui.c.text, ui.c.on_text, ui.c.track, shade);
+    let all = offer(ui, all, PAD + 4.0);
     let mut a = all.inset(PAD + 4.0, PAD);
     let n = lines(ui.p.shared(), t);
     let title = a.cut_top(n * LINE);
@@ -194,7 +194,7 @@ fn in_colour(ui: &mut Ui, t: &Track, all: Rect) {
 fn with_wave(ui: &mut Ui, t: &Track, all: Rect) {
     let tint = wash(ui, 0.12);
     ground(ui, all, tint);
-    let all = offer(ui, all);
+    let all = offer(ui, all, 16.0);
     let mut a = all.inset(16.0, 16.0);
     let mut top = a.cut_top(STAMP);
     let pic = top.cut_left(STAMP);
@@ -345,15 +345,19 @@ fn ends(ui: &mut Ui, t: &Track, at: [Rect; 2]) {
         }
     }
 }
-/// The row that offers our extension, above the foot. All that is above it, and the foot, stand as they always do: returned is the
-/// panel without the row.
-fn offer(ui: &mut Ui, all: Rect) -> Rect {
-    if !super::tube::offered(ui.st) {
+/// How loud it is, and the row that offers our extension, above the foot. All that is above them, and the foot, stand as they
+/// always do: returned is the panel without the two. `side`: where the words of this face begin.
+fn offer(ui: &mut Ui, mut all: Rect, side: f32) -> Rect {
+    let (offered, high) = (super::tube::offered(ui.st), super::tune::high(ui.st));
+    let y = all.bottom() - FOOT - 12.0 - 5.0 - high - if offered { super::tube::OFFER } else { 0.0 };
+    super::tune::row(ui, rect(all.x + side, y, all.w - 2.0 * side, high));
+    if !offered {
+        all.h -= high;
         return all;
     }
     let y = all.bottom() - FOOT - 12.0 - 8.0 - super::tube::OFFER + 4.0;
     super::tube::offer(ui, rect(all.x + 16.0, y, all.w - 32.0, super::tube::OFFER));
-    rect(all.x, all.y, all.w, all.h - super::tube::OFFER)
+    rect(all.x, all.y, all.w, all.h - super::tube::OFFER - high)
 }
 /// Where it comes from, and the way to all the rest. `both`: mixing and repeating are here too.
 fn foot(ui: &mut Ui, t: &Track, all: Rect, both: bool) {
@@ -388,7 +392,7 @@ fn foot(ui: &mut Ui, t: &Track, all: Rect, both: bool) {
     cut(ui, &mut |ui, r| lyrics::door(ui, r, false));
     if both {
         for w in ways(t).into_iter().rev().flatten() {
-            cut(ui, &mut |ui, r| way(ui, r, w));
+            cut(ui, &mut |ui, r| way(ui, r, w.clone()));
         }
     }
 }

@@ -28,10 +28,12 @@ pub(super) fn draw(l: &mut List) {
         let w = l.ui.p.measure(tr("Back"), 13.0, 600) + 40.0;
         l.ui.button(head.cut_left(w).center(w, 32.0), Some(g::LEFT), tr("Back"), Kind::Quiet, Act::Report(Reporting::Leave));
         head.cut_left(8.0);
-        let title = if r.crash.is_some() { tr("Report the crash") } else { tr("Report a bug") };
-        l.ui.part("who", head, |ui| ui.text(title, head, 14.0, 600, c.text));
+        l.ui.part("who", head, |ui| ui.text(r.title(), head, 14.0, 600, c.text));
     }
     l.gap(6.0);
+    if r.answer.is_some() {
+        return answer(l, &r);
+    }
     let text = r.letter(l.ui.st);
     // Whoever writes knows from the beginning who is going to read it.
     let promise = tr("Nothing is sent until you confirm on the GitHub page. You need a GitHub account, and anyone can read the reports.");
@@ -74,15 +76,55 @@ pub(super) fn draw(l: &mut List) {
     }
 }
 
+/// About something an assistant has said. That can be private, so the way that leads to us alone comes first.
+fn answer(l: &mut List, r: &Report) {
+    let c = l.ui.c;
+    let promise = tr("Nothing is sent until you send it yourself. An e-mail comes only to us, a report on GitHub can be read by anyone.");
+    l.hint(g::SHIELD, c.dim, promise);
+    l.gap(10.0);
+    l.block("words", (ROW_PAD, 16.0), c.card, |l| {
+        field(l, tr("What is wrong with it?"), tr("It is dangerous, hurtful or simply false"), Field::BugWhat, 2);
+    });
+    l.gap(12.0);
+    let by = r.answer.as_deref().unwrap_or_default();
+    l.switch(tr("Add the answer"), &tr("By {}. Leave it out if something in it is private").replace("{}", by), r.with, Act::Report(Reporting::Details));
+    along(l, r, voice(12.5));
+    l.gap(12.0);
+    // The clipboard is only needed for what does not fit, and the mail is the longer one of the two.
+    let said = if r.with { r.details.as_str() } else { "" };
+    if smooth_core::report::mailed(l.ui.st.draft(Field::BugWhat), by, said).cut {
+        l.hint(g::STASH, c.accent, tr("This is too long for a link. It will be copied, and you paste it there with Ctrl+V."));
+        l.gap(12.0);
+    }
+    let copy = if r.done == Some(Done::Copied) { (g::CHECK, tr("Copied")) } else { (g::COPY, tr("Copy")) };
+    let all: Vec<Button> = vec![
+        (Some(g::MAIL), tr("Write an e-mail"), Kind::Primary, Act::Report(Reporting::Mail)),
+        (Some(g::LINK), tr("Open on GitHub"), Kind::Quiet, Act::Report(Reporting::Open)),
+        (Some(copy.0), copy.1, Kind::Quiet, Act::Report(Reporting::Copy)),
+    ];
+    l.buttons(promise, all);
+    l.gap(12.0);
+    let done = match r.done {
+        Some(Done::Written) => tr("The e-mail is open. If nothing came up, copy the report and send it to {}."),
+        Some(Done::Opened) => tr("The page is open in your browser. Read it once more and send it there."),
+        _ => return,
+    };
+    l.hint(g::CHECK, c.good, &done.replace("{}", smooth_core::report::CONTACT));
+    l.gap(8.0);
+}
+
 /// The technical part: all of it, as it goes along, and whether it does.
 fn details(l: &mut List, r: &Report) {
-    let c = l.ui.c;
     l.switch(tr("Add the technical details"), tr("They help to find the bug. Your name, files and messages are not in them"), r.with, Act::Report(Reporting::Details));
+    along(l, r, SMALL);
+}
+fn along(l: &mut List, r: &Report, v: Voice) {
+    let c = l.ui.c;
     if !r.with {
         return;
     }
     let w = l.a.w - 2.0 * ROW_PAD;
-    let Ok(text) = l.ui.p.shared().rich(&r.details, SMALL, &[], w) else { return };
+    let Ok(text) = l.ui.p.shared().rich(&r.details, v, &[], w) else { return };
     let Some(q) = l.slot("details", text.h.ceil() + 22.0) else { return };
     let ui = &mut *l.ui;
     let at = rect(q.x + ROW_PAD, q.y + 11.0, w, text.h);

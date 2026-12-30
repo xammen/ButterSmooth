@@ -12,6 +12,7 @@ use smooth_core::date::{countdown, minutes, part, Date, Part};
 use smooth_core::diary::Id;
 use smooth_core::i18n::{capital, long_date, month_year, plural, tr, weekday_day, weekday_short};
 use smooth_core::moment::Moment;
+use smooth_core::tips::Tip;
 use smooth_core::{inner, rect, sun, Rect};
 use smooth_platform as os;
 
@@ -61,7 +62,7 @@ struct Plan {
     /// Under it: the line, or the day.
     foot: Rect,
 }
-fn next(st: &State) -> Option<(i64, Id)> {
+pub(super) fn next(st: &State) -> Option<(i64, Id)> {
     calendar::upcoming(st, AHEAD)
 }
 fn rows(st: &State) -> usize {
@@ -167,6 +168,7 @@ fn says(st: &State, face: Face) -> Says {
         day: (capital(&weekday_day(now)), smooth_core::i18n::month_after(now.m).to_string()),
         week: (tr("week").into(), now.week().to_string()),
         sky: (face == Face::Course).then(|| sky(st)),
+        tip: (st.tip == Some(Tip::Faces) && face == Face::Dial).then(|| (tr("right click").into(), tr("ten faces").into())),
         half: (!st.h24()).then(|| if minutes(st.now) < 720 { "AM" } else { "PM" }.into()),
     }
 }
@@ -183,6 +185,12 @@ pub fn sample(ui: &mut Ui, face: Face, r: Rect, corner: f32) {
         ui.p.out();
     }
 }
+/// The same as a picture, whatever is on the page.
+pub fn still(ui: &mut Ui, face: Face, r: Rect, corner: f32) {
+    let was = std::mem::replace(&mut ui.staged, false);
+    sample(ui, face, r, corner);
+    ui.staged = was;
+}
 /// How wide that is for its height.
 pub const SHAPE: f32 = LYING.0 * SHARE / LYING.1;
 fn the_clock(ui: &mut Ui, face: Face, r: Rect) {
@@ -196,6 +204,9 @@ fn the_clock(ui: &mut Ui, face: Face, r: Rect) {
         ui.p.within(all, super::radius(&ui.c, &What::Home, all.h));
         clock::draw(ui.p, face, r, &Dress::new(&ui.c, &says, st.h24(), false), Moment::new(st.now, 0));
         ui.p.out();
+    }
+    if st.tip == Some(Tip::Faces) {
+        st.tip_fits.set(true);
     }
     let s = ui.spot(r, tr("Clock"), 0.0, Act::None);
     s.detail = format!("{}, {}", st.clock(minutes(st.now)), long_date(now));
@@ -448,6 +459,8 @@ pub fn player_in(ui: &mut Ui, all: Rect) {
     let Some(t) = &st.track else { return };
     let open = player_target(st, &t.app);
     let mut a = all.inset(14.0, 14.0);
+    let row = a.cut_bottom((all.h - PLAYER.1).max(0.0)).offset(0.0, 6.0);
+    super::tune::row(ui, row);
     let face = a.cut_left(98.0);
     if let Some(act) = &open {
         ui.spot(face, tr("Open"), cover_round(&t.app, inner(PANEL, 14.0)), act.clone()).detail = t.title.clone();
@@ -499,7 +512,10 @@ pub(super) fn cover(ui: &mut Ui, t: &smooth_platform::media::Track, r: Rect, rou
     let round = cover_round(&t.app, round);
     ui.part("cover", r, |ui| match &ui.st.cover {
         Some(k) if ui.st.film() => ui.p.image(&k.1, r.center(r.w, (r.w * 9.0 / 16.0).round()), round.min(10.0), 1.0),
-        Some(k) => ui.p.image(&k.1, r, round, 1.0),
+        Some(k) => {
+            ui.solid();
+            ui.p.image(&k.1, r, round, 1.0);
+        }
         None => {
             ui.p.fill(r, round, ui.c.track);
             let s = (r.w * 0.45).round().max(16.0);

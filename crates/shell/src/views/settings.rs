@@ -18,6 +18,7 @@ use smooth_core::usage::seats;
 use smooth_core::zones::Zone;
 use smooth_core::{rect, Rect};
 use smooth_platform::chat::Way;
+use smooth_platform::package::{self, Starts};
 use std::rc::Rc;
 
 pub const W: f32 = 880.0;
@@ -636,14 +637,36 @@ fn rows(l: &mut List, p: Page) {
             );
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
+            l.toggle(tr("Small tips"), tr("A useful gesture, at the right moment"), cfg.general.tips, |c| c.general.tips ^= true);
             l.section("Windows");
             if st.loose {
                 let label = if st.installing { tr("One moment") } else { tr("Install") };
                 l.button(tr("Install ButterSmooth"), tr("It joins your programs. Delete the download after a restart"), label, Act::Install);
             }
-            l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
+            match st.starts {
+                Some(Starts::Forbidden) => l.button(tr("Start with Windows"), tr("Switched off in Windows, so only there it can be switched on again"), tr("Open"), Act::Url(package::STARTUP.into())),
+                Some(Starts::Decided(on)) => l.says(tr("Start with Windows"), if on { tr("On, and your organisation decides about it") } else { tr("Off, and your organisation decides about it") }),
+                // One that 0.1.0 has switched on can still be switched off.
+                _ if st.adrift && !st.autostart => l.says(tr("Start with Windows"), tr("Once ButterSmooth is installed")),
+                _ => l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart)),
+            }
+            if st.neighbour {
+                l.button(tr("The other version is still installed"), tr("You no longer need it. Remove the ButterSmooth that is not from the Store"), tr("Open"), Act::Url(package::INSTALLED.into()));
+            }
             l.toggle(tr("Replace the taskbar"), tr("It is hidden as long as ButterSmooth is open"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
-            l.toggle(tr("Hide the bar during games"), tr("The Windows key and Alt+Tab keep working"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
+            l.toggle(tr("Hide the bar during games"), "", cfg.games.step_aside, |c| c.games.step_aside ^= true);
+            // Only what it does without a game either.
+            let (win, tab) = (cfg.general.win_key, cfg.general.alt_tab == AltTab::Bar);
+            if cfg.games.step_aside && (win || tab) {
+                l.more("games", tr("What keeps working"), |l| {
+                    if win {
+                        l.fact(Mark::Sign(g::KEYBOARD), tr("The Windows key still opens Start."));
+                    }
+                    if tab {
+                        l.fact(Mark::Sign(g::WINDOW), tr("Alt+Tab still shows your windows."));
+                    }
+                });
+            }
             l.section(tr("After a restart"));
             l.toggle(tr("Remember what is open"), tr("The bar then offers to open it again. Nothing leaves this PC"), cfg.resume.on, |c| c.resume.on ^= true);
             if cfg.resume.on {
@@ -747,6 +770,13 @@ fn rows(l: &mut List, p: Page) {
             // Whoever took the widget away can still disconnect.
             if st.anywhere(Island::Discord) || !cfg.bar.discord.is_empty() {
                 super::company::row(l);
+            }
+            if st.anywhere(Island::Music) {
+                l.pick(
+                    tr("Music, when nothing plays"),
+                    &if cfg.music.idle == Idle::Button { tr("One click opens {}").replace("{}", &st.source_name()) } else { String::new() },
+                    picks!(cfg.music.idle, music.idle; tr("A button") => Idle::Button, tr("Nothing") => Idle::Nothing),
+                );
             }
             if st.anywhere(Island::Music) && st.music.link == smooth_core::music::Link::On {
                 l.pick(
@@ -906,6 +936,7 @@ fn rows(l: &mut List, p: Page) {
                 ("Ctrl + Win + Alt + 1…9", tr("Open a workspace")),
                 ("Ctrl + Win + Alt + 0", tr("All workspaces")),
                 ("Alt + Tab", tr("Switch windows")),
+                ("Alt + Tab, W", tr("Close the chosen window")),
                 ("Ctrl + Alt + Tab", tr("Keep all windows in view, then choose")),
                 ("Ctrl + Enter", tr("Open a result as administrator")),
                 ("Esc", tr("Close")),
@@ -1051,6 +1082,9 @@ fn rows(l: &mut List, p: Page) {
                 l.fact(Mark::Sign(g::BELL), tr("Notifications are only read when you want to see them here, and login codes are forgotten when ButterSmooth closes, unless you pin one."));
                 l.fact(Mark::Sign(g::KEY), tr("The passwords of your mailboxes and the key to Spotify are kept by Windows Credential Manager, not in the folder."));
             });
+            if st.packaged {
+                l.button(tr("Privacy policy"), tr("The same in full, on our website"), tr("Open"), Act::Url(PRIVACY.into()));
+            }
             l.section(tr("What uses the internet"));
             online(l);
         }
@@ -1061,6 +1095,7 @@ fn rows(l: &mut List, p: Page) {
             let title = format!("{} {}", tr("Version"), Version::own());
             let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
             match (&u.stage, u.newer()) {
+                _ if st.packaged => l.button(&title, tr("The Microsoft Store brings new versions"), tr("Open the Store"), Act::Url(package::UPDATES.into())),
                 (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
                 (Stage::Held, _) => l.button(&title, tr("The update is ready"), tr("Restart the bar"), Act::Packet),
                 (_, Some(r)) => l.button(&title, &tr("Version {} is available").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
@@ -1072,7 +1107,9 @@ fn rows(l: &mut List, p: Page) {
             if u.newer().is_none() && !u.papers.is_empty() {
                 l.button(tr("What this version has brought"), "", tr("See what is new"), Act::Open(What::Update));
             }
-            l.toggle(tr("Look for new versions automatically"), tr("They are only installed when you agree"), cfg.general.updates, |c| c.general.updates ^= true);
+            if !st.packaged {
+                l.toggle(tr("Look for new versions automatically"), tr("They are only installed when you agree"), cfg.general.updates, |c| c.general.updates ^= true);
+            }
             l.toggle(tr("The packet may speak"), tr("Three times at most for each version, and then it is quiet"), cfg.general.packet_talks, |c| c.general.packet_talks ^= true);
             l.button(tr("Report a bug"), tr("You write it here, and send it yourself on GitHub"), tr("Write a report"), Act::Report(Reporting::Start));
             l.section(tr("The project"));
@@ -1090,6 +1127,8 @@ fn rows(l: &mut List, p: Page) {
     }
 }
 
+/// The Store wants it to be found in the program too.
+const PRIVACY: &str = "https://buttersmooth.app/privacy";
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
@@ -1100,13 +1139,17 @@ fn online(l: &mut List) {
     let is = |on: bool| (if on { tr("On") } else { tr("Off") }, on);
     let mails = cfg.mail.accounts.iter().any(|a| a.enabled);
     let limits = cfg.ai.sources.iter().any(|s| s.starts_with("https://"));
-    l.service(Mark::Github, "GitHub", tr("New versions"), is(cfg.general.updates), Page::About);
+    if !st.packaged {
+        l.service(Mark::Github, "GitHub", tr("New versions"), is(cfg.general.updates), Page::About);
+    }
     l.service(Mark::Sign(g::SUN), "Open-Meteo", tr("Weather"), is(cfg.weather.town.is_some()), Page::Feeds);
     l.service(Mark::Sign(g::CALENDAR), tr("Calendars"), tr("Read from the addresses you add"), is(!cfg.feeds.calendars.is_empty()), Page::Feeds);
     l.service(Mark::Sign(g::PERSON), tr("GitHub profile"), tr("Public contributions"), is(!cfg.feeds.github.is_empty()), Page::Feeds);
     l.service(Mark::Sign(g::MAIL), tr("Mail"), tr("Your last mails and login codes"), is(mails), Page::Mail);
     l.service(Mark::Spotify, "Spotify", tr("Next songs, playlists, search"), is(st.music.link == smooth_core::music::Link::On), Page::Music);
-    l.service(Mark::YoutubeMusic, smooth_core::sites::TUBE, tr("Next songs, playlists, search"), is(cfg.music.tube), Page::Music);
+    if !st.packaged {
+        l.service(Mark::YoutubeMusic, smooth_core::sites::TUBE, tr("Next songs, playlists, search"), is(cfg.music.tube), Page::Music);
+    }
     l.service(Mark::Sign(g::MUSIC), "LRCLIB", tr("Lyrics"), is(cfg.music.lyrics), Page::Music);
     l.service(Mark::Discord, "Discord", tr("Who is in the call"), is(st.company.link == smooth_core::company::Link::On), Page::Bar);
     let asked = Maker::ALL.iter().any(|m| st.chat.ready(&cfg.chat, *m));
@@ -1114,10 +1157,14 @@ fn online(l: &mut List) {
     l.service(Mark::Sign(g::BOLT), tr("AI limits"), tr("Read from the addresses you add"), is(limits), Page::Ai);
     l.service(Mark::Sign(g::SEARCH), tr("Web searches"), engine_name(cfg.search.engine), (tr("Open in your browser"), true), Page::Search);
     l.more("online", tr("Who ButterSmooth asks, and when"), |l| {
-        l.fact(
-            Mark::Github,
-            tr("ButterSmooth asks GitHub for new versions after the start and every six hours, unless you switch that off. It only contacts the other services if you switch them on."),
-        );
+        if l.ui.st.packaged {
+            l.fact(Mark::Sign(g::GLOBE), tr("The Microsoft Store brings new versions, ButterSmooth does not look for them itself. It only contacts these services if you switch them on."));
+        } else {
+            l.fact(
+                Mark::Github,
+                tr("ButterSmooth asks GitHub for new versions after the start and every six hours, unless you switch that off. It only contacts the other services if you switch them on."),
+            );
+        }
         l.fact(Mark::Sign(g::SUN), tr("Open-Meteo gets the name of the town you look for, and then its position every half hour."));
         l.fact(Mark::Sign(g::CALENDAR), tr("Calendars are fetched every half hour, public contributions from GitHub every hour."));
         l.fact(
@@ -1125,7 +1172,9 @@ fn online(l: &mut List) {
             tr("ButterSmooth stays connected to the mailboxes you add, straight to your provider. It reads their last mails and changes something only when you click for it."),
         );
         l.fact(Mark::Spotify, tr("ButterSmooth contacts Spotify only while the music panel is open or the wide Music widget shows the next songs."));
-        l.fact(Mark::YoutubeMusic, tr("ButterSmooth never contacts YouTube Music itself. The extension asks the page you have open in your browser. Only covers are loaded from Google."));
+        if !l.ui.st.packaged {
+            l.fact(Mark::YoutubeMusic, tr("ButterSmooth never contacts YouTube Music itself. The extension asks the page you have open in your browser. Only covers are loaded from Google."));
+        }
         l.fact(Mark::Sign(g::MUSIC), tr("LRCLIB gets the title, artist, album and length of a song when its lyrics are to be shown. The lyrics stay on this PC until you switch them off."));
         l.fact(
             Mark::Discord,
@@ -1183,6 +1232,11 @@ fn assistants(l: &mut List) {
         l.fact(Mark::Sign(g::KEY), tr("Your keys and sign-ins stay on this PC, encrypted by Windows for your account. They only go to the company they are from, and signing out deletes them."));
         l.fact(Mark::Sign(g::CHAT), tr("With OpenRouter your questions go through OpenRouter to the company of the model you chose. Those behind free models may keep them and learn from them. You can restrict that in your settings there."));
         l.fact(Mark::Sign(g::PERSON), tr("A subscription to Claude or Gemini cannot be used here: Anthropic and Google do not allow it in other programs."));
+        if st.packaged {
+            l.fact(Mark::Sign(g::CODE), tr("Some ChatGPT plans need a program from OpenAI. The version from the Store may not fetch it, so with these plans choose OpenRouter or a key of your own."));
+            l.fact(Mark::Sign(g::FLAG), tr("An answer that is dangerous, hurtful or false can be reported with the flag below it."));
+            return l.fact(Mark::Sign(g::SHIELD), tr("Links in an answer only open when you click them, and nothing an answer says is ever run."));
+        }
         l.fact(
             Mark::Sign(g::CODE),
             tr("Some ChatGPT plans need a program from OpenAI, a part of Codex. It is fetched only when you ask for it, checked before it is ever opened, and only runs while it answers. It has no tools and cannot see your files. A Codex of your own is left alone."),

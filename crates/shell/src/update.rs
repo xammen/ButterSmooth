@@ -5,10 +5,10 @@ use crate::jobs::{Link, Msg};
 use crate::{guard, win};
 use smooth_core::release::{self, Memory, Release, Trouble, REPO};
 use smooth_core::store;
-use smooth_platform::contract;
-use smooth_platform::swap::swap;
-use smooth_platform::util::{sha256, thread};
+use smooth_platform::swap::{number, swap};
+use smooth_platform::util::{random, sha256, thread};
 use smooth_platform::web::{self, Leash};
+use smooth_platform::{before, contract};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -63,15 +63,45 @@ fn new(exe: &Path) -> PathBuf {
 fn old(exe: &Path) -> PathBuf {
     exe.with_extension("old.exe")
 }
-/// Once nobody needs them any more.
+/// Once nobody needs them any more. Reading them takes a moment, so not here; one that comes meanwhile is another file and stays.
 pub fn clean() {
-    clean_beside(&exe());
+    let all: Vec<_> = left_beside(&exe()).into_iter().filter_map(|f| Some((number(&f)?, f))).collect();
+    if !all.is_empty() {
+        thread("clean", move || all.iter().filter(|(n, f)| number(f) == Some(*n)).for_each(|(_, f)| discard(f)));
+    }
 }
 pub fn clean_beside(exe: &Path) {
-    for f in [new(exe), old(exe)].into_iter().chain((1..=MANY).map(|n| aside(exe, n))) {
+    left_beside(exe).iter().for_each(|f| discard(f));
+}
+/// What may have been left there, by its name: by this version, or by 0.1.0, which knew all of them but the last kind.
+fn left_beside(exe: &Path) -> Vec<PathBuf> {
+    let known = [new(exe), old(exe)].into_iter().chain((1..=MANY).map(|n| aside(exe, n))).filter(|f| f.exists());
+    let all = exe.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
+    // One that is young may still be on its way to its place.
+    let rests = |e: &std::fs::DirEntry| e.metadata().and_then(|m| m.created()).is_ok_and(|t| t.elapsed().is_ok_and(|t| t > RESTS));
+    known.chain(all.filter(|e| is_setup(exe, &e.path()) && rests(e)).map(|e| e.path())).collect()
+}
+/// A name says little: only what is a version of this program goes. Until 0.2 an empty file lay there while a version was on its way.
+fn discard(f: &Path) {
+    if f.metadata().is_ok_and(|m| m.is_file() && m.len() == 0) || before::ours(f) {
         let _ = std::fs::remove_file(f);
     }
 }
+/// A new name beside the program, for the copy that is about to take its place.
+fn setup(exe: &Path) -> std::io::Result<PathBuf> {
+    let n = random::<8>().map(u64::from_ne_bytes).ok_or(std::io::ErrorKind::Other)?;
+    let to = exe.with_extension(format!("{SETUP}{n:016x}.exe"));
+    // Not over anything that is there, whatever it is called.
+    std::fs::File::create_new(&to).map(|_| to)
+}
+fn is_setup(exe: &Path, f: &Path) -> bool {
+    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let begins = name(&exe.with_extension(SETUP));
+    let n = name(f).strip_prefix(&begins).and_then(|n| n.strip_suffix(".exe")).map(str::to_string);
+    n.is_some_and(|n| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+const SETUP: &str = "setup-";
+const RESTS: Duration = Duration::from_secs(3600);
 /// Where the file of a version goes that is still in use: the guard outlives several of them.
 fn aside(exe: &Path, n: usize) -> PathBuf {
     exe.with_extension(format!("old{n}.exe"))
@@ -125,6 +155,8 @@ fn get_ready(exe: &Path, r: &Release, leash: &Arc<Leash>, say: &dyn Fn(f32)) -> 
     let to = new(exe);
     // What cannot work is said at once, and not after the whole way.
     release::fits(r.size, exe.parent().and_then(smooth_platform::util::free))?;
+    // It is to be another file than the one that may have been left there, see `clean`.
+    let _ = std::fs::remove_file(&to);
     let mut file = std::fs::File::create(&to).map_err(|e| Trouble::of(&e, r.size))?;
     let done = bytes(r, leash, say).and_then(|b| {
         use std::io::Write;
@@ -186,7 +218,7 @@ fn right(b: &[u8], r: &Release) -> bool {
 pub fn forget() {
     thread("update", || {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = std::fs::remove_file(new(&exe()));
+        discard(&new(&exe()));
     });
 }
 
@@ -203,7 +235,7 @@ fn replace(exe: &Path, r: &Release, trial: bool) -> Result<(), Trouble> {
     let (new, old) = (new(exe), old(exe));
     // It may have waited for hours, and anybody could have been at it.
     if !std::fs::read(&new).is_ok_and(|b| right(&b, r)) {
-        let _ = std::fs::remove_file(&new);
+        discard(&new);
         return Err(Trouble::Changed);
     }
     make_room(exe, Duration::from_secs(30));
@@ -223,12 +255,36 @@ fn replace(exe: &Path, r: &Release, trial: bool) -> Result<(), Trouble> {
 /// from that version, and right after an update that version watches over this one.
 fn make_room(exe: &Path, time: Duration) {
     let (old, since) = (old(exe), Instant::now());
-    while std::fs::remove_file(&old).is_err() && old.exists() && since.elapsed() < time {
-        let free = (1..=MANY).map(|n| aside(exe, n)).find(|a| std::fs::remove_file(a).is_ok() || !a.exists());
+    let free = |f: &Path| {
+        discard(f);
+        !f.exists()
+    };
+    while !free(&old) && since.elapsed() < time {
+        // What is none of ours only gets another name.
+        let free = (1..=MANY).map(|n| aside(exe, n)).find(|a| free(a));
         if free.is_none_or(|a| std::fs::rename(&old, a).is_err()) {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
+}
+/// Copy a program to where it is installed, also over one that runs: a bar, its guard, or the carrier a browser keeps for our
+/// extension. If it fails, the one that was there still is.
+pub fn place(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !to.exists() {
+        return std::fs::copy(from, to).map(drop);
+    }
+    let next = setup(to)?;
+    let done = std::fs::copy(from, &next).and_then(|_| {
+        make_room(to, Duration::from_secs(10));
+        swap(to, &next, &old(to))
+    });
+    if done.is_ok() {
+        // What still runs goes later, see `clean`.
+        discard(&old(to));
+    } else {
+        let _ = std::fs::remove_file(next);
+    }
+    done
 }
 /// What a program answers to `--version`, if it does so within a moment.
 fn says(exe: &Path) -> Option<String> {
@@ -259,7 +315,13 @@ fn wait(p: &mut Child, time: Duration) -> Option<bool> {
 /// does not get there the copy that runs just goes on. The one way to restart, whatever for; `args` are its other options.
 /// It returns at once, and works in the copy that is to be replaced as well as in any other process.
 pub fn take_over(exe: &Path, args: &[String]) -> std::io::Result<Child> {
-    Command::new(exe).args([crate::heir::TAKE_OVER, &contract::speaks()]).args(args).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn()
+    successor(exe, args).spawn()
+}
+/// The same, not started yet.
+pub fn successor(exe: &Path, args: &[String]) -> Command {
+    let mut c = Command::new(exe);
+    c.args([crate::heir::TAKE_OVER, &contract::speaks()]).args(args).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0);
+    c
 }
 /// The old program, started under its new name: have the new one take over from the running copy, and put the files back if it ends
 /// badly or never gets anywhere. The running copy is still there then.

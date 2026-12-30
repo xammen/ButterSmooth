@@ -41,6 +41,25 @@ fn pin_key(p: &smooth_core::config::Pin) -> String {
     format!("{PIN}{}|{}", p.uri, p.cover)
 }
 
+/// Where there is music, in the order they are looked for as long as nothing has played yet.
+const PLAYERS: [&str; 10] = ["Spotify", "Apple Music", "Deezer", "TIDAL", "Amazon Music", "Qobuz", "YouTube Music", "foobar2000", "MusicBee", "AIMP"];
+
+impl State {
+    /// The app that leads to music while nothing plays. `None`: the page of YouTube Music.
+    pub fn source(&self) -> Option<String> {
+        let last = &self.cfg.music.source;
+        if last == sites::TUBE {
+            return None;
+        }
+        let there = self.apps.iter().find(|a| !last.is_empty() && a.id == *last);
+        there.or_else(|| PLAYERS.iter().find_map(|p| self.apps.iter().find(|a| a.name.eq_ignore_ascii_case(p)))).map(|a| a.id.clone())
+    }
+    /// What it is called.
+    pub fn source_name(&self) -> String {
+        self.source().map_or_else(|| sites::TUBE.into(), |id| self.app_name(&id))
+    }
+}
+
 impl App {
     fn spotify(&mut self) -> &Spotify {
         self.to.spotify.get_or_insert_with(|| Spotify::start(self.link.post(crate::jobs::Msg::Spotify)))
@@ -103,6 +122,10 @@ impl App {
                     self.heard.is_none().then(|| st.sites.get(&(h.app.into(), h.title.into())).copied()).flatten()
                 });
                 let Some(site) = site else { continue };
+                // The tab speaks for itself, so what is left of its browser is another page.
+                if site == TUBE && st.web_play.is_some() && sites::installed(h.app).is_none() {
+                    continue;
+                }
                 if site == TUBE {
                     found.insert((h.app.to_string(), sites::song(h.title, h.artist).0), site);
                 }
@@ -223,6 +246,34 @@ impl App {
 
     // The panel.
 
+    /// Who plays, for the time when nobody does. A browser is no place for music, except for the page that is one.
+    pub fn note_source(&mut self) {
+        let Some(t) = &self.st.track else { return };
+        let now = if self.st.tube() {
+            sites::TUBE.to_string()
+        } else {
+            let browser = |id: &str| sites::is_browser(&sites::Page { title: "", app: id, exe: id });
+            let Some(id) = self.st.player_app(&t.app).filter(|id| !browser(id) && !browser(&t.app)) else { return };
+            id
+        };
+        if self.st.cfg.music.source != now {
+            self.set(|c| c.music.source = now);
+        }
+    }
+    /// The button in the bar while nothing plays: the lists where there are any, or else whoever played last.
+    pub fn put_music_on(&mut self) {
+        if self.st.music.link == Link::On || self.st.web.link == Link::On {
+            let at = self.keyboard();
+            return self.act(Act::Toggle(What::Player), at);
+        }
+        match self.st.source() {
+            Some(id) => self.show(&id),
+            None => {
+                let at = self.keyboard();
+                self.act(Act::Url(sites::HOME.into()), at);
+            }
+        }
+    }
     /// A click on the music in the bar. The panel is about Spotify or YouTube Music; whoever else plays comes to the front
     /// themselves, if they are to be found.
     pub fn raise_player(&mut self) -> bool {
@@ -680,7 +731,18 @@ impl App {
 
     // What it says.
 
+    pub fn tell_spotify(&mut self, a: Ask) {
+        // A test answers by itself.
+        if self.run.hands_off {
+            return;
+        }
+        let client = self.st.cfg.music.spotify.clone();
+        self.spotify().ask(&client, a);
+    }
     pub fn spotify_says(&mut self, e: Event) {
+        if matches!(&e, Event::Answer(a, r) if self.tune_answered(a, r)) {
+            return;
+        }
         self.dirty |= topic::SONGS;
         match e {
             Event::Page(url) => {

@@ -10,6 +10,7 @@ use smooth_compose::Align;
 use smooth_core::config::{Controls, Island, Tile, TILES};
 use smooth_core::i18n::tr;
 use smooth_core::links::Way;
+use smooth_core::tips::Tip;
 use smooth_core::{inner, rect, Rect};
 use smooth_platform::devices::{Device, Kind as Sort, Level, Rough};
 use smooth_platform::power::Mode;
@@ -446,6 +447,10 @@ fn foot(ui: &mut Ui, mut a: Rect) {
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
     foot.cut_right(8.0);
+    // How the battery is doing gives way to it, for this once.
+    if st.tip == Some(Tip::Volume) && crate::tips::line(ui, Tip::Volume, foot, Align::Left).is_some() {
+        return;
+    }
     // The tiles and the list lead to the page about power themselves.
     let leads = !matches!(st.cfg.look.controls, Controls::Tiles | Controls::Ruler);
     ui.begin("state", foot);
@@ -524,6 +529,7 @@ pub fn level(st: &State, ctx: Ctx, s: &Slide, form: Form) -> Option<(f32, char)>
     match s {
         // The pill has no number and no other colour to say that it is muted.
         Slide::Volume => Some((if st.sound.muted && form == Form::Pill { 0.0 } else { st.sound.volume }, volume_glyph(&st.sound))),
+        Slide::Music => st.tuned().map(|t| (t.loud.volume, super::bar::glyph_of(t.loud))),
         Slide::Brightness(m) if *m == ctx.monitor => brightness(st, ctx).map(|s| (s.level, g::SUN)),
         _ => None,
     }
@@ -532,8 +538,10 @@ pub fn level(st: &State, ctx: Ctx, s: &Slide, form: Form) -> Option<(f32, char)>
 /// different, and then nothing has to be painted.
 pub fn steady(st: &State, w: &What) -> Option<u64> {
     let more = match w {
-        What::Quick(_) => mark((st.mixer, mixer::says(st))),
+        What::Quick(_) => mark((st.mixer, mixer::says(st), st.tip)),
         w if *w == crate::trumpet::PANEL => super::trumpet::says(st),
+        // Whoever has the volume, and how loud the computer is, says nothing there.
+        What::Player => return Some(mark(st.tuned().map(|t| (t.holder, t.loud.muted, t.note)))),
         // On the bar the number and the sign change where they are, as long as the number needs no more room.
         What::Island(i @ (Island::System | Island::Status | Island::Trumpet)) => {
             let (s, wide) = (&st.sound, percent(st.sound.volume) == percent(1.0));
@@ -1068,6 +1076,11 @@ pub fn body(ui: &mut Ui, q: Quick) {
                         option(ui, r, home, &d.id, glyph, short(&d.name), d.id == *now, act);
                     }
                 });
+            }
+            if st.tip == Some(Tip::Mixer) {
+                let mut r = rect(a.x, a.y + 9.0, a.w - 4.0, TITLE - 9.0);
+                r.cut_left(ui.p.measure(tr("Apps"), 12.5, 600).ceil() + 24.0);
+                crate::tips::line(ui, Tip::Mixer, r, Align::Right);
             }
             under(ui, &mut a, tr("Apps"));
             let r = a.cut_top(mixer::height(st) + 12.0);

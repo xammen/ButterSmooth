@@ -145,10 +145,28 @@ pub(super) fn draw(l: &mut List) {
             super::tube::start(l);
             l.section(tr("Player"));
             super::layouts::choose_player(l);
+            only(l);
             lyrics(l);
             super::mixer::settings(l);
         }
     }
+}
+/// Who may appear in the widget. What cannot be told apart is not guessed at, so that has to be said.
+fn only(l: &mut List) {
+    let (st, c) = (l.ui.st, l.ui.c);
+    let on = st.cfg.music.only;
+    l.toggle(tr("Only show YouTube Music and Spotify"), tr("No other video or sound ever appears in the Music widget"), on, |c| c.music.only ^= true);
+    if !on || st.cfg.music.tube {
+        return;
+    }
+    l.gap(10.0);
+    if st.packaged {
+        return l.hint(g::PUZZLE, c.accent, tr("The version from the Store can’t tell YouTube Music from the other pages in your browser, so it doesn’t show it."));
+    }
+    l.hint(g::PUZZLE, c.accent, tr("YouTube Music needs its extension for this. Without it, ButterSmooth can’t tell the music from the other pages in your browser, so it doesn’t show it."));
+    l.gap(10.0);
+    l.buttons("only", vec![(Some(g::PUZZLE), tr("Install the extension"), Kind::Normal, Act::Tubing(Tubing::Start))]);
+    l.gap(4.0);
 }
 /// The words of the songs. Whoever switches them on reads who is asked for them.
 fn lyrics(l: &mut List) {

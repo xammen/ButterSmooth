@@ -31,6 +31,38 @@ thread_local!(
     pub static FRONT: std::cell::Cell<Option<isize>> = const { std::cell::Cell::new(None) };
 );
 
+/// For a test that needs a program of its own, as all of those on a pretended desktop do: files, windows and what the process knows
+/// are there only once. Starts this test once more in another process with a new folder, one at a time, and says no here. There it says yes.
+/// `path`: `module_path!()`, `name`: that of the test.
+pub fn alone(path: &str, name: &str) -> bool {
+    std::env::var_os("SMOOTH_HOME").is_some_and(|home| apart(home.as_ref(), path, name))
+}
+/// The same for a test of every day that changes what all others look at, like the language.
+pub fn aside(path: &str, name: &str) -> bool {
+    let home = std::env::temp_dir().join(format!("smooth-aside-{}", std::process::id()));
+    let here = apart(&home, path, name);
+    // Only what this made: the other process has another number.
+    let _ = std::fs::remove_dir_all(home);
+    here
+}
+fn apart(home: &std::path::Path, path: &str, name: &str) -> bool {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let all = format!("{}::{name}", path.split_once("::").map_or(path, |p| p.1));
+    if std::env::var("SMOOTH_ALONE").is_ok_and(|a| a == all) {
+        return true;
+    }
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let home = home.join(name);
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+    c.args(["--exact", &all, "--include-ignored", "--nocapture"]).env("SMOOTH_HOME", &home).env("SMOOTH_GUEST", "1").env("SMOOTH_ALONE", &all);
+    let done = c.output().unwrap();
+    println!("{}", String::from_utf8_lossy(&done.stdout));
+    assert!(done.status.success() && String::from_utf8_lossy(&done.stdout).contains("1 passed"), "{all}\n{}", String::from_utf8_lossy(&done.stderr));
+    false
+}
+
 /// As Windows does it: however often the mouse reports, there is never more than one message waiting.
 static WAITING: AtomicBool = AtomicBool::new(false);
 static MOUSE: AtomicBool = AtomicBool::new(false);
@@ -794,7 +826,7 @@ fn what_a_cut_costs() {
 }
 
 /// The memory of a process that is only its own, in MB, and how many milliseconds of processor it has used.
-fn taken(pid: u32) -> (f64, f64) {
+pub fn taken(pid: u32) -> (f64, f64) {
     use windows::Win32::Foundation::{CloseHandle, FILETIME};
     use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     #[repr(C)]

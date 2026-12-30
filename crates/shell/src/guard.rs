@@ -1,9 +1,10 @@
 //! A second, tiny process that waits for the first one to end. However that happens, the
 //! Windows taskbar comes back. It also keeps the strips of the bar (`keeper.rs`), so it stays when one copy follows another and
 //! then watches over that one.
+use crate::win;
 use smooth_platform::keeper::{self, Keeper};
 use smooth_platform::swap::also_called;
-use smooth_platform::{before, contract, explorer, taskbar, util};
+use smooth_platform::{before, contract, explorer, leaving, package, taskbar, util};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -96,7 +97,7 @@ const IN_A_ROW: u32 = 3;
 /// the next crash would leave them without any taskbar, so there is another at once.
 fn stay_guarded(g: &mut impl Guarded) {
     let mut soon = 0;
-    while soon < IN_A_ROW {
+    while soon < IN_A_ROW && !leaving::is() {
         g.ask();
         let Some(lived) = g.ends() else { return };
         soon = if lived.as_secs() as i64 > STEADY { 0 } else { soon + 1 };
@@ -145,6 +146,8 @@ pub fn watch(pid: u32) {
         keeper::watch(pid);
         return;
     };
+    let time_to_go = leaving::listen();
+    leaving::ear_of_the_guard();
     let mut all: Vec<Watched> = Watched::new(pid).into_iter().collect();
     // Holds almost nothing in memory while it waits.
     let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
@@ -157,12 +160,31 @@ pub fn watch(pid: u32) {
             }
             continue;
         }
-        let ends: Vec<HANDLE> = all.iter().map(|w| w.process).collect();
+        let ends: Vec<HANDLE> = all.iter().map(|w| w.process).chain(time_to_go).collect();
         if let Some(n) = k.wait(&ends, None) {
+            if n == all.len() {
+                return go(&k, all);
+            }
             // While one copy takes over from another there are two, and the taskbar is left alone as long as one lives.
             last = Some(all.remove(n));
         }
     }
+}
+/// So long a bar has to end by itself. Windows waits for all of them before the package is gone.
+const TO_END: Duration = Duration::from_secs(5);
+/// The package is being removed, or is to end for an update. The taskbar comes back now, and once more should a bar have hidden it in this very
+/// moment. Then nobody of ours stays.
+fn go(k: &Keeper, mut all: Vec<Watched>) {
+    leaving::give_back(Duration::from_secs(3));
+    let since = Instant::now();
+    while !all.is_empty() && since.elapsed() < TO_END {
+        all.extend(k.take().into_iter().filter_map(Watched::new));
+        let ends: Vec<HANDLE> = all.iter().map(|w| w.process).collect();
+        if let Some(n) = k.wait(&ends, Some(Duration::from_millis(100))) {
+            all.remove(n);
+        }
+    }
+    leaving::give_back(Duration::from_secs(3));
 }
 /// Nobody is left. Does another copy follow, and does it want this guard? If not, everything is given back.
 /// `row`: how many have crashed one after the other.
@@ -170,7 +192,7 @@ fn followed(k: &Keeper, last: Option<Watched>, row: &mut u32) -> bool {
     let (code, lived) = last.as_ref().map_or((0, 0), Watched::end);
     *row = crashes(*row, code, lived);
     crate::report::stopped(code);
-    if let Some(patience) = after(code, lived).filter(|_| *row < MANY) {
+    if let Some(patience) = after(code, lived).filter(|_| *row < MANY && !leaving::is()) {
         // Another copy comes at once, and finds everything as it was: no taskbar in between, and no window moves.
         if code != RELIEVED {
             if let Some(exe) = last.and_then(|w| w.exe.clone()).or_else(|| std::env::current_exe().ok()) {
@@ -246,8 +268,9 @@ impl World for Windows<'_> {
     fn wait(&self, seconds: u64) {
         let since = Instant::now();
         // Whatever Explorer has to say in the meantime is heard.
-        while let Some(left) = Duration::from_secs(seconds).checked_sub(since.elapsed()).filter(|_| !self.0.asked()) {
-            self.0.wait(&[], Some(left));
+        let time_to_go: Vec<HANDLE> = leaving::listen().into_iter().collect();
+        while let Some(left) = Duration::from_secs(seconds).checked_sub(since.elapsed()).filter(|_| !self.0.asked() && !leaving::is()) {
+            self.0.wait(&time_to_go, Some(left));
         }
     }
 }
@@ -311,17 +334,32 @@ pub fn sees_to_it(lived: Duration) -> bool {
 fn name() -> HSTRING {
     HSTRING::from(format!("Local\\ButterSmooth-{:016x}", fingerprint()))
 }
-/// Ours, and the one from before 0.1.0: a copy of that time and one of today are never there at once.
-fn names() -> [HSTRING; 2] {
-    [name(), before::lock().into()]
+/// Ours, and the one from before 0.1.0: a copy of that time and one of today are never there at once. A package has that of the version
+/// beside it as well: none of them starts while it runs.
+fn names() -> Vec<HSTRING> {
+    [name(), before::lock().into()].into_iter().chain(neighbour()).collect()
+}
+fn neighbour() -> Option<HSTRING> {
+    package::neighbour().map(|d| format!("Local\\ButterSmooth-{:016x}", keeper::fingerprint_of(&d)).into())
+}
+/// The version beside this package runs. Asked only while no copy of the package does, which would hold its lock.
+pub fn neighbour_runs() -> bool {
+    neighbour().is_some_and(|n| is_held(&n)) || win::earlier()
+}
+fn is_held(n: &HSTRING) -> bool {
+    unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, n).map(|m| CloseHandle(m)).is_ok() }
+}
+/// Another copy with our data.
+pub fn taken() -> bool {
+    is_held(&name())
 }
 fn running() -> bool {
-    names().iter().any(|n| unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, n).map(|m| CloseHandle(m)).is_ok() })
+    names().iter().any(is_held)
 }
-/// `true` when this is the only instance using this data folder.
-pub fn alone() -> bool {
+/// `true` when this is the only instance using this data folder. `aside`: the version beside this package goes on.
+pub fn alone(aside: bool) -> bool {
     let mut held = vec![];
-    for n in names() {
+    for n in if aside { vec![name()] } else { names() } {
         unsafe {
             let m = CreateMutexW(None, false, &n);
             let taken = GetLastError() == ERROR_ALREADY_EXISTS;

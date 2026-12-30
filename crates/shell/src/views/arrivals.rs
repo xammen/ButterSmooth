@@ -8,6 +8,7 @@ use smooth_compose::{Align, TextStyle};
 use smooth_core::arrivals::{kind, plain, shorten, Arrival, Face, PAD, ROW};
 use smooth_core::i18n::{plural, tr};
 use smooth_core::progress::Kind;
+use smooth_core::tips::Tip;
 use smooth_core::{inner, rect, Rect};
 
 /// The parcel itself, in the middle of its place in the bar. The lines over it go as far.
@@ -154,6 +155,10 @@ fn on_its_way(ui: &mut Ui, r: Rect, w: &Way, runs: bool) {
 /// One of the others.
 pub fn draw(ui: &mut Ui, id: u64) {
     let all = ui.p.area();
+    if id == 0 {
+        crate::tips::line(ui, Tip::Take, all.inset(PAD + INSET, 0.0), Align::Left);
+        return;
+    }
     let Some(a) = ui.st.arrivals.shelf.get(id) else { return };
     let g = rect(all.x + PAD, all.y, all.w - 2.0 * PAD, all.h);
     let s = ui.spot(all, &format!("{}, {}", plain(&a.name), about(a)), round(ui.st), opens(a));

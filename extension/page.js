@@ -335,11 +335,97 @@
     const s = JSON.stringify(m);
     if (s !== last) { last = s; say(m); }
   }
+  // How loud its player is, said on its own: a finger on the volume is no reason to tell the queue again.
+  let lastLoud = '';
+  function tellLoud() {
+    const m = attempt(() => ({ t: 'loud', v: player().getVolume(), m: player().isMuted() === true }));
+    const s = JSON.stringify(m);
+    if (m && s !== lastLoud) { lastLoud = s; say(m); }
+  }
+  // What its player does, also said on its own. What the browser tells Windows may be about any other page, so ButterSmooth goes by
+  // this. It is told when something changes; while a song plays, everybody can count along.
+  let lastPlay = '', told = null, on = false, fresh = 0, slow = 0;
+  const number = (f, other = 0) => { const n = attempt(f, other); return Number.isFinite(n) ? n : other; };
+  function sung() {
+    const s = attempt(() => queued(current()));
+    if (s) return s;
+    // Something that is not in the queue.
+    const v = attempt(() => player().getVideoData());
+    if (!v?.video_id || !v.title) return null;
+    const art = [...navigator.mediaSession?.metadata?.artwork ?? []].at(-1)?.src;
+    return { id: v.video_id, name: v.title, by: v.author ? [{ name: v.author }] : [], cover: art ?? `https://i.ytimg.com/vi/${v.video_id}/hq720.jpg` };
+  }
+  // While it shows an advertisement its player says nothing of itself, only that it is one.
+  const advert = () => attempt(() => player().classList.contains('ad-showing'), false);
+  function playing(sure) {
+    const p = player();
+    if (advert()) {
+      clearTimeout(slow);
+      slow = 0;
+      const v = attempt(() => p.querySelector('video'));
+      // One that is over makes room for the next one, or for the song.
+      return on = !!v && (!v.paused || v.ended);
+    }
+    const now = attempt(() => p.getPlayerState()) ?? state()?.player?.playerState;
+    if (now === 1) on = true;
+    else if (now === 2) on = false;
+    else if (on && now !== 3) {
+      // Between two songs it does nothing for a moment. If that lasts, it has stopped.
+      if (sure === 'late') on = false;
+      else if (!slow) slow = setTimeout(() => { slow = 0; tellPlay('late'); }, 5000);
+    }
+    return on;
+  }
+  function play_now(sure) {
+    const p = player(), song = sung();
+    if (!song) return { t: 'play', song: null };
+    const other = song.id !== told?.id;
+    // The queue is at the next song before the player is. Until that one says something, it is at its beginning.
+    if (other && told) fresh = Date.now() + 3000;
+    const early = Date.now() < fresh, ad = advert();
+    const { artist: by, title } = navigator.mediaSession?.metadata ?? {};
+    const live = attempt(() => p.getVideoData().isLive === true, false);
+    const long = early || ad ? song.lasts || 0 : number(() => p.getDuration());
+    const q = state()?.queue, items = q?.items?.length ?? 0;
+    return {
+      t: 'play', song, title, by, on: playing(sure), at: early || ad ? 0 : number(() => p.getCurrentTime()), when: Date.now(), long, live,
+      rate: number(() => p.getPlaybackRate(), 1) || 1, back: true, next: place(q) + 1 < items || q?.repeatMode === 'ALL' || !!q?.automixItems?.length, seek: !live && !ad && long > 0,
+    };
+  }
+  function tellPlay(sure) {
+    const m = attempt(() => play_now(sure));
+    if (!m || state()?.queue.items.length === 0 && m.song === null && attempt(() => player().getVideoData().video_id)) return;
+    const { at, when, ...rest } = m, s = JSON.stringify(rest);
+    const due = told && told.at + (told.on ? (when - told.when) / 1000 * told.rate : 0);
+    if (s === lastPlay && Math.abs(due - at) < 0.25) return;
+    lastPlay = s;
+    told = { id: m.song?.id, on: m.on, at, when, rate: m.rate };
+    say(m);
+  }
+  const arrived = () => { fresh = 0; soon(); };
+  // After something was asked of it: what came of it, also if that is nothing.
+  let checks = 0;
+  const check = () => { clearTimeout(checks); checks = setTimeout(() => { lastPlay = ''; tellPlay(); }, 700); };
+  const act = (method, button, ...with_) => {
+    const p = player(), b = button && $(`ytmusic-player-bar ${button}`);
+    check();
+    if (b) b.click();
+    else if (typeof p?.[method] === 'function') p[method](...with_);
+    else throw no('odd');
+  };
+
+  const loud = ({ v, m }) => {
+    const p = player();
+    if (typeof p?.setVolume !== 'function' || !Number.isFinite(v)) throw no('odd');
+    p.setVolume(Math.min(100, Math.max(0, v)));
+    m ? p.mute() : p.unMute();
+    tellLoud();
+  };
   let due = false;
   const soon = () => {
     if (due) return;
     due = true;
-    queueMicrotask(() => { due = false; tell(); });
+    queueMicrotask(() => { due = false; tell(); tellPlay(); });
   };
   // Its store speaks for every little thing. Only these are ours.
   let seen = [];
@@ -351,12 +437,16 @@
   };
 
   const DO = {
-    search, page, more, library, play, jump, add, like,
+    search, page, more, library, play, jump, add, like, loud,
     shuffle: () => press('onShuffleButtonClick', '.shuffle'),
     repeat: () => press('onRepeatButtonClick', '.repeat'),
     show: ({ id }) => go({ browseEndpoint: { browseId: id } }),
     watch: m => { most = Math.min(+m.most || 6, 200); tell(); },
-    again: () => { last = ''; tell(); },
+    on: m => act(m.on === true ? 'playVideo' : 'pauseVideo'),
+    next: () => act('nextVideo', '.next-button'),
+    back: () => act('previousVideo', '.previous-button'),
+    seek: ({ at }) => { if (Number.isFinite(at) && at >= 0) act('seekTo', null, at, true); },
+    again: () => { last = lastLoud = lastPlay = ''; tell(); tellPlay(); tellLoud(); },
   };
   document.addEventListener('buttersmooth-ask', async e => {
     const m = attempt(() => JSON.parse(e.detail));
@@ -375,8 +465,12 @@
     const quiet = store().subscribe(look);
     signal.addEventListener('abort', () => attempt(quiet));
     // What it tells Windows follows a little after its queue.
-    for (const what of ['playing', 'pause', 'loadedmetadata']) document.addEventListener(what, soon, { capture: true, signal });
+    for (const what of ['pause', 'seeked', 'ratechange', 'durationchange', 'ended']) document.addEventListener(what, soon, { capture: true, signal });
+    for (const what of ['playing', 'loadedmetadata']) document.addEventListener(what, arrived, { capture: true, signal });
+    signal.addEventListener('abort', () => [slow, checks].forEach(clearTimeout));
+    document.addEventListener('volumechange', () => queueMicrotask(tellLoud), { capture: true, signal });
     look();
+    tellLoud();
     return true;
   };
   if (!begin()) {

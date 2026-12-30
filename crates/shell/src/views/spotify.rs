@@ -39,9 +39,9 @@ const COVER_BIG: f32 = 104.0;
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     match (st.mini, st.songs().link) {
         (false, _) if st.large => super::player::size(st, ctx),
-        (false, _) => home::PLAYER,
+        (false, _) => (home::PLAYER.0, home::PLAYER.1 + super::tune::last(st)),
         (_, Link::On) => (W, 600f32.min(ctx.h - 24.0)),
-        _ => (W, 348.0),
+        _ => (W, 348.0 + super::tune::high(st)),
     }
 }
 pub fn key(st: &State) -> (String, String) {
@@ -64,7 +64,7 @@ fn fault(f: Fault, web: bool) -> (&'static str, String) {
     let (title, text) = match f {
         Fault::Offline => (tr("No connection"), tr("Check your internet connection, then try again.")),
         Fault::Premium => (tr("This needs Spotify Premium"), tr("Without it Spotify lets no other program choose the music. The buttons in the bar work all the same.")),
-        Fault::Refused => (tr("Spotify does not allow this"), tr("It needs Premium. Is the app somebody else's? Then they have to add your account in their dashboard, under “User Management”.")),
+        Fault::Refused => (tr("Spotify does not allow this"), tr("Whoever made the app needs Spotify Premium. If you have only just got it, it can take a few hours. If the app is somebody else's, they also have to add your account in their dashboard, under “User Management”.")),
         Fault::NoDevice => (tr("Spotify is not playing"), tr("Start any song in Spotify, then try again here.")),
         Fault::Gone => (tr("Not there any more"), tr("Spotify cannot find it. It may have been removed.")),
         Fault::Busy(s) => return (tr("Spotify asks you to wait a moment"), tr("ButterSmooth sent too many requests at once. You can go on in {}.").replace("{}", &span(s))),
@@ -381,6 +381,8 @@ pub fn draw(ui: &mut Ui) {
     head(ui, a.cut_top(56.0));
     a.cut_top(14.0);
     let foot = a.cut_bottom(30.0);
+    let row = a.cut_bottom(super::tune::high(st));
+    super::tune::row(ui, row);
     a.cut_bottom(12.0);
     footer(ui, foot);
     if st.songs().link != Link::On {
@@ -1081,7 +1083,13 @@ pub fn head(ui: &mut Ui, mut a: Rect) {
         }
         (None, Some(t)) => {
             match &st.cover {
-                Some(k) => ui.part("cover", r, |ui| if k.1.w == k.1.h { ui.p.image(&k.1, r, CORNER, 1.0) } else { ui.p.image_fit(&k.1, r, 1.0) }),
+                Some(k) => ui.part("cover", r, |ui| {
+                    if k.1.w != k.1.h {
+                        return ui.p.image_fit(&k.1, r, 1.0);
+                    }
+                    ui.solid();
+                    ui.p.image(&k.1, r, CORNER, 1.0);
+                }),
                 None => art(ui, None, r, g::MUSIC),
             }
             (t.title.as_str(), t.artist.as_str())

@@ -27,6 +27,10 @@ pub struct Page<'a> {
 const CRX: (&str, &str) = ("_crx_cinhi", "knlkffjgod");
 /// The site behind the id of an app: Edge names the address, the others a number that follows from it.
 pub fn installed(app: &str) -> Option<&'static str> {
+    // A tab that speaks for itself, by way of our extension.
+    if app == TUBE {
+        return Some(TUBE);
+    }
     let app = app.to_ascii_lowercase();
     let own = app.starts_with("music.youtube.com-") || app.split('.').any(|p| p.starts_with(CRX.0) && p.ends_with(CRX.1));
     own.then_some(TUBE)
@@ -64,6 +68,18 @@ pub fn site(title: &str, window: &str) -> Option<&'static str> {
 /// The site a window shows, whatever it plays.
 pub fn shown(p: &Page) -> Option<&'static str> {
     installed(p.app).or_else(|| signed(p.title)).or_else(|| (spaced(p.title).starts_with(TUBE) && ask::browser(p.exe)).then_some(TUBE))
+}
+
+/// Whether a title is that of the page of YouTube Music: what a browser says as long as the page has not named its song.
+pub fn names_tube(title: &str) -> bool {
+    let title = spaced(title);
+    let title = title.trim();
+    title == TUBE || title.strip_suffix(TUBE).is_some_and(|t| SEAMS.iter().any(|s| t.ends_with(s)))
+}
+/// In its queue the page adds who else sings, and tells the browser only the name.
+pub fn same_song(a: &str, b: &str) -> bool {
+    let name = |s: &str| s.split(['(', '[']).map(str::trim).find(|p| !p.is_empty()).unwrap_or_default().to_lowercase();
+    name(a) == name(b)
 }
 
 /// How well the name of a tab fits: 2 if it plays `title`, 1 if it is that site.

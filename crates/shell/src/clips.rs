@@ -22,6 +22,7 @@ use smooth_core::i18n::{plural, tr};
 use smooth_core::rect;
 use smooth_core::secret;
 use smooth_core::stash::{is_far, is_shot, Picture, Sort, Source, StashKind};
+use smooth_core::tips::Tip;
 use smooth_platform::image::Pixels;
 use smooth_platform::ocr::Failed;
 use smooth_platform::{apps, clipboard, keys, util, wins};
@@ -530,6 +531,9 @@ impl App {
         self.st.closer &= self.st.picked.is_empty();
         self.dirty |= topic::LISTS | topic::VIEW;
         let n = self.st.picked.len() as u64;
+        if n > 1 {
+            self.tip_known(Tip::Several);
+        }
         if n > 0 {
             crate::uia::announce(self, &plural(n, "selected item", "selected items"));
         }
@@ -680,6 +684,9 @@ impl App {
     /// Copy it, go back to the window the user was in, and press Ctrl+V there.
     pub fn paste(&mut self, id: u64) {
         let Some((k, private)) = self.st.stash.get(id).map(|i| (i.kind.clone(), i.private())) else { return };
+        if matches!(k, StashKind::Text(_)) {
+            self.tip_counts(Tip::Several, "");
+        }
         self.paste_kind(k, private);
     }
     fn paste_kind(&mut self, k: StashKind, private: bool) {

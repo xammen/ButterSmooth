@@ -15,7 +15,7 @@ mod film;
 mod flaps;
 mod ring;
 mod rolls;
-mod round;
+pub mod round;
 mod strip;
 mod tracks;
 mod words;
@@ -44,6 +44,8 @@ pub struct Says {
     pub day: (String, String),
     /// "week" and which one.
     pub week: (String, String),
+    /// In the corner that is free: how to get another face.
+    pub tip: Option<(String, String)>,
     /// "AM" or "PM", where hours are counted that way.
     pub half: Option<String>,
     /// The way the sun is on, for the face that shows it.
@@ -321,6 +323,12 @@ fn time_of_day() -> Moment {
 thread_local! {
     /// Films choose what time it is.
     static SHIFT: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+/// For everything that is alive in a film it is so many seconds after midnight now.
+#[cfg(test)]
+pub fn pretend(time: f64) {
+    let (local, ms) = smooth_platform::util::local_exact();
+    SHIFT.set(time - (local.rem_euclid(86400) as f64 + ms as f64 / 1000.0));
 }
 /// Where a number has to be on its way around so that it only ever says whole seconds: the hand of a minute goes on every
 /// second, the one of an hour or a day with it every minute.

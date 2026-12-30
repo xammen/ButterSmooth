@@ -1,0 +1,77 @@
+# A proposal, switched off: GitHub only runs what lies in .github/workflows, and this does not. To use it, move it there.
+#
+# Somebody starts it by hand under Actions, once the release is out, looked at and in `packaging` (`node tools/packages.mjs x.y.z`,
+# committed). It never runs by itself, so a release that has to be taken back does not go to the stores first.
+#
+# It needs two secrets, in an environment called `packages` that asks the author for approval (Settings, Environments):
+#   CHOCO_API_KEY         from https://community.chocolatey.org/account
+#   WINGET_GITHUB_TOKEN   a classic token with `public_repo` and nothing else, which is what wingetcreate asks for
+name: publish packages
+on:
+  workflow_dispatch:
+    inputs:
+      chocolatey: { type: boolean, default: true, description: Send it to Chocolatey }
+      winget: { type: boolean, default: true, description: Open a pull request at winget-pkgs }
+
+permissions:
+  contents: read
+
+concurrency: publish-packages
+
+jobs:
+  # No secrets here: this fetches the release and compares.
+  look:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.look.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: look
+        shell: bash
+        run: |
+          v=$(sed -n 's/^PackageVersion: //p' packaging/winget/xammen.ButterSmooth.yaml)
+          node tools/packages.mjs "$v"
+          git diff --exit-code -- packaging
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  chocolatey:
+    needs: look
+    if: inputs.chocolatey
+    runs-on: windows-latest
+    environment: packages
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: choco pack packaging\chocolatey\buttersmooth.nuspec --output-directory out
+        shell: pwsh
+      - name: Send it
+        shell: pwsh
+        env:
+          KEY: ${{ secrets.CHOCO_API_KEY }}
+          VERSION: ${{ needs.look.outputs.version }}
+        run: choco push "out\buttersmooth.$env:VERSION.nupkg" --source https://push.chocolatey.org/ --api-key $env:KEY
+
+  winget:
+    needs: look
+    if: inputs.winget
+    runs-on: windows-latest
+    environment: packages
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fetch wingetcreate, this version and no other
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/microsoft/winget-create/releases/download/v1.28.1.0/wingetcreate.exe -OutFile wingetcreate.exe
+          if ((Get-FileHash wingetcreate.exe).Hash -ne '63D980BA79E97042395BD6EB5992C2DB9E01E9E7A8A22958A95C288F27310413') { throw 'another file' }
+      - name: Open the pull request
+        shell: pwsh
+        env:
+          # wingetcreate reads it from here, so it is in no command line.
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
+          VERSION: ${{ needs.look.outputs.version }}
+        run: .\wingetcreate.exe submit --no-open --prtitle "xammen.ButterSmooth version $env:VERSION" packaging\winget

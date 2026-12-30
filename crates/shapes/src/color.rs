@@ -34,6 +34,19 @@ impl Color {
         let (a, b) = (self.luminance(), o.luminance());
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
+    /// How different two colours look, light and hue together (OKLab): 0 the same, 1 black and white. Below 0.1 a shape in one of them gets
+    /// lost on the other.
+    pub fn apart(self, o: Color) -> f32 {
+        let of = |c: Color| {
+            let [r, g, b] = [c.r, c.g, c.b].map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
+            let l = (0.41222147 * r + 0.53633254 * g + 0.05144599 * b).cbrt();
+            let m = (0.2119035 * r + 0.6806995 * g + 0.10739696 * b).cbrt();
+            let s = (0.08830246 * r + 0.28171884 * g + 0.6299787 * b).cbrt();
+            [0.21045426 * l + 0.7936178 * m - 0.00407205 * s, 1.9779985 * l - 2.4285922 * m + 0.4505937 * s, 0.02590404 * l + 0.78277177 * m - 0.80867577 * s]
+        };
+        let (a, b) = (of(self), of(o));
+        (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
+    }
     pub fn hsl(self) -> (f32, f32, f32) {
         let (mx, mn) = (self.r.max(self.g).max(self.b), self.r.min(self.g).min(self.b));
         let (l, d) = ((mx + mn) / 2.0, mx - mn);

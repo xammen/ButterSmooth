@@ -281,7 +281,9 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.ground = Some(tile(EDGE, a.w - 2.0 * EDGE, a.h));
         s.alt = Act::Open(What::Menu(Menu::Bar(Some(i))));
         s.detail = detail(st, i);
-        if i == Island::Music {
+        if i == Island::Music && st.puts_on() {
+            s.tip = Some(st.source_name());
+        } else if i == Island::Music {
             // Nothing lights up behind it. Its cover comes towards the pointer instead, as the others do.
             (s.glow, s.pic) = (None, Some(song_key(st)));
             if is_wide(st, ctx) {
@@ -296,7 +298,8 @@ pub fn draw(ui: &mut Ui, i: Island) {
             Island::ShowDesktop | Island::Clips => Some(s.label.clone()),
             Island::Keyboard => Some(s.detail.clone()),
             Island::Chat => Some(if s.detail.is_empty() { s.label.clone() } else { s.detail.clone() }),
-            Island::Music | Island::Wallpaper => None,
+            Island::Music => s.tip.take(),
+            Island::Wallpaper => None,
             // What is wrong has no words on it as long as there is mail to show.
             Island::Mail if mail_trouble(st).is_some() => Some(format!("{}: {}", s.label, s.detail)),
             // And neither has the mailbox a mail came to.
@@ -605,6 +608,7 @@ fn trumpet(f: &mut Flow, st: &State, ctx: Ctx) {
 fn whole(st: &State, i: Island) -> Option<(String, Act)> {
     let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i))));
     match i {
+        Island::Music if st.puts_on() => Some((tr("Put on some music").into(), Act::PutOn)),
         Island::Music => st.track.as_ref().map(|t| (format!("{} – {}", t.title, t.artist), Act::Toggle(What::Player))),
         Island::Memory => w("Memory"),
         Island::Cpu => w("Processor"),
@@ -715,6 +719,9 @@ pub fn tells(st: &State, w: &What, act: &Act) -> Option<String> {
     }
 }
 pub fn volume_glyph(s: &smooth_platform::audio::Sound) -> char {
+    glyph_of(smooth_core::mixer::Loud { volume: s.volume, muted: s.muted })
+}
+pub fn glyph_of(s: smooth_core::mixer::Loud) -> char {
     match (s.volume * 100.0) as u32 {
         _ if s.muted => g::MUTE,
         0 => g::VOLUME[0],
@@ -1326,6 +1333,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         start(f, st, ctx);
     }
     let n = tasks.len().min(ctx.apps);
+    let own = st.tasks_on(st.main);
     for t in &tasks[..n] {
         f.add(slot, |ui, r| {
             let name = st.app_name(&t.id);
@@ -1333,7 +1341,9 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let s = ui.spot(r.center(slot - 4.0, LIT), &app_said(st, t), round, Act::App(t.id.clone()));
             (s.ground, s.bare) = (Some(lit), true);
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
-            s.tip = st.cfg.bar.labels.then(|| name.clone());
+            // The key of the first ten, as Win+V stands with the clipboard. They are counted along the main screen.
+            let key = own.iter().position(|o| o.id == t.id).filter(|n| *n < 10 && st.cfg.general.win_key).map(|n| format!("  Win+{}", (n + 1) % 10));
+            s.tip = st.cfg.bar.labels.then(|| name.clone() + &key.unwrap_or_default());
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
             let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 1.0, icon, icon);
@@ -1777,7 +1787,7 @@ fn press_of(st: &State, t: &smooth_platform::media::Track, tint: Color, role: co
 /// They answer a little around themselves too; what lights up and has the keyboard is as large as ever.
 fn press_keys(ui: &mut Ui, at: &[(Rect, controls::Role)], keys: &[(Rect, Press)]) {
     for (reach, (r, k)) in controls::reach(at).into_iter().zip(keys) {
-        let s = ui.spot(reach, k.label, soft(r.h), Act::Media(k.cmd));
+        let s = ui.spot(reach, k.label, soft(r.h), Act::Media(k.cmd.clone()));
         (s.ground, s.pic) = (Some(*r), Some(k.name.into()));
     }
 }
@@ -1845,6 +1855,21 @@ fn music(f: &mut Flow, st: &State, ctx: Ctx) {
             f.gap(8.0);
             f.text(tr("Music"), 13.0, 600, f.c.dim);
             f.gap(18.0);
+        } else if st.puts_on() {
+            f.gap(AIR);
+            match st.source() {
+                // Nobody knows yet who it will be.
+                None if st.cfg.music.source.is_empty() => f.icon(g::MUSIC, 15.0, f.c.dim),
+                from => {
+                    let icon = IconRef::App(from.unwrap_or_else(|| crate::icons::TUBE.into()));
+                    f.add(18.0, |ui, r| ui.picture(&icon, r.center(18.0, 18.0)));
+                }
+            }
+            if ctx.width(Island::Music) != Width::Compact {
+                f.gap(9.0);
+                f.text(tr("Put on some music"), 13.0, 400, f.c.dim);
+            }
+            f.gap(AIR);
         }
         return;
     };

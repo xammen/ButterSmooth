@@ -3,6 +3,7 @@
 //! ones of each box, and nothing in a mailbox changes unless somebody clicked for it.
 use crate::app::{App, Tick};
 use crate::jobs::{self, Msg};
+use crate::overlay::Slot;
 use crate::state::*;
 use crate::views::mail::{speech, stand, Stand};
 use crate::views::topic;
@@ -12,6 +13,7 @@ use smooth_core::config::{Island, Mailbox};
 use smooth_core::edit::TextBox;
 use smooth_core::guide::{self, Ask, Guide, Proof, Provider, Step, Trouble};
 use smooth_core::i18n::tr;
+use smooth_core::kinds::Kind;
 use smooth_core::letter::{Head, Letter};
 use smooth_core::mail::{self, Action, Order, Place};
 use smooth_core::stash::StashKind;
@@ -39,6 +41,9 @@ const LATE: Duration = Duration::from_millis(1500);
 
 /// What the panel says when a box has not answered.
 pub const SILENT: &str = "One mailbox does not answer: its last mails may be missing";
+/// What was to be put away has stayed where it was.
+const RETURNS: &str = "That did not work: the mail is back in your inbox";
+const STAYS: &str = "That did not work: the mail is still with the spam";
 
 /// What can be asked for in the panel.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +71,12 @@ pub enum Post {
     Trust(String),
     /// Only what was not read yet.
     Unread(bool),
+    /// Only the mails of this sort.
+    Kind(Kind),
+    /// What comes from this address always belongs to the main ones, or no longer.
+    Main(String, bool),
+    /// The one on show is no spam: back to the inbox with it.
+    NotJunk,
     /// Only what came to this mailbox, or all of it.
     Only(Option<String>),
     /// Open or close the place where a mailbox gets another name and colour, and one of the colours.
@@ -96,16 +107,55 @@ pub struct Shelf {
     pub known: bool,
     pub archive: bool,
     pub trash: bool,
+    /// It has a folder with spam, and what is in there if somebody has asked.
+    pub junk: bool,
+    pub spam: Spam,
     /// What is known about codes in them. A message that was not looked into is not in here.
     codes: BTreeMap<u32, Option<String>>,
     /// Those that are being looked into.
     looking: BTreeSet<u32>,
     /// When it was known for certain that this is all.
     pub at: Option<i64>,
+    /// The first one of the list. What is older than that was fetched so that there is enough of each sort.
+    first: u32,
+    /// What stays of that when the list comes the next time.
+    keep: Vec<u32>,
+    /// How many more of each sort nobody has read, further back than what is in here.
+    beyond: [usize; 4],
+    /// The server has said how many there are.
+    counted: bool,
+    /// Of these there is no more to come.
+    pub full: [bool; 4],
+}
+impl Shelf {
+    /// How many of each sort nobody has read, of those that are here.
+    fn unread(&self) -> [usize; 4] {
+        let mut n = [0; 4];
+        for h in self.heads.iter().filter(|h| !h.seen) {
+            if let Some(n) = n.get_mut(h.kind.index()) {
+                *n += 1;
+            }
+        }
+        n
+    }
+}
+/// The folder with the spam of one mailbox. It is only looked into while somebody has it on show.
+#[derive(Default)]
+pub struct Spam {
+    series: u32,
+    pub heads: Vec<Head>,
+    pub known: bool,
+    pub failed: bool,
+    /// Those that are on their way to the inbox.
+    leaving: Vec<Head>,
 }
 pub struct Open {
     pub user: String,
     pub uid: u32,
+    /// What its number belongs to. In another series it is the number of another mail, and nothing is done about that one.
+    pub series: u32,
+    /// It lies with the spam.
+    pub junk: bool,
     pub letter: Option<Letter>,
     pub failed: bool,
     /// Its code was copied.
@@ -115,12 +165,29 @@ pub struct Open {
 pub struct Going {
     user: String,
     uid: u32,
+    series: u32,
     pub place: Place,
+}
+/// What somebody has said about sorting, as it is in the settings.
+#[derive(Clone, Default, PartialEq)]
+pub struct Rules {
+    pub sort: bool,
+    pub count_all: bool,
+    pub main: Vec<String>,
 }
 #[derive(Default)]
 pub struct Postbox {
     pub boxes: BTreeMap<String, Shelf>,
     pub unread: bool,
+    pub rules: Rules,
+    /// The sort of mails that is on show.
+    pub kind: Kind,
+    /// How far the list of each sort was scrolled when another one was chosen.
+    pub places: [f32; 5],
+    /// When the sorting was asked for the last time.
+    sorted: Option<Instant>,
+    /// The time in a picture.
+    pub now: Option<i64>,
     /// The mailbox that is looked at alone, for as long as the panel is open.
     pub only: Option<String>,
     /// The one that is being given another name, in the settings.
@@ -155,26 +222,109 @@ impl Postbox {
     fn hidden(&self, user: &str, uid: u32) -> bool {
         self.going.as_ref().is_some_and(|g| g.uid == uid && g.user == user) || self.away.iter().any(|(u, i)| *i == uid && u == user)
     }
+    /// Copied from the settings.
+    pub fn follow(&mut self, c: &smooth_core::config::Mail) {
+        self.rules = Rules { sort: c.sort, count_all: c.count_all, main: c.main.clone() };
+        if !c.sort {
+            self.kind = Kind::Main;
+            // One list has no holes: what was fetched for a single sort goes.
+            for b in self.boxes.values_mut() {
+                let first = b.first;
+                b.heads.retain(|h| h.uid >= first);
+                (b.beyond, b.full) = Default::default();
+            }
+        }
+    }
     /// All there is, the newest first.
     pub fn all(&self) -> Vec<(&str, &Head)> {
-        let mut v: Vec<_> = self.boxes.iter().flat_map(|(u, b)| b.heads.iter().map(move |h| (u.as_str(), h))).filter(|(u, h)| !self.hidden(u, h.uid)).collect();
+        self.list(|b| &b.heads, |u, h| !self.hidden(u, h.uid) && !self.waits(u, h))
+    }
+    fn list<'a>(&'a self, of: impl Fn(&'a Shelf) -> &'a Vec<Head>, wanted: impl Fn(&str, &Head) -> bool) -> Vec<(&'a str, &'a Head)> {
+        let mut v: Vec<_> = self.boxes.iter().flat_map(|(u, b)| of(b).iter().map(move |h| (u.as_str(), h))).filter(|(u, h)| wanted(u, h)).collect();
         v.sort_by_key(|(u, h)| (std::cmp::Reverse(h.at), *u, std::cmp::Reverse(h.uid)));
         v
     }
-    pub fn shown(&self) -> Vec<(&str, &Head)> {
+    /// The same with what was just put away and can still be brought back.
+    pub fn kept(&self) -> Vec<(&str, &Head)> {
+        self.list(|b| &b.heads, |u, h| !self.away.iter().any(|(a, i)| *i == h.uid && a == u) && !self.waits(u, h))
+    }
+    /// The server is just saying what sort of mail this is. That takes the blink of an eye, and until then it stands nowhere: it would
+    /// go to another list at once. One with a code nobody keeps waiting.
+    fn waits(&self, user: &str, h: &Head) -> bool {
+        self.rules.sort && h.waits && self.code(user, h.uid).is_none()
+    }
+    /// Somebody has said that this address belongs to the main ones.
+    pub fn always_main(&self, address: &str) -> bool {
+        let address = address.to_lowercase();
+        self.rules.main.contains(&address)
+    }
+    /// Among which this one stands. With a code that somebody may be waiting for it is always a main one.
+    pub fn kind_of(&self, user: &str, h: &Head) -> Kind {
+        let awaited = || self.code(user, h.uid).is_some() && worth(h.at, self.now.unwrap_or_else(util::now)) != Worth::Nothing;
+        match h.kind {
+            Kind::Junk => Kind::Junk,
+            _ if !self.rules.sort => Kind::Main,
+            k if k != Kind::Main && !self.always_main(&h.address) && !awaited() => k,
+            _ => Kind::Main,
+        }
+    }
+    /// The sorts there is something to say about: spam only where a mailbox has a folder for it.
+    pub fn kinds(&self) -> Vec<Kind> {
+        let junk = self.boxes.iter().any(|(u, b)| b.junk && self.here(u));
+        Kind::ALL.into_iter().filter(|k| self.rules.sort && (*k != Kind::Junk || junk || self.kind == Kind::Junk)).collect()
+    }
+    /// All of one sort, in the mailboxes that are looked at.
+    fn of(&self, kind: Kind) -> Vec<(&str, &Head)> {
+        if kind == Kind::Junk {
+            return self.list(|b| &b.spam.heads, |u, _| self.here(u));
+        }
         let mut v = self.all();
-        v.retain(|(u, h)| (!self.unread || !h.seen) && self.here(u));
+        v.retain(|(u, h)| self.here(u) && self.kind_of(u, h) == kind);
         v
+    }
+    pub fn shown(&self) -> Vec<(&str, &Head)> {
+        let mut v = self.of(self.kind);
+        // Nobody goes through spam for what they have not read yet.
+        v.retain(|(_, h)| !self.unread || !h.seen || self.kind == Kind::Junk);
+        v
+    }
+    /// How many of this sort nobody has read. Nobody counts spam.
+    pub fn new_of(&self, kind: Kind) -> usize {
+        if kind == Kind::Junk {
+            return 0;
+        }
+        self.of(kind).iter().filter(|(_, h)| !h.seen).count() + self.boxes.iter().filter(|b| self.here(b.0)).map(|b| b.1.beyond[kind.index()]).sum::<usize>()
+    }
+    /// The same for one mailbox, and the sort that is on show.
+    pub fn new_in(&self, user: &str) -> usize {
+        self.all().iter().filter(|(u, h)| !h.seen && *u == user && self.kind_of(u, h) == self.kind).count() + self.boxes.get(user).and_then(|b| b.beyond.get(self.kind.index())).copied().unwrap_or(0)
+    }
+    /// More of the sort that is on show is on its way.
+    pub fn fills(&self) -> bool {
+        self.rules.sort && self.boxes.iter().any(|(u, b)| self.here(u) && b.known && b.full.get(self.kind.index()) == Some(&false))
+    }
+    /// How many more there are in this mailbox that the bar speaks of.
+    fn beyond(&self, b: &Shelf) -> usize {
+        b.beyond.iter().take(if self.rules.count_all { 4 } else { 1 }).sum()
+    }
+    /// The spam of all that are looked at: whether it has come, and whether some of it could not.
+    pub fn spam(&self) -> (bool, bool) {
+        let mut all = self.boxes.iter().filter(|(u, b)| b.junk && self.here(u)).map(|x| &x.1.spam);
+        (all.clone().all(|s| s.known || s.failed), all.any(|s| s.failed))
     }
     /// Is this mailbox among what is looked at?
     pub fn here(&self, user: &str) -> bool {
         self.only.as_ref().is_none_or(|o| o == user)
     }
+    /// What the bar speaks of: the main ones that nobody has read, and the others only if somebody wants that.
+    fn told(&self) -> impl Iterator<Item = (&str, &Head)> {
+        self.all().into_iter().filter(|(u, h)| !h.seen && (self.rules.count_all || self.kind_of(u, h) == Kind::Main))
+    }
     pub fn count(&self) -> usize {
-        self.all().iter().filter(|(_, h)| !h.seen).count()
+        self.told().count() + self.boxes.values().map(|b| self.beyond(b)).sum::<usize>()
     }
     pub fn count_of(&self, user: &str) -> usize {
-        self.all().iter().filter(|(u, h)| !h.seen && *u == user).count()
+        self.told().filter(|(u, _)| *u == user).count() + self.boxes.get(user).map_or(0, |b| self.beyond(b))
     }
     /// For the pictures: all have answered but this one.
     pub fn wait_for(&mut self, user: &str) {
@@ -217,12 +367,26 @@ impl Postbox {
     }
     /// The last one that was not read yet.
     pub fn newest(&self) -> Option<(&str, &Head)> {
-        self.all().into_iter().find(|(_, h)| !h.seen)
+        self.told().next()
     }
     /// The message on show, and the box it is in.
     pub fn reading(&self) -> Option<(&Open, &Head, &Shelf)> {
         let o = self.open.as_ref()?;
-        Some((o, self.head(&o.user, o.uid)?, self.boxes.get(&o.user)?))
+        let shelf = self.boxes.get(&o.user)?;
+        let heads = if o.junk { &shelf.spam.heads } else { &shelf.heads };
+        Some((o, heads.iter().find(|h| h.uid == o.uid)?, shelf))
+    }
+    /// The series of the inbox, or of the folder with the spam, as it was heard last.
+    fn series(&self, user: &str, junk: bool) -> u32 {
+        self.boxes.get(user).map_or(0, |b| if junk { b.spam.series } else { b.series })
+    }
+    /// This message, on show from now on.
+    pub fn opened(&self, user: &str, uid: u32, junk: bool) -> Open {
+        Open { user: user.into(), uid, series: self.series(user, junk), junk, letter: None, failed: false, copied: false }
+    }
+    /// The one on show, if it is where that is said and its number still means it.
+    fn meant(&self, junk: bool) -> Option<&Open> {
+        self.open.as_ref().filter(|o| o.junk == junk && o.series == self.series(&o.user, junk))
     }
     fn seen(&mut self, user: &str, uid: u32, on: bool) {
         if let Some(h) = self.boxes.get_mut(user).and_then(|b| b.heads.iter_mut().find(|h| h.uid == uid)) {
@@ -235,7 +399,14 @@ impl Postbox {
         }
         self.away.retain(|(u, i)| *i != uid || u != user);
         self.going.take_if(|g| g.uid == uid && g.user == user);
-        self.open.take_if(|o| o.uid == uid && o.user == user);
+        self.open.take_if(|o| !o.junk && o.uid == uid && o.user == user);
+    }
+    /// The spam is no longer on show, and nothing of it is kept.
+    fn forget_spam(&mut self) {
+        for b in self.boxes.values_mut() {
+            // Whoever is on their way out of it may still come back.
+            b.spam = Spam { series: b.spam.series, leaving: std::mem::take(&mut b.spam.leaving), ..Default::default() };
+        }
     }
     /// Whoever carried out what was asked for in this box is gone. What was on its way is not known to have arrived, so it is in the
     /// inbox again; the next list says how it really is.
@@ -243,64 +414,162 @@ impl Postbox {
         let n = self.away.len();
         self.away.retain(|a| a.0 != user);
         if self.away.len() < n {
-            self.failed = Some("That did not work: the mail is back in your inbox");
+            self.failed = Some(RETURNS);
         }
         if let Some(o) = self.open.as_mut().filter(|o| o.user == user) {
             o.failed = o.letter.is_none();
         }
         if let Some(b) = self.boxes.get_mut(user) {
             b.looking.clear();
+            // Nobody will say it any more. The list that comes next does.
+            b.heads.iter_mut().for_each(|h| h.waits = false);
+            b.full = [true; 4];
+            b.spam.failed |= !b.spam.known;
         }
     }
     /// Out of the list, for as long as it can be brought back.
     pub fn put(&mut self, user: &str, uid: u32, place: Place) {
-        self.going = Some(Going { user: user.into(), uid, place });
+        self.going = Some(Going { user: user.into(), uid, series: self.series(user, false), place });
+    }
+    /// The one on show is no spam: it leaves, and this is what to ask for. `Err`: the folder has changed since it was opened, so nothing is moved.
+    fn not_junk(&mut self) -> Option<Result<(String, Order), ()>> {
+        let meant = self.meant(true).is_some();
+        let o = self.open.take_if(|o| o.junk)?;
+        let spam = self.boxes.get_mut(&o.user).map(|b| &mut b.spam).filter(|_| meant);
+        let Some((spam, i)) = spam.and_then(|s| s.heads.iter().position(|h| h.uid == o.uid).map(|i| (s, i))) else {
+            self.failed = Some(STAYS);
+            return Some(Err(()));
+        };
+        let head = spam.heads.remove(i);
+        spam.leaving.push(head);
+        Some(Ok((o.user, Order::NotJunk(o.series, o.uid))))
     }
     /// A mailbox has something to say.
     pub fn hear(&mut self, user: &str, a: Action) {
         let b = self.boxes.entry(user.into()).or_default();
         match a {
-            Action::Places(archive, trash) => (b.archive, b.trash) = (archive, trash),
+            Action::Places(archive, trash, junk) => (b.archive, b.trash, b.junk) = (archive, trash, junk),
             Action::List(series, mut heads) => {
                 heads.sort_by_key(|h| std::cmp::Reverse(h.uid));
                 let other = b.known && b.series != series;
                 b.at = Some(util::now());
+                // What lies further back stays if it is still there, so that the list does not shrink and grow again.
+                let keep = std::mem::take(&mut b.keep);
+                b.first = heads.last().map_or(0, |h| h.uid);
+                if other {
+                    (b.beyond, b.full) = Default::default();
+                } else {
+                    heads.extend(b.heads.drain(..).filter(|h| h.uid < b.first && keep.contains(&h.uid)));
+                }
                 b.codes.retain(|uid, _| !other && heads.iter().any(|h| h.uid == *uid));
                 b.looking.retain(|uid| !other && heads.iter().any(|h| h.uid == *uid));
                 (b.series, b.heads, b.known) = (series, heads, true);
                 if other {
                     // The same number is another message now.
-                    self.going.take_if(|g| g.user == user);
-                    self.open.take_if(|o| o.user == user);
                     self.away.retain(|a| a.0 != user);
+                }
+                self.open.take_if(|o| o.user == user && !o.junk && o.series != series);
+                if self.going.take_if(|g| g.user == user && g.series != series).is_some() {
+                    self.failed = Some(RETURNS);
                 }
                 if self.reading().is_none() {
                     self.open = None;
                 }
             }
-            Action::New(h) => {
+            Action::New(mut h) => {
+                // Both connections tell of it. What the server has said to the one, the other does not ask again.
+                if let Some(old) = b.heads.iter().find(|x| x.uid == h.uid && !x.waits) {
+                    (h.kind, h.waits) = (old.kind, false);
+                }
                 b.heads.retain(|x| x.uid != h.uid);
                 // It was looked through on the way. If there is a code in it, that is what comes next.
                 b.codes.entry(h.uid).or_insert(None);
                 b.at = Some(util::now());
                 b.heads.insert(0, h);
-                b.heads.truncate(KEPT);
+                if !self.rules.sort {
+                    b.heads.truncate(KEPT);
+                }
             }
+            Action::Keep(uids) => b.keep = uids,
+            Action::Older(heads) => {
+                for h in heads {
+                    if b.heads.iter().any(|x| x.uid == h.uid) {
+                        continue;
+                    }
+                    // It was counted among those further back.
+                    if let Some(n) = b.beyond.get_mut(h.kind.index()).filter(|_| !h.seen) {
+                        *n = n.saturating_sub(1);
+                    }
+                    b.heads.push(h);
+                }
+                b.heads.sort_by_key(|h| std::cmp::Reverse(h.uid));
+            }
+            Action::Drop(uids) => {
+                let read = self.open.as_ref().filter(|o| !o.junk && o.user == user).map(|o| o.uid);
+                let was = b.unread();
+                b.heads.retain(|h| Some(h.uid) == read || !uids.contains(&h.uid));
+                let now = b.unread();
+                // Nobody has read them, and nobody has to for that.
+                if b.counted {
+                    (0..4).for_each(|i| b.beyond[i] += was[i] - now[i]);
+                }
+            }
+            Action::Unread(all) => {
+                let here = b.unread();
+                b.beyond = std::array::from_fn(|i| (all[i] as usize).saturating_sub(here[i]));
+                b.counted = true;
+            }
+            Action::Full(kind) => b.full[kind.index()] = true,
+            Action::Kinds(all) => {
+                for (uid, kind) in all {
+                    if let Some(h) = b.heads.iter_mut().find(|h| h.uid == uid) {
+                        (h.kind, h.waits) = (kind.unwrap_or(h.kind), false);
+                    }
+                }
+            }
+            Action::Junk(series, mut heads) => {
+                heads.sort_by_key(|h| std::cmp::Reverse(h.uid));
+                let mut leaving = std::mem::take(&mut b.spam.leaving);
+                if b.spam.series != series {
+                    // Here too the same number is another message now.
+                    leaving.clear();
+                    self.open.take_if(|o| o.user == user && o.junk);
+                }
+                heads.retain(|h| !leaving.iter().any(|l| l.uid == h.uid));
+                b.spam = Spam { series, heads, known: true, failed: false, leaving };
+            }
+            Action::JunkLetter(uid, l) => {
+                if let Some(o) = self.open.as_mut().filter(|o| o.junk && o.uid == uid && o.user == user) {
+                    (o.letter, o.failed) = (Some(l), false);
+                }
+            }
+            Action::Done(Order::NotJunk(series, uid)) => b.spam.leaving.retain(|h| h.uid != uid || b.spam.series != series),
             Action::Seen(uid, on) => self.seen(user, uid, on),
             Action::Gone(uid) | Action::Done(Order::Move(uid, _)) => self.gone(user, uid),
             Action::Fresh => b.at = Some(util::now()),
             Action::Glanced(uid, code) => self.found(user, uid, code),
             Action::Letter(uid, l) => {
                 self.found(user, uid, l.code.clone());
-                if let Some(o) = self.open.as_mut().filter(|o| o.uid == uid && o.user == user) {
+                if let Some(o) = self.open.as_mut().filter(|o| !o.junk && o.uid == uid && o.user == user) {
                     (o.letter, o.failed) = (Some(l), false);
                 }
             }
             Action::Failed(o) => match o {
-                Order::Open(uid) => {
-                    if let Some(o) = self.open.as_mut().filter(|o| o.uid == uid && o.user == user) {
+                Order::Open(uid) | Order::OpenJunk(_, uid) => {
+                    let junk = o.away();
+                    if let Some(o) = self.open.as_mut().filter(|o| o.junk == junk && o.uid == uid && o.user == user) {
                         o.failed = o.letter.is_none();
                     }
+                }
+                Order::Junk => b.spam.failed = !b.spam.known,
+                Order::NotJunk(series, uid) => {
+                    if let Some(i) = b.spam.leaving.iter().position(|h| h.uid == uid).filter(|_| b.spam.series == series) {
+                        let h = b.spam.leaving.remove(i);
+                        if b.spam.known {
+                            b.spam.heads.push(h);
+                        }
+                    }
+                    self.failed = Some(STAYS);
                 }
                 // Somebody will look again when the list is opened the next time.
                 Order::Glance(uid) => drop(b.looking.remove(&uid)),
@@ -310,7 +579,7 @@ impl Postbox {
                 }
                 Order::Move(uid, _) => {
                     self.away.retain(|(u, i)| *i != uid || u != user);
-                    self.failed = Some("That did not work: the mail is back in your inbox");
+                    self.failed = Some(RETURNS);
                 }
             },
             _ => {}
@@ -325,7 +594,17 @@ impl App {
     pub fn mail_news(&mut self, user: &str, a: Action) {
         let (fresh, list) = (a == Action::Fresh, matches!(a, Action::List(..)));
         // The widget says nothing about these.
-        let quiet = matches!(a, Action::Fresh | Action::Glanced(..) | Action::Letter(..) | Action::Failed(Order::Glance(_) | Order::Open(_)));
+        let quiet = matches!(
+            a,
+            Action::Fresh
+                | Action::Keep(_)
+                | Action::Full(_)
+                | Action::Glanced(..)
+                | Action::Letter(..)
+                | Action::Junk(..)
+                | Action::JunkLetter(..)
+                | Action::Failed(Order::Glance(_) | Order::Open(_))
+        ) || matches!(&a, Action::Done(o) | Action::Failed(o) if o.away());
         self.st.post.hear(user, a);
         if self.in_post() || !quiet && self.st.anywhere(Island::Mail) {
             self.dirty |= topic::VIEW;
@@ -353,7 +632,8 @@ impl App {
             if let Some(b) = self.st.post.boxes.get_mut(&user) {
                 b.looking.insert(uid);
             }
-            self.order(&user, Order::Glance(uid));
+            let series = self.st.post.series(&user, false);
+            self.order(&user, series, Order::Glance(uid));
         }
     }
     /// This code was copied, wherever it stood: every place that shows it says so.
@@ -370,6 +650,41 @@ impl App {
         }
     }
 
+    /// The inbox was opened. What Google has sorted somebody may have put elsewhere by hand since: ask how it is now, once a minute at
+    /// most. That is one small question, and no mail is fetched for it.
+    pub fn sort_mail_again(&mut self) {
+        const REST: Duration = Duration::from_secs(60);
+        if !self.st.cfg.mail.sort || !self.shows_inbox() || self.st.post.sorted.is_some_and(|t| t.elapsed() < REST) {
+            return;
+        }
+        self.st.post.sorted = Some(Instant::now());
+        self.to.mail.values().for_each(|w| w.sort_again());
+    }
+    /// Somebody looks at another sort than the main ones: there is to be enough of it, too.
+    fn fetch_more(&mut self, kind: Kind) {
+        for (user, b) in self.st.post.boxes.iter_mut().filter(|_| self.st.cfg.mail.sort && !matches!(kind, Kind::Main | Kind::Junk)) {
+            match self.to.mail.get(user) {
+                Some(w) => w.more(kind),
+                None => b.full[kind.index()] = true,
+            }
+        }
+    }
+    /// Look into the folders with the spam, of those that have one and were not looked into yet.
+    fn look_for_spam(&mut self) {
+        let of = |(u, b): (&String, &mut Shelf)| {
+            let ask = b.junk && (!b.spam.known || b.spam.failed);
+            b.spam.failed &= !ask;
+            ask.then(|| u.clone())
+        };
+        let users: Vec<String> = self.st.post.boxes.iter_mut().filter_map(of).collect();
+        users.iter().for_each(|u| self.order(u, 0, Order::Junk));
+    }
+    /// How far the list on show is scrolled.
+    fn mail_scrolled(&self) -> f32 {
+        let of = |s: &crate::overlay::Overlay| [Slot::Sheet, Slot::Pop].into_iter().find_map(|x| s.surface(x).filter(|f| f.what == What::Mail)).map(|f| f.page.scrolled());
+        self.screens.iter().find_map(of).unwrap_or(0.0)
+    }
+
     // Asking for what there is now.
 
     /// Ask every mailbox, and connect those anew that have lost their line. One that was asked and has not answered yet is not
@@ -380,6 +695,10 @@ impl App {
             return;
         }
         self.expect_code();
+        if self.st.post.kind == Kind::Junk {
+            self.st.post.forget_spam();
+            self.look_for_spam();
+        }
         let users: Vec<String> = self.st.cfg.mail.accounts.iter().filter(|a| a.enabled && !self.st.post.asking.contains(&a.user)).map(|a| a.user.clone()).collect();
         let mut asked = false;
         for user in users {
@@ -458,8 +777,8 @@ impl App {
         }
         self.dirty |= topic::VIEW;
     }
-    fn order(&mut self, user: &str, o: Order) {
-        let series = self.st.post.boxes.get(user).map_or(0, |b| b.series);
+    /// `series`: what the number in it belongs to, if it is one of the inbox.
+    fn order(&mut self, user: &str, series: u32, o: Order) {
         match self.to.mail.get(user) {
             Some(w) if w.order(series, o) => {}
             _ => self.st.post.hear(user, Action::Failed(o)),
@@ -470,7 +789,7 @@ impl App {
         self.cancel(Tick::Post);
         let Some(g) = self.st.post.going.take() else { return };
         self.st.post.away.push((g.user.clone(), g.uid));
-        self.order(&g.user, Order::Move(g.uid, g.place));
+        self.order(&g.user, g.series, Order::Move(g.uid, g.place));
         self.dirty |= topic::VIEW;
     }
     pub fn post(&mut self, p: Post) {
@@ -557,20 +876,64 @@ impl App {
                 }
             }
             Post::Unread(on) => self.st.post.unread = on,
-            Post::Only(user) => self.st.post.only = user,
+            Post::Kind(kind) => {
+                let p = &self.st.post;
+                if kind == p.kind {
+                    return;
+                }
+                let (was, at) = (p.kind, self.mail_scrolled());
+                let p = &mut self.st.post;
+                (p.places[was.index()], p.kind, p.last) = (at, kind, None);
+                if kind == Kind::Junk {
+                    self.look_for_spam();
+                } else if was == Kind::Junk {
+                    self.st.post.forget_spam();
+                }
+                self.fetch_more(kind);
+                let (name, says) = (tr(kind.name()), crate::views::inbox::standing(&self.st));
+                crate::uia::announce(self, &format!("{name}, {says}"));
+            }
+            Post::Main(address, on) => {
+                self.set(|c| c.mail.always_main(&address, on));
+                // The list it lies in now is where the way back leads.
+                if let Some(kind) = self.st.post.reading().map(|(o, h, _)| self.st.post.kind_of(&o.user, h)) {
+                    (self.st.post.kind, self.st.post.places) = (kind, Default::default());
+                }
+            }
+            Post::NotJunk => match self.st.post.not_junk() {
+                Some(Ok((user, o))) => {
+                    self.order(&user, 0, o);
+                    crate::uia::announce(self, tr("Back in your inbox"));
+                }
+                Some(Err(())) => crate::uia::announce(self, tr(STAYS)),
+                None => {}
+            },
+            Post::Only(user) => {
+                self.st.post.only = user;
+                self.st.post.places = Default::default();
+                if self.st.post.kind == Kind::Junk {
+                    self.look_for_spam();
+                }
+            }
             Post::Name(user) => self.naming(Some(user)),
             Post::Colour(user, n) => self.set(|c| boxes::paint(&mut c.mail.accounts, &user, n)),
             Post::Read(user, uid) => {
                 self.st.post.last = Some((user.clone(), uid));
-                self.st.post.open = Some(Open { user: user.clone(), uid, letter: None, failed: false, copied: false });
-                self.order(&user, Order::Open(uid));
+                let junk = self.st.post.kind == Kind::Junk;
+                let o = self.st.post.opened(&user, uid, junk);
+                let series = o.series;
+                self.st.post.open = Some(o);
+                self.order(&user, series, if junk { Order::OpenJunk(series, uid) } else { Order::Open(uid) });
             }
             Post::Mark(on) => {
-                let Some((user, uid)) = self.st.post.open.as_ref().map(|o| (o.user.clone(), o.uid)) else { return };
+                let Some((user, uid, series)) = self.st.post.meant(false).map(|o| (o.user.clone(), o.uid, o.series)) else { return };
                 self.st.post.seen(&user, uid, on);
-                self.order(&user, Order::Seen(uid, on));
+                self.order(&user, series, Order::Seen(uid, on));
             }
             Post::Put(place) => {
+                if self.st.post.meant(false).is_none() {
+                    return;
+                }
                 let Some(o) = self.st.post.open.take() else { return };
                 // The one before cannot be brought back any more.
                 self.post_settle();
@@ -927,7 +1290,7 @@ impl App {
             return;
         }
         self.st.guide = None;
-        (self.st.post.unread, self.st.post.only) = (false, None);
+        (self.st.post.unread, self.st.post.only, self.st.post.kind) = (false, None, Kind::Main);
         self.forget_mail_drafts();
         self.look_for_codes();
         self.dirty |= topic::VIEW;
@@ -940,7 +1303,8 @@ impl App {
     /// The panel has closed.
     pub fn post_closed(&mut self) {
         self.post_settle();
-        self.st.post.only = None;
+        (self.st.post.only, self.st.post.kind, self.st.post.places) = (None, Kind::Main, Default::default());
+        self.st.post.forget_spam();
         (self.st.post.open, self.st.post.failed, self.st.post.last, self.st.post.taken_code) = (None, None, None, None);
         if stand(&self.st) != Stand::Waiting {
             self.st.drafts.remove(&Field::MailPassword);
@@ -996,6 +1360,7 @@ impl App {
     }
     /// The watches that are wanted now.
     pub fn sync_mail(&mut self) {
+        self.st.post.follow(&self.st.cfg.mail);
         let accounts = &self.st.cfg.mail.accounts;
         self.to.mail.retain(|user, _| accounts.iter().any(|a| a.enabled && &a.user == user));
         self.st.mail.retain(|user, _| self.to.mail.contains_key(user));
@@ -1011,7 +1376,7 @@ impl App {
             if !self.to.mail.contains_key(&account.user) {
                 self.st.mail.insert(account.user.clone(), Status::Connecting);
                 self.st.post.lost(&account.user);
-                let watch = smooth_platform::mail::start(account.clone(), self.link.post(Msg::Mail));
+                let watch = smooth_platform::mail::start(account.clone(), self.st.cfg.mail.sort, self.link.post(Msg::Mail));
                 watch.pace(self.codes.pace);
                 self.to.mail.insert(account.user.clone(), watch);
             }
@@ -1162,7 +1527,8 @@ mod tests {
         let said = server.lock().unwrap().said.len();
         a.act(Act::Open(What::Mail), a.keyboard());
         println!("at rest: {:.2} ms of processor per second, {other:.2} with the panel of the clock", rest(&mut a));
-        let more = server.lock().unwrap().said.len() - said;
+        // Only the small question for login codes goes on (see `Asker`), and nobody asks for the list or how it is sorted.
+        let more = server.lock().unwrap().said[said..].iter().filter(|s| s.contains("SEARCH") || s.contains("HEADER") || s.starts_with("SELECT")).count();
         assert_eq!((more, a.dirty, a.beating), (0, 0, false));
 
         // A second mailbox. Then the mail goes on the bar, because somebody said so.
@@ -1193,7 +1559,8 @@ mod tests {
         act(&mut a, Post::Colour(user.into(), 2));
         act(&mut a, Post::Name(user.into()));
         assert_eq!((a.st.post.naming.as_ref(), a.st.field, a.st.box_name(user).as_str(), colours(&a)), (None, None, "Perso", vec![2, 1]));
-        let heard = server.lock().unwrap().said[was..].to_vec();
+        let mut heard = server.lock().unwrap().said[was..].to_vec();
+        heard.retain(|s| s != "NOOP" && s != "EXAMINE INBOX" && !s.contains(":4294967295"));
         assert!(heard.is_empty(), "{heard:?}");
         // Only one of them, until the panel closes.
         let all = a.st.post.shown().len();
@@ -1240,7 +1607,7 @@ mod tests {
         let was = server.lock().unwrap().said.len();
         click(&mut a);
         until(&mut a, "found from the list", &|a| [user, two].iter().all(|u| a.st.post.code(u, uid) == Some("482913")));
-        let looked = server.lock().unwrap().said[was..].iter().filter(|s| s.starts_with("UID FETCH") && s.contains("PEEK[]")).count();
+        let looked = server.lock().unwrap().said[was..].iter().filter(|s| s.starts_with("UID FETCH") && s.contains("PEEK[]") && !s.contains(":4294967295")).count();
         assert_eq!(looked, 2, "only the recent one, once for each mailbox");
         act(&mut a, Post::Take(user.into(), uid));
         assert_eq!(a.st.post.taken_code, Some((user.into(), uid)));
@@ -1262,9 +1629,10 @@ mod tests {
         // They say nothing more, and nobody waits for that for ever.
         server.lock().unwrap().slow = Duration::from_secs(4);
         act(&mut a, Post::Refresh);
-        a.later(Tick::Asked, 200);
         a.later(Tick::Late, 50);
         until(&mut a, "who is late", &|a| [user, two].iter().all(|u| a.st.post.waits_for(u)));
+        // Only now, or both may fall into one slow frame, and nobody has seen who is late.
+        a.later(Tick::Asked, 50);
         until(&mut a, "no answer", &|a| a.st.post.failed == Some(SILENT) && a.st.post.since.is_none());
         assert!(a.st.post.silent.len() == 2 && !a.st.post.waits_for(user));
         server.lock().unwrap().slow = Duration::ZERO;
@@ -1274,7 +1642,8 @@ mod tests {
         a.st.post.failed = None;
         let said = server.lock().unwrap().said.len();
         println!("at rest with the widget: {:.2} ms of processor per second", rest(&mut a));
-        assert_eq!((server.lock().unwrap().said.len() - said, a.beating), (0, false));
+        let more = server.lock().unwrap().said[said..].iter().filter(|s| s.contains("SEARCH") || s.contains("HEADER") || s.starts_with("SELECT")).count();
+        assert_eq!((more, a.beating), (0, false));
         crate::disk::finish();
         let mut kept = ["config.toml", "stash.json", "log.txt"].map(|f| std::fs::read_to_string(file(f)).unwrap_or_default());
         kept[1] += &format!("{:?}", crate::sealed::load().items);
@@ -1292,7 +1661,7 @@ mod tests {
         assert!(a.st.cfg.mail.accounts.is_empty() && a.st.post.boxes.is_empty() && a.to.mail.is_empty());
     }
     fn head(uid: u32, at: i64, seen: bool) -> Head {
-        Head { uid, name: "Zoé".into(), address: "z@x.fr".into(), subject: "s".into(), at, seen, id: String::new() }
+        Head { uid, name: "Zoé".into(), address: "z@x.fr".into(), subject: "s".into(), at, seen, ..Default::default() }
     }
     #[test]
     fn several_boxes_are_one_list() {
@@ -1312,6 +1681,365 @@ mod tests {
         assert_eq!((list(&p), p.count(), p.count_of("a@x.fr"), p.count_of("b@x.fr")), ("a2 a1".into(), 2, 0, 2));
         p.unread = true;
         assert_eq!(list(&p), "");
+    }
+    fn sort(p: &mut Postbox, f: impl Fn(&mut smooth_core::config::Mail)) {
+        let mut c = smooth_core::config::Mail::default();
+        f(&mut c);
+        p.follow(&c);
+    }
+    #[test]
+    fn each_sort_has_a_list_of_its_own() {
+        const A: &str = "a@x.fr";
+        let mut p = Postbox::default();
+        let of = |uid, kind, seen| Head { kind, address: format!("Z{uid}@X.fr"), ..head(uid, uid as i64 * 100, seen) };
+        p.hear(A, Action::Places(true, true, true));
+        p.hear(A, Action::List(7, vec![of(1, Kind::Main, false), of(2, Kind::Promotions, false), of(3, Kind::Social, true), of(4, Kind::Promotions, false)]));
+        let list = |p: &Postbox| p.shown().iter().map(|x| x.1.uid).collect::<Vec<_>>();
+        // Without sorting it is one list, and the bar counts all of it.
+        sort(&mut p, |c| c.sort = false);
+        assert_eq!((list(&p), p.count(), p.kinds().len()), (vec![4, 3, 2, 1], 3, 0));
+        sort(&mut p, |_| ());
+        assert_eq!((list(&p), p.count(), p.count_of(A), p.newest().unwrap().1.uid), (vec![1], 1, 1, 1));
+        assert_eq!(p.kinds(), Kind::ALL);
+        p.kind = Kind::Promotions;
+        assert_eq!((list(&p), p.new_of(Kind::Promotions), p.new_in(A), p.new_of(Kind::Social)), (vec![4, 2], 2, 2, 0));
+        // The bar goes on speaking of the main ones, unless somebody wants all of them.
+        assert_eq!(p.count(), 1);
+        sort(&mut p, |c| c.count_all = true);
+        assert_eq!((p.count(), p.newest().unwrap().1.uid), (3, 4));
+        // A sender who always belongs to the main ones, however their address is written, and no longer.
+        sort(&mut p, |c| c.always_main(" z4@x.FR ", true));
+        assert_eq!(list(&p), [2]);
+        sort(&mut p, |c| {
+            c.always_main("z4@x.fr", true);
+            c.always_main("Z4@x.fr", false);
+        });
+        assert_eq!(list(&p), [4, 2]);
+        // A code somebody may be waiting for stands with the main ones, for as long as that.
+        (p.now, p.kind) = (Some(460), Kind::Main);
+        p.found(A, 4, Some("482913".into()));
+        assert_eq!((list(&p), p.count()), (vec![4, 1], 2));
+        p.now = Some(400 + 86_400);
+        assert_eq!(list(&p), [1]);
+    }
+    #[test]
+    fn each_sort_reaches_as_far_back_as_it_has_to() {
+        const A: &str = "a@x.fr";
+        const B: &str = "b@x.fr";
+        let mut p = Postbox::default();
+        sort(&mut p, |_| ());
+        let of = |uid, kind, seen| Head { kind, ..head(uid, uid as i64 * 100, seen) };
+        let list = |p: &Postbox| p.shown().iter().map(|x| x.1.uid).collect::<Vec<_>>();
+        let first = || Action::List(7, vec![of(90, Kind::Main, false), of(89, Kind::Promotions, false), of(88, Kind::Promotions, true)]);
+        p.hear(A, first());
+        assert!(p.fills());
+        // The server knows of more than what is here.
+        p.hear(A, Action::Unread([3, 40, 0, 0]));
+        assert_eq!((p.count(), p.count_of(A), p.new_of(Kind::Main), p.new_of(Kind::Promotions)), (3, 3, 3, 40));
+        // What comes from further back was counted already. Told twice, it is there once.
+        for _ in 0..2 {
+            p.hear(A, Action::Older(vec![of(40, Kind::Main, false), of(50, Kind::Main, true)]));
+        }
+        assert_eq!((list(&p), p.count()), (vec![90, 50, 40], 3));
+        p.hear(A, Action::Full(Kind::Main));
+        assert!(!p.fills());
+        // Read here or elsewhere, one less. Gone, too.
+        p.hear(A, Action::Seen(40, true));
+        assert_eq!(p.count(), 2);
+        // Too far back to be kept, but still unread in the mailbox.
+        p.hear(A, Action::Seen(40, false));
+        p.hear(A, Action::Drop(vec![40]));
+        assert_eq!((list(&p), p.count()), (vec![90, 50], 3));
+        p.hear(A, Action::Gone(90));
+        assert_eq!(p.count(), 2);
+        // The list once more: what is said to stay stays, and nothing else.
+        p.hear(A, Action::Older(vec![of(41, Kind::Main, true)]));
+        p.hear(A, Action::Keep(vec![50]));
+        p.hear(A, first());
+        assert_eq!(list(&p), [90, 50]);
+        // Another mailbox has numbers of its own, and as long as it still looks, there is more to come.
+        p.hear(B, Action::List(1, vec![]));
+        p.hear(B, Action::Unread([5, 0, 0, 0]));
+        assert!(p.fills());
+        assert_eq!((p.count_of(B), p.count(), p.new_of(Kind::Main)), (5, p.count_of(A) + 5, p.count()));
+        p.only = Some(A.into());
+        assert!(!p.fills() && p.new_of(Kind::Main) == p.count_of(A));
+        p.only = Some(B.into());
+        p.lost(B);
+        assert!(!p.fills());
+        p.only = None;
+        // A mailbox that was made anew: nothing of the old one stays.
+        p.hear(A, Action::Keep(vec![50]));
+        p.hear(A, Action::List(8, vec![of(3, Kind::Main, true)]));
+        assert_eq!((list(&p), p.count_of(A)), (vec![3], 0));
+        // Without sorting it is one list, and one list has no holes.
+        p.hear(A, Action::Older(vec![of(1, Kind::Main, false)]));
+        p.hear(A, Action::Unread([9, 9, 9, 9]));
+        sort(&mut p, |c| c.sort = false);
+        assert_eq!((list(&p), p.count_of(A)), (vec![3], 0));
+    }
+    #[test]
+    fn what_comes_stands_nowhere_until_it_is_sorted() {
+        const A: &str = "a@x.fr";
+        let mut p = Postbox { now: Some(1000), ..Default::default() };
+        sort(&mut p, |_| ());
+        p.hear(A, Action::List(7, vec![]));
+        let new = |uid| Action::New(Head { waits: true, ..head(uid, 1000, false) });
+        p.hear(A, new(1));
+        assert!(p.shown().is_empty() && p.count() == 0);
+        p.hear(A, Action::Kinds(vec![(1, Some(Kind::Updates)), (9, None)]));
+        assert_eq!((p.count(), p.new_of(Kind::Updates)), (0, 1));
+        // The other connection tells of it once more, and knows less.
+        p.hear(A, new(1));
+        assert_eq!((p.count(), p.new_of(Kind::Updates)), (0, 1));
+        // Nobody waits for a code because of this.
+        p.hear(A, new(2));
+        p.found(A, 2, Some("482913".into()));
+        assert_eq!(p.count(), 1);
+        // The line breaks before it was said: what it says of itself has to do.
+        p.hear(A, new(3));
+        assert_eq!(p.count(), 1);
+        p.lost(A);
+        assert_eq!(p.count(), 2);
+    }
+    #[test]
+    fn spam_is_kept_only_while_it_is_on_show() {
+        const A: &str = "a@x.fr";
+        let mut p = Postbox::default();
+        sort(&mut p, |_| ());
+        p.hear(A, Action::Places(true, true, true));
+        // The same number in the inbox is another mail.
+        p.hear(A, Action::List(7, vec![head(5, 100, false)]));
+        p.kind = Kind::Junk;
+        assert_eq!(p.spam(), (false, false));
+        let junk = |uid| Head { kind: Kind::Junk, ..head(uid, 100, false) };
+        p.hear(A, Action::Junk(3, vec![junk(5), junk(6)]));
+        assert_eq!((p.shown().len(), p.spam(), p.new_of(Kind::Junk), p.count()), (2, (true, false), 0, 1));
+        p.open = Some(p.opened(A, 5, true));
+        p.hear(A, Action::Gone(5));
+        assert!(p.reading().is_some_and(|r| r.1.kind == Kind::Junk));
+        p.hear(A, Action::JunkLetter(5, Letter::default()));
+        assert!(p.reading().unwrap().0.letter.is_some());
+        // One goes back to the inbox, and that does not work.
+        let b = p.boxes.get_mut(A).unwrap();
+        let h = b.spam.heads.remove(0);
+        let uid = h.uid;
+        b.spam.leaving.push(h);
+        p.hear(A, Action::Failed(Order::NotJunk(3, uid)));
+        assert!(p.shown().len() == 2 && p.failed.is_some());
+        p.forget_spam();
+        assert!(p.shown().is_empty() && !p.spam().0);
+        p.lost(A);
+        assert_eq!(p.spam(), (true, true));
+    }
+    /// The mailbox is asked again while a letter is open, and begins to count anew: its number is that of another mail now.
+    #[test]
+    fn a_number_of_another_series_is_another_mail() {
+        const A: &str = "a@x.fr";
+        let mut p = Postbox::default();
+        p.hear(A, Action::List(7, vec![head(5, 100, false)]));
+        p.hear(A, Action::Junk(3, vec![head(5, 100, false), head(6, 90, false)]));
+        // The same series again: it stays open, and it is the one that is meant.
+        p.open = Some(p.opened(A, 5, true));
+        p.forget_spam();
+        p.hear(A, Action::Junk(3, vec![head(5, 100, false), head(6, 90, false)]));
+        assert!(p.open.is_some() && p.meant(false).is_none());
+        assert_eq!(p.not_junk(), Some(Ok((A.into(), Order::NotJunk(3, 5)))));
+        // Another one while that is on its way: it hides nobody, and nobody takes its place if it fails.
+        p.open = Some(p.opened(A, 6, true));
+        p.forget_spam();
+        p.hear(A, Action::Junk(4, vec![head(5, 300, false), head(6, 400, false)]));
+        assert!(p.open.is_none() && p.not_junk().is_none(), "the letter is closed");
+        assert_eq!(p.boxes[A].spam.heads.len(), 2);
+        p.hear(A, Action::Failed(Order::NotJunk(3, 5)));
+        assert_eq!((p.boxes[A].spam.heads.len(), p.failed), (2, Some(STAYS)));
+        // Even one that is still open moves nothing.
+        p.failed = None;
+        p.open = Some(Open { series: 3, ..p.opened(A, 5, true) });
+        assert_eq!((p.not_junk(), p.failed, p.boxes[A].spam.heads.len()), (Some(Err(())), Some(STAYS), 2));
+        // The inbox: what is open and what is about to be put away.
+        p.failed = None;
+        p.open = Some(p.opened(A, 5, false));
+        assert!(p.meant(false).is_some() && p.meant(true).is_none());
+        p.put(A, 5, Place::Trash);
+        p.hear(A, Action::List(8, vec![head(5, 500, false)]));
+        assert!(p.open.is_none() && p.going.is_none() && p.failed == Some(RETURNS));
+        p.open = Some(Open { series: 7, ..p.opened(A, 5, false) });
+        assert!(p.meant(false).is_none());
+    }
+    /// The whole program again: the sorts one after the other, the spam, and a sender who belongs to the main ones. The same
+    /// environment as above, with another folder and port.
+    #[test]
+    #[ignore = "a program of its own, see above"]
+    fn sorting_in_the_whole_program() {
+        use crate::app::{file, Run};
+        use smooth_core::config::{Config, Glass};
+        use std::time::Instant;
+        use windows::Win32::System::WinRT::*;
+        let port = std::env::var("SMOOTH_REHEARSE_MAIL").ok().and_then(|p| p.parse().ok());
+        let (Some(home), Some(_), Some(port)) = (std::env::var_os("SMOOTH_HOME"), std::env::var_os("SMOOTH_STAGE"), port) else { return };
+        let home = std::path::PathBuf::from(home);
+        std::fs::create_dir_all(&home).unwrap();
+        assert!(home.read_dir().unwrap().next().is_none(), "the folder has to be new");
+        let mut mailbox = played::Mailbox::google();
+        played::all_sorts(&mut mailbox, 30);
+        mailbox.put("Prix <gagnez@prix.example>", "Gagné", "26-Dec-2026 11:00:00 +0100", false, "\r\nhttps://prix.example\r\n");
+        mailbox.as_junk();
+        let server = std::sync::Arc::new(std::sync::Mutex::new(mailbox));
+        played::serve(port, server.clone());
+        let _queue = unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let mut cfg = Config::default();
+        (cfg.general.language, cfg.general.welcomed, cfg.general.updates, cfg.feeds.clipboard) = ("en".into(), true, false, false);
+        (cfg.look.glass, cfg.alerts.codes) = (Glass::Solid, false);
+        cfg.save(&file("config.toml")).unwrap();
+        let mut a = App::new(Run { trial: true, hands_off: true, screens: 0, ..Default::default() }).unwrap();
+        a.timers.retain(|t| matches!(t.0, Tick::Minute | Tick::Look));
+        a.run_for(300);
+        let until = |a: &mut App, what: &str, ok: &dyn Fn(&App) -> bool| {
+            let end = Instant::now() + Duration::from_secs(12);
+            while !ok(a) {
+                assert!(Instant::now() < end, "still waiting for: {what}");
+                a.run_for(30);
+            }
+        };
+        let act = |a: &mut App, p: Post| {
+            a.act(Act::Post(p), a.keyboard());
+            a.run_for(60);
+        };
+        let said = |what: &str| server.lock().unwrap().said.iter().filter(|s| s.contains(what)).count();
+        a.set(|c| c.mail.accounts = vec![Mailbox { user: "camille.delacroix@gmail.com".into(), server: "imap.gmail.com".into(), enabled: true, ..Default::default() }]);
+        until(&mut a, "the inbox", &|a| a.st.post.known());
+        a.act(Act::Open(What::Mail), a.keyboard());
+        a.run_for(400);
+        let subjects = |a: &App| a.st.post.shown().iter().map(|x| x.1.subject.clone()).collect::<Vec<_>>();
+        assert!(subjects(&a).len() == 3 && subjects(&a).iter().all(|s| s == "On se voit samedi ?"));
+        // Another sort needs no word to the server.
+        let was = server.lock().unwrap().said.len();
+        act(&mut a, Post::Kind(Kind::Promotions));
+        assert_eq!((subjects(&a).len(), &server.lock().unwrap().said[was..]), (9, &[][..]));
+        // One sender goes to the main ones, and stays there when the program knows nothing but its settings.
+        let uid = a.st.post.shown()[0].1.uid;
+        act(&mut a, Post::Read("camille.delacroix@gmail.com".into(), uid));
+        act(&mut a, Post::Main("bonjour@maisonverte.exemple".into(), true));
+        act(&mut a, Post::Back);
+        assert_eq!((a.st.post.kind, subjects(&a).len(), a.st.cfg.mail.main.len()), (Kind::Main, 12, 1));
+        act(&mut a, Post::Main("bonjour@maisonverte.exemple".into(), false));
+        assert_eq!(subjects(&a).len(), 3);
+        // Nobody has asked for the spam until now.
+        assert_eq!(said("Spam"), 0);
+        act(&mut a, Post::Kind(Kind::Junk));
+        until(&mut a, "the spam", &|a| a.st.post.shown().len() == 1);
+        let uid = a.st.post.shown()[0].1.uid;
+        act(&mut a, Post::Read("camille.delacroix@gmail.com".into(), uid));
+        until(&mut a, "one of it", &|a| a.st.post.reading().is_some_and(|r| r.0.letter.is_some()));
+        act(&mut a, Post::NotJunk);
+        until(&mut a, "back in the inbox", &|a| a.st.post.all().iter().any(|x| x.1.subject == "Gagné"));
+        assert!(a.st.post.shown().is_empty() && server.lock().unwrap().folders.last().unwrap().2.is_empty());
+        a.close(false);
+        a.run_for(300);
+        assert!(a.st.post.kind == Kind::Main && a.st.post.boxes.values().all(|b| !b.spam.known));
+        // One list, and sorted again, on the same connection.
+        a.set(|c| c.mail.sort = false);
+        assert_eq!(a.st.post.shown().len(), 31);
+        a.set(|c| c.mail.sort = true);
+        until(&mut a, "sorted again", &|a| a.st.post.shown().len() == 4);
+        assert_eq!(said("LOGIN"), 1);
+        a.set(|c| c.mail.accounts.clear());
+    }
+    /// The whole program with a mailbox where nine of ten are advertising: the list is there at once, then it grows, and whoever
+    /// has scrolled keeps the row they look at. The same environment as above, with another folder and port.
+    #[test]
+    #[ignore = "a program of its own, see above"]
+    fn growing_in_the_whole_program() {
+        use crate::app::{file, Run};
+        use smooth_core::config::{Config, Glass};
+        use std::time::Instant;
+        use windows::Win32::System::WinRT::*;
+        let port = std::env::var("SMOOTH_REHEARSE_MAIL").ok().and_then(|p| p.parse().ok());
+        let (Some(home), Some(_), Some(port)) = (std::env::var_os("SMOOTH_HOME"), std::env::var_os("SMOOTH_STAGE"), port) else { return };
+        let home = std::path::PathBuf::from(home);
+        std::fs::create_dir_all(&home).unwrap();
+        assert!(home.read_dir().unwrap().next().is_none(), "the folder has to be new");
+        let mut mailbox = played::Mailbox::google();
+        played::mostly_shops(&mut mailbox, 2000);
+        mailbox.slow = Duration::from_millis(40);
+        let server = std::sync::Arc::new(std::sync::Mutex::new(mailbox));
+        played::serve(port, server.clone());
+        let _queue = unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let mut cfg = Config::default();
+        (cfg.general.language, cfg.general.welcomed, cfg.general.updates, cfg.feeds.clipboard) = ("en".into(), true, false, false);
+        (cfg.look.glass, cfg.alerts.codes) = (Glass::Solid, false);
+        cfg.save(&file("config.toml")).unwrap();
+        let mut a = App::new(Run { trial: true, hands_off: true, screens: 0, ..Default::default() }).unwrap();
+        a.timers.retain(|t| matches!(t.0, Tick::Minute | Tick::Look));
+        a.run_for(300);
+        let until = |a: &mut App, what: &str, ok: &dyn Fn(&App) -> bool| {
+            let begun = Instant::now();
+            while !ok(a) {
+                assert!(begun.elapsed() < Duration::from_secs(12), "still waiting for: {what}");
+                a.run_for(5);
+            }
+            println!("{what}: {} ms", begun.elapsed().as_millis());
+        };
+        let page =
+            |a: &App| a.screens.iter().find_map(|s| [Slot::Sheet, Slot::Pop].into_iter().find_map(|x| s.surface(x).filter(|f| f.what == What::Mail)).map(|f| (f.page.scrolled(), f.page.rows())));
+        let kept = |a: &App| crate::weight::weigh(a).ours;
+        a.act(Act::Open(What::Mail), a.keyboard());
+        a.run_for(400);
+        a.set(|c| c.mail.accounts = vec![Mailbox { user: "camille.delacroix@gmail.com".into(), server: "imap.gmail.com".into(), enabled: true, ..Default::default() }]);
+        until(&mut a, "the list", &|a| a.st.post.known());
+        let few = a.st.post.shown().len();
+        until(&mut a, "enough of the main ones", &|a| !a.st.post.fills());
+        a.run_for(600);
+        assert!(few < 10 && a.st.post.shown().len() >= 50, "{few}, {}", a.st.post.shown().len());
+        // Every third one of the two hundred main ones is unread, and that is what the badge says, not how many of them are here.
+        let unread = |sort: bool| server.lock().unwrap().folders[0].2.iter().filter(|m| !m.seen && m.category.is_some() == sort).count();
+        until(&mut a, "what the server counts", &|a| a.st.post.count() == unread(false) && a.st.post.new_of(Kind::Promotions) == unread(true));
+        // What those from further back weigh: as much as a copy of them.
+        kept(&a);
+        let before = kept(&a);
+        let older = (0..100).map(|_| a.st.post.boxes.values().flat_map(|b| b.heads.iter().filter(|h| h.uid < b.first).cloned()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        println!("{} from further back, {:.3} MB", older[0].len(), (kept(&a) - before) / 100.0);
+
+        // Somebody has scrolled. A new one comes above, and the rows stay where they are, in every frame.
+        let (what, from) = (What::Mail, page(&a).unwrap());
+        let s = a.screens.iter().position(|s| [Slot::Sheet, Slot::Pop].into_iter().any(|x| s.surface(x).is_some_and(|f| f.what == what))).unwrap();
+        let slot = [Slot::Sheet, Slot::Pop].into_iter().find(|x| a.screens[s].surface(*x).is_some_and(|f| f.what == what)).unwrap();
+        let _ = a.screens[s].with(&a.st, a.motion, slot, |cx, s| s.page.scroll(cx, &What::Mail, 900.0));
+        a.run_for(800);
+        let (at, rows) = page(&a).unwrap();
+        assert!(at > from.0 + 500.0, "{at}");
+        let looked = *rows.iter().find(|r| r.1 >= at).unwrap();
+        server.lock().unwrap().put("Camille Durand <c@exemple.fr>", "Bonjour", "27-Dec-2026 12:00:00 +0100", false, "\r\nBonjour\r\n");
+        let had = a.st.post.shown().len();
+        until(&mut a, "a new one", &|a| {
+            let (at_now, rows) = page(a).unwrap();
+            let now = rows.iter().find(|r| r.0 == looked.0).expect("it is still there");
+            assert!((now.1 - at_now - (looked.1 - at)).abs() < 1.0, "it jumped");
+            a.st.post.shown().len() > had && at_now > at
+        });
+        // Another sort is fetched when it is opened, and only once.
+        let act = |a: &mut App, p: Post| {
+            a.act(Act::Post(p), a.keyboard());
+            a.run_for(60);
+        };
+        act(&mut a, Post::Kind(Kind::Promotions));
+        until(&mut a, "enough of the promotions", &|a| !a.st.post.fills());
+        assert!(a.st.post.shown().len() >= 50);
+        a.run_for(600);
+        let said = server.lock().unwrap().said.len();
+        act(&mut a, Post::Kind(Kind::Main));
+        act(&mut a, Post::Kind(Kind::Promotions));
+        a.run_for(3000);
+        let more = server.lock().unwrap().said[said..].iter().filter(|s| s.contains("SEARCH") || s.contains("HEADER") || s.starts_with("SELECT")).cloned().collect::<Vec<_>>();
+        assert!(more.is_empty(), "{more:?}");
+        a.set(|c| c.mail.accounts.clear());
     }
     /// `a1` and so on: the mails that would be looked into.
     fn unknown(p: &Postbox, now: i64) -> String {
@@ -1373,7 +2101,7 @@ mod tests {
     fn what_was_put_away_comes_back_if_the_mailbox_says_no() {
         let mut p = Postbox::default();
         p.hear("a@x.fr", Action::List(7, vec![head(1, 100, true), head(2, 300, false)]));
-        p.going = Some(Going { user: "a@x.fr".into(), uid: 2, place: Place::Trash });
+        p.put("a@x.fr", 2, Place::Trash);
         assert_eq!(p.shown().len(), 1);
         let g = p.going.take().unwrap();
         p.away.push((g.user, g.uid));

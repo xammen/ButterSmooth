@@ -41,6 +41,7 @@ pub fn question(a: Ask) -> String {
         Ask::Space => tr("Keep these apps as a workspace?"),
         Ask::Others => tr("Make the other screens lighter?"),
         Ask::Report => tr("ButterSmooth crashed. Report it?"),
+        Ask::Install => tr("Install ButterSmooth?"),
     }
     .into()
 }
@@ -52,6 +53,7 @@ fn brief(a: Ask) -> &'static str {
         Ask::Space => tr("New workspace?"),
         Ask::Others => tr("Lighter bars?"),
         Ask::Report => tr("Report the crash?"),
+        Ask::Install => tr("Install it?"),
     }
 }
 /// How it went, in words.

@@ -1,6 +1,7 @@
 //! A new version: what is new in it, and the button that brings it. Where the program knows scenes for it they are shown one after
 //! the other, with a list of them at the side. Otherwise, and where there is no room for that, there is one column to read.
-use crate::showcase::{Rail, Scene, Sight, MOST};
+use crate::overlay::actor::Stand;
+use crate::showcase::{Perch, Rail, Scene, Seat, Sight, MOST};
 use crate::state::*;
 use crate::ui::*;
 use crate::views::bar::percent;
@@ -24,6 +25,12 @@ const UNDER: (f32, f32) = (22.0, 14.0);
 const BESIDE: (f32, f32) = (28.0, 16.0);
 const EDGE: f32 = 14.0;
 const ROUND: f32 = 20.0;
+/// The word for the welcome in the notes. It is no scene: whether there is a page for it is not for them to say.
+const WELCOME: &str = "welcome";
+/// What the page about the welcome says.
+const NEW: &str = "The welcome is all new";
+const AGAIN: &str = "Would you like to go through it again? Your settings stay as they are.";
+const ONCE_MORE: &str = "Go through the welcome again";
 /// The bar, and some air above the panel.
 const BAR: f32 = 84.0;
 
@@ -33,26 +40,58 @@ fn papers(st: &State) -> Vec<Paper> {
 /// The size of the wide one, with what is on it. `None`: it does not fit, or there is nothing to show.
 fn wide(st: &State, ctx: Ctx) -> Option<(f32, f32, Exhibit)> {
     let (w, h) = ((ctx.w - 24.0).min(WIDE.1), (ctx.h - BAR).min(HIGH.1));
-    (w >= WIDE.0 && h >= HIGH.0).then(|| paper::exhibit(&papers(st), |s| Sight::find(s).is_some())).flatten().map(|e| (w, h, e))
+    let mut e = (w >= WIDE.0 && h >= HIGH.0).then(|| paper::exhibit(&papers(st), |s| Sight::find(s).is_some())).flatten()?;
+    // The page before the last one asks about it, so it is not told once more.
+    e.rest.retain(|n| !asks(st) || !matches!(n, Note::Story(s) if s.scene == WELCOME));
+    Some((w, h, e))
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Leaf {
+    Scene(usize),
+    /// Whether they want to go through the new welcome.
+    Asks,
+    Rest,
+}
+fn asks(st: &State) -> bool {
+    st.update.asks && st.update.newer().is_none()
+}
+fn leaves(st: &State, e: &Exhibit) -> Vec<Leaf> {
+    (0..e.scenes.len()).map(Leaf::Scene).chain(asks(st).then_some(Leaf::Asks)).chain((!e.rest.is_empty()).then_some(Leaf::Rest)).collect()
 }
 /// How many pages there are to go through.
 pub fn pages(st: &State, ctx: Ctx) -> usize {
-    wide(st, ctx).map_or(0, |(_, _, e)| e.scenes.len() + !e.rest.is_empty() as usize)
+    wide(st, ctx).map_or(0, |(_, _, e)| leaves(st, &e).len())
 }
 /// Which of them is there, and which one is only to be read.
 pub fn page(st: &State, ctx: Ctx) -> (usize, bool) {
-    let n = pages(st, ctx);
-    let p = st.update.page.min(n.saturating_sub(1));
-    (p, wide(st, ctx).is_none_or(|(_, _, e)| p >= e.scenes.len()))
+    let Some((_, _, e)) = wide(st, ctx) else { return (0, true) };
+    let all = leaves(st, &e);
+    let p = st.update.page.min(all.len().saturating_sub(1));
+    (p, matches!(all.get(p), None | Some(Leaf::Rest)))
 }
-/// There is only one scene, so nothing goes on by itself.
-pub fn alone(st: &State, ctx: Ctx) -> bool {
-    wide(st, ctx).is_some_and(|(_, _, e)| e.scenes.len() == 1)
+/// After how long the page that is there makes room for the next one by itself. Never, if it asks something or is to be read, or if its
+/// scene is the only one.
+pub fn stays(st: &State, ctx: Ctx) -> Option<std::time::Duration> {
+    let (_, _, e) = wide(st, ctx)?;
+    let all = leaves(st, &e);
+    let at = page(st, ctx).0;
+    match all.get(at)? {
+        Leaf::Scene(i) if at + 1 < all.len() && (e.scenes.len() > 1 || asks(st)) => Some(Sight::find(&e.scenes[*i].scene)?.stays()),
+        _ => None,
+    }
+}
+/// Whether something goes on in the page that is there.
+pub fn plays(st: &State, ctx: Ctx) -> bool {
+    wide(st, ctx).is_some_and(|(_, _, e)| page(st, ctx).0 < e.scenes.len())
 }
 /// What a screen reader says of page `i`.
 pub fn says(st: &State, ctx: Ctx, i: usize) -> String {
     let Some((_, _, e)) = wide(st, ctx) else { return String::new() };
-    e.scenes.get(i).map_or_else(|| tr("And also").into(), |s| format!("{}. {}", s.title.trim_end_matches('.'), s.text))
+    match leaves(st, &e).get(i) {
+        Some(Leaf::Scene(i)) => format!("{}. {}", e.scenes[*i].title.trim_end_matches('.'), e.scenes[*i].text),
+        Some(Leaf::Asks) => format!("{}. {}", tr(NEW), tr(AGAIN)),
+        _ => tr("And also").into(),
+    }
 }
 /// What there is to read in the scrolled part.
 fn text(st: &State, ctx: Ctx) -> Vec<Note> {
@@ -112,7 +151,7 @@ fn trouble(st: &State, sh: &Shared, w: f32) -> f32 {
     }
 }
 fn has_foot(st: &State) -> bool {
-    st.update.newer().is_some() || st.update.release.as_ref().is_some_and(|r| !r.page.is_empty()) || st.update.papers.is_empty()
+    asks(st) || st.update.newer().is_some() || st.update.release.as_ref().is_some_and(|r| !r.page.is_empty()) || st.update.papers.is_empty()
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
@@ -127,14 +166,17 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
 }
 
 /// The number, and what there is to say of it.
-fn head(ui: &mut Ui, r: Rect, size: f32) {
+fn head(ui: &mut Ui, r: Rect, size: f32, block: bool) {
     let (st, c) = (ui.st, ui.c);
     let (u, own) = (&st.update, Version::own());
     let shown = u.newer().map_or(own, |r| r.version);
     let line = (size * 1.08).round();
     let number = shown.short();
     let at = rect(r.x - size * 0.045, r.y, r.w, line);
-    ui.part("number", at, |ui| ui.text(&number, at, size, 600, c.text));
+    // Otherwise the block writes it, whose place is in the middle of it.
+    if !block {
+        ui.part("number", at, |ui| ui.text(&number, at, size, 600, c.text));
+    }
     let day = papers(st).first().and_then(|p| p.day).map(i18n::full_date);
     let sub = match (&u.stage, u.newer().is_some()) {
         (_, true) => tr("You have {}").replace("{}", &own.short()),
@@ -187,12 +229,23 @@ fn foot(ui: &mut Ui, mut a: Rect) {
         if w <= foot.w {
             ui.button(foot.cut_left(w), None, later, Kind::Quiet, Act::Close);
         }
-    } else if let Some(r) = u.release.as_ref().filter(|r| !r.page.is_empty()) {
+        return;
+    }
+    // Where there is no page for it, the question is a button.
+    if asks(st) {
+        let w = wide(ui, tr(ONCE_MORE), 36.0).min(foot.w);
+        ui.button(foot.cut_left(w), None, tr(ONCE_MORE), Kind::Primary, Act::Again(true));
+        foot.cut_left(19.0);
+    }
+    if let Some(r) = u.release.as_ref().filter(|r| !r.page.is_empty()) {
         let label = tr("All changes");
         let w = wide(ui, label, 26.0);
+        if w - 13.0 > foot.w {
+            return;
+        }
         // The words, not the invisible button, line up with what is above.
         ui.button(rect(foot.x - 13.0, foot.y, w, foot.h), None, label, Kind::Quiet, Act::Url(r.page.clone())).role = Role::Link;
-    } else if u.papers.is_empty() {
+    } else if u.papers.is_empty() && !asks(st) {
         let w = wide(ui, tr("Close"), 36.0).max(92.0);
         ui.button(foot.cut_left(w), None, tr("Close"), Kind::Normal, Act::Close);
     }
@@ -207,7 +260,7 @@ pub fn draw(ui: &mut Ui) {
     (a.y, a.h) = (a.y - 4.0, a.h + 4.0);
     ui.icon_button(rect(a.right() - 26.0, a.y - 4.0, 30.0, 30.0), g::CLOSE, tr("Close"), Act::Close);
     let top = a.cut_top(HEAD);
-    head(ui, rect(top.x, top.y, top.w - 40.0, top.h), 34.0);
+    head(ui, rect(top.x, top.y, top.w - 40.0, top.h), 34.0, false);
     if has_foot(st) {
         let high = FOOT + trouble(st, ui.p.shared(), a.w);
         let r = a.cut_bottom(high);
@@ -229,8 +282,8 @@ fn exhibit(ui: &mut Ui, e: &Exhibit) {
     let left = if a.w >= 1000.0 { 256.0 } else { 204.0 };
     let list = rect(28.0, 20.0, left, a.h - 44.0);
     let big = if a.w >= 1000.0 { 60.0 } else { 48.0 };
-    head(ui, list, big);
     let offers = u.newer().is_some();
+    head(ui, list, big, !offers);
     let mut rows = list;
     rows.cut_top((big * 1.08).round() + 20.0 + 24.0);
     if offers {
@@ -240,8 +293,9 @@ fn exhibit(ui: &mut Ui, e: &Exhibit) {
         rows.cut_bottom(10.0);
     }
     let rest = !e.rest.is_empty();
+    let all = leaves(st, e);
     // A single one needs no list: its words are there instead, and it has the stage for itself.
-    let one = e.scenes.first().filter(|_| e.scenes.len() == 1).map(|s| (s, high(ui.p.shared(), s, UNDER, list.w))).filter(|(_, h)| h + 78.0 <= rows.h);
+    let one = e.scenes.first().filter(|_| e.scenes.len() == 1 && !asks(st)).map(|s| (s, high(ui.p.shared(), s, UNDER, list.w))).filter(|(_, h)| h + 78.0 <= rows.h);
     if let Some((s, h)) = one {
         let r = rect(list.x, rows.y, list.w, h);
         words(ui, s, r, UNDER, !reads);
@@ -258,24 +312,34 @@ fn exhibit(ui: &mut Ui, e: &Exhibit) {
         }
     }
     // As far apart as there is room.
-    let step = ((rows.h - if rest { 38.0 } else { 0.0 }) / e.scenes.len() as f32).clamp(26.0, 42.0).floor();
+    let step = ((rows.h - if rest { 38.0 } else { 0.0 }) / (all.len() - rest as usize) as f32).clamp(26.0, 42.0).floor();
     let mut y = rows.y;
-    let names: Vec<(&str, f32, f32, u16)> =
-        e.scenes.iter().map(|s| (Sight::find(&s.scene).map_or("", |s| s.name()), step, if step < 34.0 { 15.0 } else { 17.0 }, 600)).chain(rest.then(|| (tr("And also"), 31.0, 14.0, 400))).collect();
-    for (i, (name, h, size, weight)) in names.iter().enumerate().filter(|_| one.is_none()) {
-        if *weight == 400 {
+    for (i, leaf) in all.iter().enumerate().filter(|_| one.is_none()) {
+        let scene = if let Leaf::Scene(i) = leaf { Some(&e.scenes[*i]) } else { None };
+        let sight = scene.and_then(|s| Sight::find(&s.scene));
+        let (name, title) = match leaf {
+            Leaf::Scene(_) => (sight.map_or("", |s| s.name()), scene.map_or("", |s| s.title.as_str())),
+            Leaf::Asks => (tr("The welcome"), tr(NEW)),
+            Leaf::Rest => (tr("And also"), ""),
+        };
+        let (h, size, weight) = if *leaf == Leaf::Rest { (31.0, 14.0, 400) } else { (step, if step < 34.0 { 15.0 } else { 17.0 }, 600) };
+        if *leaf == Leaf::Rest {
             y += 7.0;
         }
-        let r = rect(list.x, y, list.w, *h);
+        let r = rect(list.x, y, list.w, h);
         let on = i == at;
         // The names keep their place, only their light changes.
-        ui.part(("name", i), rect(r.x + 16.0, r.y, r.w - 16.0, r.h), |ui| ui.text(name, rect(r.x + 16.0, r.y, r.w - 16.0, r.h), *size, *weight, if on { c.text } else { c.dim }));
-        let title = e.scenes.get(i).map_or("", |s| s.title.as_str());
+        ui.part(("name", i), rect(r.x + 16.0, r.y, r.w - 16.0, r.h), |ui| ui.text(name, rect(r.x + 16.0, r.y, r.w - 16.0, r.h), size, weight, if on { c.text } else { c.dim }));
         let s = ui.spot(rect(r.x + 6.0, r.y + 1.0, r.w - 6.0, r.h - 2.0), name, 10.0, Act::Notes(i));
         (s.role, s.detail) = (Role::Radio(on), title.into());
         if on {
             let q = (h - 18.0).max(14.0);
-            ui.out.rail = Some(Rail { r: rect(list.x, (r.cy() - q / 2.0).round(), 2.0, q), page: (i, u.turn), runs: u.runs && !reads });
+            ui.out.rail = Some(Rail {
+                r: rect(list.x, (r.cy() - q / 2.0).round(), 2.0, q),
+                page: (i, u.turn),
+                runs: u.runs && stays(st, ui.ctx).is_some(),
+                stays: sight.map_or(Default::default(), |s| s.stays()),
+            });
         }
         y += h;
     }
@@ -283,11 +347,35 @@ fn exhibit(ui: &mut Ui, e: &Exhibit) {
     let stage = rect(28.0 + left + 20.0, EDGE, a.w - left - 48.0 - EDGE, a.h - 2.0 * EDGE);
     ui.row_card("stage", stage, ROUND, c.card);
     ui.out.place = (0, at as i32);
-    if reads {
-        let r = rect(stage.x + 28.0, stage.y + 26.0, stage.w - 28.0 - 52.0, stage.h - 26.0 - 10.0);
-        ui.out.body = Some((r, columns(ui.p.shared(), &e.rest, r.w).1 + 16.0));
-    } else {
-        let s = &e.scenes[at];
+    let leaf = all.get(at).copied().unwrap_or(Leaf::Rest);
+    let seat = match leaf {
+        Leaf::Scene(_) => Seat::Dot,
+        Leaf::Asks => Seat::Asks,
+        Leaf::Rest => Seat::End,
+    };
+    let there = place(stage, seat);
+    if !offers {
+        let line = (big * 1.08).round();
+        ui.out.perch = Some(Perch { seat, version: Version::own(), number: rect(list.x - big * 0.045, list.y, list.w, line), size: big, there, high: a.h });
+    }
+    if leaf == Leaf::Asks {
+        ui.within("asks", |ui| question(ui, stage));
+    } else if let Leaf::Rest = leaf {
+        let mut r = rect(stage.x + 28.0, stage.y + 26.0, stage.w - 28.0 - 52.0, stage.h - 26.0 - 10.0);
+        // The block may still stand beside the question when this comes, and goes down from there.
+        if asks(st) {
+            let from = place(stage, Seat::Asks);
+            r.w = from.x - from.size * 0.55 - 16.0 - r.x;
+        }
+        let mut h = columns(ui.p.shared(), &e.rest, r.w).1;
+        // The block has its corner for itself.
+        if !offers && r.y + h > there.y - there.size - 14.0 {
+            r.w = r.w.min(there.x - there.size / 2.0 - 24.0 - r.x);
+            h = columns(ui.p.shared(), &e.rest, r.w).1;
+        }
+        ui.out.body = Some((r, h + 16.0));
+    } else if let Leaf::Scene(i) = leaf {
+        let s = &e.scenes[i];
         match Sight::find(&s.scene).filter(|_| one.is_some()) {
             Some(sight) => {
                 let under = one.map_or(0.0, |o| rows.y + o.1 + 16.0);
@@ -297,6 +385,35 @@ fn exhibit(ui: &mut Ui, e: &Exhibit) {
         }
     }
     ui.icon_button(rect(stage.right() - 40.0, stage.y + 10.0, 30.0, 30.0), g::CLOSE, tr("Close"), Act::Close);
+}
+/// Where the block stands on the stage, once it is no longer the dot.
+fn place(stage: Rect, seat: Seat) -> Stand {
+    match seat {
+        Seat::End => Stand { x: stage.right() - 62.0, y: stage.bottom() - 26.0, size: 64.0 },
+        _ => Stand { x: stage.right() - if stage.w > 700.0 { 124.0 } else { 84.0 }, y: (stage.cy() + 44.0).round(), size: 96.0 },
+    }
+}
+/// The one thing the notes ask.
+fn question(ui: &mut Ui, stage: Rect) {
+    // Not so wide that the block would come down over the end of a line.
+    let (sizes, side, most) = if stage.w > 700.0 { (BESIDE, 40.0, 400.0) } else { (UNDER, 28.0, 340.0) };
+    let (yes, no) = (tr(ONCE_MORE), tr("No, thanks"));
+    let w = (place(stage, Seat::Asks).x - 48.0 - 24.0 - stage.x - side).min(most);
+    let s = Story { title: tr(NEW).into(), text: tr(AGAIN).into(), scene: String::new() };
+    let h = high(ui.p.shared(), &s, sizes, w);
+    let (a, b) = (ui.p.measure(yes, 13.0, 600) + 36.0, ui.p.measure(no, 13.0, 600) + 28.0);
+    // One below the other, if the words are long.
+    let two = a + 6.0 + b > w;
+    let foot = if two { 2.0 * FOOT + 6.0 } else { FOOT };
+    let whole = h + 24.0 + foot;
+    // Where there is less room the words are at the foot, as they are under a scene.
+    let y = if stage.w > 700.0 { stage.cy() - whole / 2.0 } else { stage.bottom() - 24.0 - whole }.round();
+    let r = rect(stage.x + side, y, w, h);
+    words(ui, &s, r, sizes, true);
+    let y = r.bottom() + 24.0;
+    ui.button(rect(r.x, y, a.min(w), FOOT), None, yes, Kind::Primary, Act::Again(true));
+    let q = if two { rect(r.x, y + FOOT + 6.0, b, FOOT) } else { rect(r.x + a + 6.0, y, b, FOOT) };
+    ui.button(q, None, no, Kind::Quiet, Act::Again(false));
 }
 /// The narrowest room in which a title has as few lines as in `w`, so that no word is left alone on the last one.
 fn snug(sh: &Shared, text: &str, size: f32, w: f32) -> f32 {
@@ -344,7 +461,10 @@ fn scene(ui: &mut Ui, s: &Story, stage: Rect) {
         words(ui, s, r, UNDER, true);
         // Clear of the cross in the corner.
         let side = if stage.w > 700.0 { 26.0 } else { 46.0 };
-        (room, name) = (rect(stage.x + side, stage.y + 18.0, stage.w - 2.0 * side, r.y - stage.y - 18.0 - 18.0), Rect::default());
+        let (y, h) = (stage.y + 18.0, r.y - stage.y - 18.0 - 18.0);
+        // The bar goes through from one edge to the other.
+        room = if sight == Sight::Volume { rect(stage.x, y, stage.w, h) } else { rect(stage.x + side, y, stage.w - 2.0 * side, h) };
+        name = Rect::default();
     } else {
         // The two stand together in the middle, and none of it is empty.
         let (sizes, side) = if stage.w > 700.0 { (BESIDE, 40.0) } else { (UNDER, 28.0) };
@@ -433,6 +553,7 @@ fn sh_wide(ui: &Ui) -> f32 {
 mod tests {
     use super::*;
     use smooth_compose::Gfx;
+    use smooth_core::release::Release;
     fn ctx(w: f32, h: f32) -> Ctx {
         Ctx { docked: false, apps: 0, monitor: 1, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true }
     }
@@ -477,6 +598,101 @@ mod tests {
         st.update.page = 99;
         assert_eq!(page(&st, c), (3, true), "the last one");
     }
+    fn see(gfx: &std::rc::Rc<Gfx>, st: &State, c: Ctx) -> Out {
+        let (w, h) = size(st, &gfx.shared, c);
+        let mut out = Out::default();
+        gfx.rehearse(w, h, 1.0, rect(0.0, 0.0, w, h), |p| {
+            let mut ui = Ui::new(p, st, c);
+            draw(&mut ui);
+            out = ui.done();
+        })
+        .unwrap();
+        out
+    }
+    /// It stands before the last page, waits, and is only there if somebody is to be asked. The notes themselves cannot bring it.
+    #[test]
+    fn the_question_is_a_page_of_its_own() {
+        let c = ctx(1920.0, 1080.0);
+        let mut st = with(&many(3));
+        assert_eq!((pages(&st, c), stays(&st, c)), (4, Some(Sight::Clock.stays())));
+        st.update.page = 3;
+        assert_eq!((page(&st, c), stays(&st, c)), ((3, true), None));
+        st.update.asks = true;
+        assert_eq!((pages(&st, c), page(&st, c), stays(&st, c)), (5, (3, false), None), "it does not go on past a question");
+        st.update.page = 4;
+        assert_eq!((page(&st, c), stays(&st, c)), ((4, true), None));
+        (st.update.page, st.update.asks) = (2, false);
+        assert!(stays(&st, c).is_some());
+        let mut st = with("- **A.** a <!-- scene: clock -->\n- **B.** b <!-- scene: welcome -->\n### Fixed\n- c");
+        assert_eq!(pages(&st, c), 2);
+        assert!(text(&st, c).iter().any(|n| matches!(n, Note::Story(s) if s.title == "B")));
+        st.update.asks = true;
+        assert_eq!(pages(&st, c), 3);
+        assert!(!text(&st, c).iter().any(|n| matches!(n, Note::Story(s) if s.title == "B")), "it is told twice");
+        // Before the version is there nobody is asked.
+        st.update.release = Some(Release { version: Version(99, 0, 0), day: None, body: many(2), url: String::new(), api: String::new(), size: 0, sum: String::new(), page: String::new() });
+        assert!(st.update.newer().is_some() && pages(&st, c) == 3);
+    }
+    /// In every language and on every screen it fits, both answers can be clicked, and the block passes over nothing there is to read. Where there
+    /// is no room for pages there is still a button.
+    #[test]
+    fn the_question_fits_and_the_block_passes_over_no_word() {
+        if !crate::bench::aside(module_path!(), "the_question_fits_and_the_block_passes_over_no_word") {
+            return;
+        }
+        crate::reel::on_stage();
+        let gfx = Gfx::new().unwrap();
+        for lang in ["en", "fr", "de", "es", "it", "pl", "pt", "ru", "zh-cn"] {
+            i18n::set_language(lang);
+            let md = include_str!("../../../../CHANGELOG.md").split("\n## ").nth(1).and_then(|t| t.split_once('\n')).unwrap().1;
+            let mut st = with("");
+            (st.update.papers, st.update.asks) = (vec![paper::read(Version::own(), None, md, lang)], true);
+            for (w, h) in [(1920.0, 1080.0), (1280.0, 720.0), (911.0, 512.0), (804.0, 450.0)] {
+                let c = ctx(w, h);
+                st.update.page = 4;
+                let out = see(&gfx, &st, c);
+                let (size, sh) = (size(&st, &gfx.shared, c), &gfx.shared);
+                let answers: Vec<Rect> = [true, false].iter().map(|yes| out.spots.iter().find(|s| matches!(s.act, Act::Again(y) if y == *yes)).unwrap().r).collect();
+                let perch = out.perch.unwrap();
+                assert_eq!(perch.seat, Seat::Asks);
+                let said = out.spots.iter().find(|s| s.label == tr(NEW)).unwrap().r;
+                let block = rect(perch.there.x - perch.there.size / 2.0, perch.there.y - perch.there.size, perch.there.size, perch.there.size);
+                let meets = |a: &Rect, b: &Rect| a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
+                let all = [said, answers[0], answers[1]];
+                // The title is not as wide as the text.
+                let big = if size.0 > 1000.0 { BESIDE.0 } else { UNDER.0 };
+                let (a, b) = sh.measure(tr(NEW), big, 600, Some(said.w));
+                let lines = [rect(said.x, said.y, a, b), rect(said.x, said.y + b, sh.measure(tr(AGAIN), said.h, 400, None).0.min(said.w), said.h - b)];
+                for (i, r) in all.iter().enumerate() {
+                    assert!(r.y > 0.0 && r.bottom() < size.1 && r.right() < size.0, "{lang} {w}: {r:?} in {size:?}");
+                    assert!(!meets(r, &block) && !all[i + 1..].iter().any(|b| meets(r, b)), "{lang} {w}: {all:?} {block:?}");
+                }
+                let names: Vec<Rect> = out.spots.iter().filter(|s| matches!(s.act, Act::Notes(_))).map(|s| s.r).collect();
+                assert_eq!(names.len(), 6);
+                let from = Perch { seat: Seat::Dot, ..perch };
+                for r in from.path(sh, perch.there, from.hop(sh)) {
+                    assert!(r.y >= 0.0 && r.right() < size.0, "{lang} {w}: {r:?} leaves the panel");
+                    let what = lines.iter().chain(&all[1..]).chain(&names).find(|b| meets(&r, b));
+                    assert!(what.is_none(), "{lang} {w}: at {r:?} it is over {what:?}");
+                }
+                // And from there to its corner on the last page.
+                st.update.page = 5;
+                let out = see(&gfx, &st, c);
+                let (last, (body, high)) = (out.perch.unwrap(), out.body.unwrap());
+                let text = rect(body.x, body.y, body.w, high.min(body.h));
+                assert_eq!(last.seat, Seat::End);
+                assert!(perch.path(sh, last.there, 22.0).iter().all(|r| !meets(r, &text)), "{lang} {w}: {text:?}");
+            }
+            // One column, and notes without a scene.
+            for md in ["- **A.** a <!-- scene: clock -->", "- a"] {
+                st.update.papers = vec![paper::read(Version::own(), None, md, lang)];
+                let c = if md.contains("scene") { ctx(683.0, 384.0) } else { ctx(1920.0, 1080.0) };
+                let out = see(&gfx, &st, c);
+                let r = out.spots.iter().find(|s| matches!(s.act, Act::Again(true))).unwrap().r;
+                assert!(out.perch.is_none() && r.right() < W, "{lang}: {r:?}");
+            }
+        }
+    }
     /// What is written for the next version has the same scenes in both languages, the program knows all of them, and what is left is short.
     #[test]
     fn the_next_notes_are_ready() {
@@ -489,7 +705,7 @@ mod tests {
         };
         let (en, fr) = (seen("en"), seen("fr"));
         assert_eq!(en, fr);
-        assert!(en.0.iter().all(|s| Sight::find(s).is_some()), "{:?}", en.0);
+        assert!(en.0.iter().all(|s| Sight::find(s).is_some() || s == WELCOME), "{:?}", en.0);
         assert!(en.1 <= 30, "{} lines are too many: the rest goes under Everything in detail", en.1);
     }
     /// Nothing of the notes is lost on the way to the page, in one column or in two, and nothing lies on something else.

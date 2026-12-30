@@ -220,7 +220,13 @@ fn the_showcase() {
     const ALL: [&str; 6] = ["clock", "screens", "themes", "clips", "call", "calendar"];
     // The name, how large everything is, the screen, whether it is dark, which scenes, and whether there is a last page.
     type Case = (&'static str, f32, (i32, i32), bool, &'static [&'static str], bool);
-    let cases: [Case; 8] = [
+    let cases: [Case; 13] = [
+        // The next version's own notes, with the page about the welcome. Each scene has its time. `-en` in English.
+        ("next", 1.0, (1920, 1080), true, &[], true),
+        ("next-en", 1.0, (1920, 1080), true, &[], true),
+        ("next-light", 1.5, (1920, 1080), false, &[], true),
+        ("next-large", 1.5, (1920, 1080), true, &[], true),
+        ("next-small", 1.5, (1366, 768), true, &[], true),
         ("show", 1.0, (1920, 1080), true, &ALL[..4], true),
         ("show-six", 1.0, (1920, 1080), true, &ALL, true),
         ("show-one", 1.0, (1920, 1080), true, &ALL[..1], false),
@@ -235,8 +241,13 @@ fn the_showcase() {
             continue;
         }
         let mut st = bar(dark);
-        let md = crate::render::told(scenes, rest);
-        st.update.papers = vec![smooth_core::paper::read(Version(0, 7, 0), Some(smooth_core::date::Date::new(2026, 12, 28)), &md, "fr")];
+        let next = name.starts_with("next");
+        let language = if name.ends_with("-en") { "en" } else { "fr" };
+        smooth_core::i18n::set_language(language);
+        let own = include_str!("../../../../CHANGELOG.md").split("\n## ").nth(1).and_then(|t| t.split_once('\n')).unwrap().1;
+        let md = if next { own.into() } else { crate::render::told(scenes, rest) };
+        st.update.asks = next;
+        st.update.papers = vec![smooth_core::paper::read(Version(0, 7, 0), Some(smooth_core::date::Date::new(2026, 12, 28)), &md, language)];
         if name == "show-offer" {
             offer(&mut st);
             st.update.release.as_mut().unwrap().body = md;
@@ -256,6 +267,7 @@ fn the_showcase() {
             (set.st.update.page, set.st.update.turn) = (p, p as u32);
             set.o.refresh(&set.st, set.motion, &shown, if p == 0 { topic::ALL } else { topic::UPDATE }).unwrap();
             let long = std::env::var("SMOOTH_FILM_LONG").map_or(2600, |s| s.parse().unwrap());
+            let long = if next { crate::views::update::stays(&set.st, set.o.ctx).map_or(3400, |d| d.as_millis() as u64) } else { long };
             let end = Instant::now() + Duration::from_millis(long);
             let mut next = Instant::now();
             while Instant::now() < end {

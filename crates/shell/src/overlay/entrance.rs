@@ -112,6 +112,11 @@ impl Overlay {
     pub fn waits(&self) -> Option<Waits> {
         self.waits
     }
+    /// Whether a screen reader hears of the bar. As long as nothing is seen of it there is nothing to press: it waits for an answer, for its
+    /// moment, or behind the butter.
+    pub fn heard(&self) -> bool {
+        self.waits != Some(Waits::Unseen) && !self.pours()
+    }
     /// Its ground lies over the taskbar of Windows, or will in a moment.
     pub fn covers(&self) -> bool {
         self.waits.map_or(self.ctx.docked, |w| w == Waits::Ground)
@@ -148,7 +153,9 @@ impl Overlay {
     /// Everything is painted and in its place. Hide what comes later.
     pub(super) fn arrive(&mut self, st: &State, motion: Motion) -> Result<()> {
         let (how, over, _) = self.coming;
-        if how == Show::Rise || motion.reduced || self.side != Side::Here {
+        // As long as something is asked nothing is seen of it, whatever else.
+        let asks = st.asked.is_some();
+        if !asks && (how == Show::Rise || motion.reduced || self.side != Side::Here) {
             let there = motion.reduced || self.side != Side::Here;
             let spring = motion.sink().filter(|_| !there);
             if st.cfg.bar.dock() {
@@ -161,7 +168,7 @@ impl Overlay {
         let here = Away { x: 0.0, y: 0.0, scale: 1.0 };
         let carriers = self.carriers.iter().map(|c| &c.1).chain(self.grounds.iter().map(|g| &g.carrier));
         carriers.into_iter().try_for_each(|c| c.enter(here, None, Duration::ZERO, Duration::ZERO))?;
-        let ground = st.cfg.bar.dock() && how != Show::Over && (self.ctx.docked || how == Show::Quiet);
+        let ground = !asks && st.cfg.bar.dock() && how != Show::Over && (self.ctx.docked || how == Show::Quiet);
         self.waits = Some(if ground { Waits::Ground } else { Waits::Unseen });
         fade(&self.bars, None, 0.0, Duration::ZERO, Duration::ZERO)?;
         if !ground {

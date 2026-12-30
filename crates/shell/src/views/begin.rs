@@ -76,6 +76,15 @@ pub fn words(st: &State) -> Words {
             .into(),
         ),
         Stage::Failed(s) => {
+            // The Store lets no program fetch another one.
+            if s == Snag::Plan && st.packaged {
+                let (main, also) = (Some(other(Gate::ChatGpt)), vec![halt()]);
+                return Words {
+                    main,
+                    also,
+                    ..say(tr("Not with this plan"), tr("It needs a program from OpenAI that the version from the Store may not fetch. OpenRouter or a key of your own will do.").into())
+                };
+            }
             let again = match s {
                 Snag::Plan => (tr("Download it ({} MB)").replace("{}", &megabytes().to_string()), Chatting::Fetch),
                 Snag::Cut => (tr("Go on").into(), Chatting::Fetch),

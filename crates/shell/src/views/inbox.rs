@@ -15,6 +15,7 @@ use smooth_core::config::Island;
 use smooth_core::date::{minutes, Date};
 use smooth_core::guide::{self, Ask, Guide, Proof, Provider, Step, Trouble};
 use smooth_core::i18n::{capital, colon, long_date, plural, tr};
+use smooth_core::kinds::Kind as Sort;
 use smooth_core::letter::{host, pretends, Block, Head, Letter};
 use smooth_core::mail::{self, Place};
 use smooth_core::{inner, rect, Rect};
@@ -62,8 +63,8 @@ fn sheet(st: &State) -> Sheet {
 pub fn key(st: &State) -> String {
     match (sheet(st), &st.guide) {
         (Sheet::Guide, Some(g)) => format!("guide{:?}{:?}{}", g.step, g.proof, g.by_hand),
-        (Sheet::Letter, _) => st.post.open.as_ref().map_or(String::new(), |o| format!("letter{}{}", o.user, o.uid)),
-        (Sheet::Inbox, _) => format!("inbox{}{}", st.post.unread, st.post.only.as_deref().unwrap_or("")),
+        (Sheet::Letter, _) => st.post.open.as_ref().map_or(String::new(), |o| format!("letter{}{}{}", o.user, o.uid, o.junk)),
+        (Sheet::Inbox, _) => format!("inbox{:?}{}{}", st.post.kind, st.post.unread, st.post.only.as_deref().unwrap_or("")),
         _ => "front".into(),
     }
 }
@@ -446,9 +447,10 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
         Sheet::Guide => fitting(st, sh, most - AROUND).1,
         Sheet::Letter => MOST,
         Sheet::Inbox => {
-            // With several mailboxes it stays as high as all of it needs, or the tabs would run away from the pointer.
+            // Where there is something to choose above the list it stays as high as all of it needs, or that would run away from the
+            // pointer. And what was just put away keeps its room until it is certain: that is where the way back stands.
             let several = st.several();
-            let list = rows_height(if several { st.post.all() } else { st.post.shown() });
+            let list = rows_height(if several || st.post.rules.sort || st.post.going.is_some() { st.post.kept() } else { st.post.shown() });
             FILTER + tabs(st, sh, W - 2.0 * SIDE).1 + if list == 0.0 { 200.0 } else { list + 6.0 } + (notes(st, several).len() + st.post.failed.is_some() as usize + offers(st) as usize) as f32 * NOTE
         }
     };
@@ -757,13 +759,13 @@ fn tabs(st: &State, sh: &Shared, room: f32) -> (Vec<Tab>, f32) {
     let tab = |user: Option<String>, name: String, colour| {
         let trouble = user.as_ref().and_then(|u| super::mail::trouble(st.mail.get(u)?)).map(|t| t.passes());
         let silent = user.as_ref().is_some_and(|u| st.post.silent.contains(u)).then_some(true);
-        let count = user.as_ref().map_or(0, |u| st.post.count_of(u));
+        let count = user.as_ref().map_or(0, |u| st.post.new_in(u));
         Tab { w: wide(&name), trouble: trouble.or(silent), user, name, colour, count, r: Rect::default() }
     };
     let names = smooth_core::boxes::names(&st.cfg.mail.accounts);
     let boxes = st.cfg.mail.accounts.iter().zip(names).filter(|(a, _)| a.enabled).map(|(a, n)| tab(Some(a.user.clone()), n, a.colour));
     let mut all: Vec<Tab> = std::iter::once(tab(None, tr("All boxes").into(), 0)).chain(boxes).collect();
-    let around = |t: &Tab| 2.0 * BESIDE + if t.user.is_some() { 13.0 } else { 0.0 } + if t.count > 0 { wide(&t.count.to_string()) + 6.0 } else { 0.0 };
+    let around = |t: &Tab| 2.0 * BESIDE + if t.user.is_some() { 13.0 } else { 0.0 } + if t.count > 0 { wide(&count_of(t.count)) + 6.0 } else { 0.0 };
     let total = |most: f32| all.iter().map(|t| t.w.min(most) + around(t)).sum::<f32>();
     let most = (0..=22).map(|n| 118.0 - 3.0 * n as f32).find(|m| total(*m) <= room).unwrap_or(118.0);
     let (mut x, mut y) = (0.0, 0.0);
@@ -806,7 +808,7 @@ fn mailboxes(ui: &mut Ui, a: &mut Rect) {
             ui.text(&t.name, q.cut_left(t.w + 0.5), 12.0, 600, if on { c.text } else { c.dim });
             if t.count > 0 {
                 q.cut_left(6.0);
-                let n = t.count.to_string();
+                let n = count_of(t.count);
                 let w = ui.p.measure(&n, 12.0, 600).ceil();
                 ui.text(&n, q.cut_left(w + 0.5), 12.0, 600, if on { c.text } else { c.dim });
             }
@@ -867,7 +869,7 @@ fn own(c: &Palette, h: &Head) -> (Color, Color) {
     let own = Color::from_hsl(hue, 0.55, 0.5); // typed
     (c.solid.mix(own, if c.dark { 0.38 } else { 0.18 }), c.text.mix(own, if c.dark { 0.22 } else { 0.45 }))
 }
-fn face(ui: &Ui, h: &Head, r: Rect) {
+pub fn face(ui: &Ui, h: &Head, r: Rect) {
     let (ground, ink) = own(&ui.c, h);
     ui.p.fill(r, r.h / 2.0, ground);
     ui.center(&h.initial(), r, r.h * 0.42, 600, ink);
@@ -894,7 +896,7 @@ fn as_of(st: &State) -> Option<String> {
     Some(if day == st.today() { tr("up to date at {}").replace("{}", &st.clock(minutes(at))) } else { tr("up to date on {}").replace("{}", &long_date(day)) })
 }
 fn unread(st: &State) -> usize {
-    st.post.only.as_ref().map_or_else(|| st.post.count(), |u| st.post.count_of(u))
+    st.post.new_of(st.post.kind)
 }
 /// How it is with the mail: the line below the title.
 pub fn standing(st: &State) -> String {
@@ -903,6 +905,7 @@ pub fn standing(st: &State) -> String {
         _ if !st.post.known() && notes(st, false).is_empty() => tr("Connecting…").into(),
         _ if st.post.since.is_some() => tr("Checking for new mail…").into(),
         _ if !st.post.known() => String::new(),
+        _ if st.post.kind == Sort::Junk => tr("Links and pictures stay off in here").into(),
         _ => {
             let first = if new == 0 { tr("All read").to_string() } else { plural(new as u64, "unread mail", "unread mails") };
             [Some(first), as_of(st)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
@@ -939,10 +942,9 @@ pub(super) fn ask_once(ui: &mut Ui, line: Rect, glyph: char, words: &str, [add, 
 fn inbox(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let new = unread(st);
-    let waits = !st.post.known();
     let r = head(ui, &mut a, tr("Mail"), &standing(st), tr("Back"), None);
-    // With one mailbox that is said in words, below.
-    let more = st.several() || st.post.going.is_some();
+    // With one mailbox that is said in words below, if there is room for it.
+    let more = st.several() || st.post.rules.sort;
     let again = rect(r.right() - if more { 94.0 } else { 60.0 }, r.cy() - 16.0, 32.0, 32.0);
     if more {
         ui.icon_button(rect(r.right() - 60.0, r.cy() - 16.0, 32.0, 32.0), g::ADD, tr("Another mailbox"), Act::Post(Post::Begin));
@@ -954,6 +956,24 @@ fn inbox(ui: &mut Ui, mut a: Rect) {
 
     let mut row = a.cut_top(FILTER);
     row.h = 32.0;
+    if st.post.rules.sort {
+        sorts(ui, row);
+    } else {
+        filter(ui, row, new);
+    }
+    mailboxes(ui, &mut a);
+    if st.post.going.is_some() {
+        let r = a.cut_bottom(NOTE);
+        undo(ui, rect(r.x, r.bottom() - 32.0, r.w, 32.0));
+    }
+    if offers(st) {
+        offer(ui, &mut a);
+    }
+    inbox_list(ui, a);
+}
+/// What there is to choose from where nothing is sorted.
+fn filter(ui: &mut Ui, mut row: Rect, new: usize) {
+    let (st, c) = (ui.st, ui.c);
     let unread = if new > 0 { format!("{}  {new}", tr("Unread")) } else { tr("Unread").to_string() };
     let w = [tr("All"), unread.as_str()].map(|s| ui.p.measure(s, 12.5, 600) + 28.0);
     let cells = [row.cut_left(w[0]), row.cut_left(w[1])];
@@ -964,14 +984,101 @@ fn inbox(ui: &mut Ui, mut a: Rect) {
         ui.part(("filter", i), cell, |ui| ui.center(label, cell, 12.5, 600, if on { c.text } else { c.dim }));
         ui.spot(cell, label, soft(32.0), Act::Post(Post::Unread(i == 1))).role = Role::Radio(on);
     }
-    if !st.several() && st.post.going.is_none() {
+    if !st.several() {
         another(ui, row);
     }
-    undo(ui, row);
-    mailboxes(ui, &mut a);
-    if offers(st) {
-        offer(ui, &mut a);
+}
+
+/// The sign of a sort of mails.
+fn sign_of(k: Sort) -> char {
+    match k {
+        Sort::Main => g::PERSON,
+        Sort::Promotions => sign::TAG,
+        Sort::Social => sign::PEOPLE,
+        Sort::Updates => g::BELL,
+        Sort::Junk => sign::JUNK,
     }
+}
+/// One of the sorts above the list. Only the chosen one says its name, the others have a sign, and a number if there is something new.
+struct Chip {
+    kind: Sort,
+    r: Rect,
+    /// So wide is its name.
+    name: f32,
+    count: String,
+}
+const CHIP: f32 = 9.0;
+const SIGN: f32 = 15.0;
+fn chips(st: &State, sh: &Shared, row: Rect) -> Vec<Chip> {
+    let wide = |s: &str| sh.measure(s, 12.5, 600, None).0.ceil();
+    let mut all: Vec<Chip> = st.post.kinds().into_iter().map(|kind| Chip { kind, r: Rect::default(), name: 0.0, count: count_of(st.post.new_of(kind)) }).collect();
+    let around = |t: &Chip| 2.0 * CHIP + SIGN + if t.count.is_empty() { 0.0 } else { wide(&t.count) + 5.0 };
+    // The name of the chosen one gives way before anything lies on another.
+    let left = row.w - all.iter().map(around).sum::<f32>() - 7.0;
+    let mut x = row.x;
+    for t in &mut all {
+        let mut w = around(t);
+        if t.kind == st.post.kind {
+            t.name = wide(tr(t.kind.name())).min(left.max(24.0));
+            w += t.name + 7.0;
+        }
+        t.r = rect(x, row.y, w, row.h);
+        x += w;
+    }
+    all
+}
+fn count_of(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1..=99 => n.to_string(),
+        _ => "99+".into(),
+    }
+}
+/// The sorts, and at the end of the row whether only those are wanted that nobody has read.
+fn sorts(ui: &mut Ui, mut row: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let only = row.cut_right(32.0);
+    row.cut_right(6.0);
+    let all = chips(st, ui.p.shared(), row);
+    let scope = ui.enter("sorts");
+    if let Some(t) = all.iter().find(|t| t.kind == st.post.kind) {
+        ui.light("sort", row, t.r, soft(32.0), c.track);
+    }
+    for t in &all {
+        let (on, name) = (t.kind == st.post.kind, tr(t.kind.name()));
+        let ink = if on { c.text } else { c.dim };
+        let mut q = t.r.inset(CHIP, 0.0);
+        let s = q.cut_left(SIGN);
+        ui.part(("sign", t.kind), s, |ui| ui.p.icon(sign_of(t.kind), s, 14.0, ink));
+        if on {
+            q.cut_left(7.0);
+            let r = q.cut_left(t.name + 0.5);
+            ui.part(("name", t.kind), r, |ui| ui.text(name, r, 12.5, 600, ink));
+        }
+        if !t.count.is_empty() {
+            q.cut_left(5.0);
+            ui.part(("new", t.kind), q, |ui| ui.text(&t.count, rect(q.x, q.y, q.w + 1.0, q.h), 12.5, 600, ink));
+        }
+        let new = st.post.new_of(t.kind);
+        let s = ui.spot(t.r, name, soft(32.0), Act::Post(Post::Kind(t.kind)));
+        s.role = Role::Radio(on);
+        s.tip = (!on).then(|| name.into());
+        s.detail = if new > 0 { plural(new as u64, "unread mail", "unread mails") } else { String::new() };
+    }
+    ui.leave(scope);
+    if st.post.kind != Sort::Junk {
+        let on = st.post.unread;
+        ui.plate("only-new", only, soft(32.0), if on { c.track } else { c.track.alpha(0.0) });
+        ui.part("only-new", only, |ui| ui.p.icon(sign::FILTER, only, 14.0, if on { c.accent } else { c.dim }));
+        let s = ui.spot(only, tr("Unread only"), soft(32.0), Act::Post(Post::Unread(!on)));
+        (s.role, s.tip) = (Role::Toggle(on), Some(tr("Unread only").into()));
+    }
+}
+
+/// What is wrong, and the mails.
+fn inbox_list(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let waits = !st.post.known();
     if let Some(e) = st.post.failed {
         let r = a.cut_top(NOTE);
         let line = rect(r.x, r.y, r.w, NOTE - 8.0);
@@ -1017,18 +1124,45 @@ fn inbox(ui: &mut Ui, mut a: Rect) {
     let list = rows_height(st.post.shown());
     if list > 0.0 {
         // To the edge of the panel, where it fades out.
-        let view = rect(a.x, a.y, a.w, a.h + SIDE);
+        let view = rect(a.x, a.y, a.w, a.h + if st.post.going.is_some() { 0.0 } else { SIDE });
         ui.out.body = Some((view, list + SIDE));
-        let at = st.post.last.as_ref().and_then(|l| row_at(st, l)).map_or(0.0, |y| (y - view.h / 2.0).max(0.0));
+        let at = st.post.last.as_ref().and_then(|l| row_at(st, l)).map_or(st.post.places[st.post.kind.index()], |y| (y - view.h / 2.0).max(0.0));
         ui.out.begin = at;
+        ui.out.stands = places(st);
         return;
     }
+    let (looked, failed) = st.post.spam();
+    match st.post.kind {
+        Sort::Junk if failed => return ui.empty(a, g::OFFLINE, tr("The spam could not be loaded"), tr("Try again when you are online")),
+        Sort::Junk if !looked => return ui.empty(a, sign::JUNK, tr("Looking into the spam…"), ""),
+        Sort::Junk => return ui.rest(a, Still::Dish, tr("No spam"), ""),
+        _ => {}
+    }
     match () {
-        _ if waits && notes(st, false).is_empty() => ui.empty(a, g::MAIL, tr("Your mail is on its way…"), ""),
+        _ if waits && notes(st, false).is_empty() || !waits && st.post.fills() => ui.empty(a, g::MAIL, tr("Your mail is on its way…"), ""),
         _ if waits => ui.empty(a, g::OFFLINE, tr("No mail yet"), tr("It appears as soon as the connection is back.")),
         _ if st.post.unread => ui.rest(a, Still::Whole, tr("All read"), tr("New mail appears here by itself")),
-        _ => ui.rest(a, Still::Dish, tr("Your inbox is empty"), tr("New mail appears here by itself")),
+        _ => match st.post.kind {
+            Sort::Promotions => ui.rest(a, Still::Dish, tr("Nothing here"), tr("Offers and newsletters go here")),
+            Sort::Social => ui.rest(a, Still::Dish, tr("Nothing here"), tr("News from networks and mailing lists goes here")),
+            Sort::Updates => ui.rest(a, Still::Dish, tr("Nothing here"), tr("Receipts, parcels and reports go here")),
+            _ if st.post.all().is_empty() => ui.rest(a, Still::Dish, tr("Your inbox is empty"), tr("New mail appears here by itself")),
+            _ => ui.rest(a, Still::Dish, tr("Nothing here"), tr("New mail appears here by itself")),
+        },
     }
+}
+/// Where each row is, so that whoever has scrolled keeps what they look at when something comes or goes above it.
+fn places(st: &State) -> Vec<(u64, f32)> {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let (mut y, mut all) = (0.0, vec![]);
+    for (_, rows) in days(st.post.shown()) {
+        y += DAY;
+        for (user, h) in rows {
+            all.push((BuildHasherDefault::<DefaultHasher>::default().hash_one((user, h.uid)), y));
+            y += ROW;
+        }
+    }
+    all
 }
 /// Where the row of a mail is in the list.
 fn row_at(st: &State, (user, uid): &(String, u32)) -> Option<f32> {
@@ -1056,19 +1190,21 @@ fn another(ui: &mut Ui, mut row: Rect) {
     });
     ui.spot(r, label, soft(32.0), Act::Post(Post::Begin)).detail = "Gmail, iCloud, Yahoo, Orange, Free…".into();
 }
-/// What was just put away, and the way back.
-fn undo(ui: &mut Ui, mut r: Rect) {
+/// What was just put away, and the way back. It lies below the list, so nothing moves when it goes.
+fn undo(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
-    r.cut_left(12.0);
     let Some(going) = &st.post.going else { return };
-    let w = ui.p.measure(tr("Undo"), 12.5, 600) + 24.0;
-    let b = r.cut_right(w);
-    ui.plate("undo", b, soft(32.0), c.track);
-    ui.part("undo", b, |ui| ui.center(tr("Undo"), b, 12.5, 600, c.text));
-    ui.spot(b, tr("Undo"), soft(32.0), Act::Post(Post::Undo));
-    r.cut_right(10.0);
     let what = if going.place == Place::Archive { tr("Archived") } else { tr("Deleted") };
-    ui.part("what", r, |ui| ui.right(what, r, 12.5, 400, c.dim));
+    ui.plate("undo", r, soft(32.0), c.card);
+    let mut q = r;
+    let b = q.cut_right(ui.p.measure(tr("Undo"), 12.5, 600) + 24.0);
+    q.cut_left(12.0);
+    ui.part("undo", r, |ui| {
+        ui.p.icon(g::CHECK, rect(q.x, q.y, 14.0, q.h), 12.0, c.dim);
+        ui.text(what, rect(q.x + 22.0, q.y, q.w - 22.0, q.h), 12.5, 400, c.text);
+        ui.center(tr("Undo"), b, 12.5, 600, c.accent);
+    });
+    ui.spot(b, tr("Undo"), soft(32.0), Act::Post(Post::Undo)).detail = what.into();
 }
 
 /// A code in the list: what is on its button, how wide that is, and whether it was just copied. It is as wide before as after.
@@ -1082,7 +1218,7 @@ struct Key<'a> {
 const KEY: f32 = 26.0;
 fn code_key<'a>(ui: &Ui<'a, '_>, user: &str, h: &Head, now: i64) -> Option<Key<'a>> {
     let st = ui.st;
-    let (code, worth) = st.post.offered(user, h, now).filter(|_| st.cfg.alerts.codes)?;
+    let (code, worth) = st.post.offered(user, h, now).filter(|_| st.cfg.alerts.codes && h.kind != Sort::Junk)?;
     let copied = st.post.taken_code.as_ref().is_some_and(|(u, i)| u == user && *i == h.uid);
     let digits = if st.watched() { "••• •••".into() } else { super::bar::spaced(code) };
     let wide = |s: &str| ui.p.measure(s, 13.0, 600).ceil();
@@ -1196,6 +1332,10 @@ mod sign {
     pub const ARCHIVE: char = '\u{E7B8}';
     pub const OPENED: char = '\u{E8C3}';
     pub const REPLY: char = '\u{E97A}';
+    pub const TAG: char = '\u{E8EC}';
+    pub const PEOPLE: char = '\u{E716}';
+    pub const JUNK: char = '\u{E733}';
+    pub const FILTER: char = '\u{E71C}';
 }
 
 fn letter(ui: &mut Ui, mut a: Rect) {
@@ -1211,13 +1351,15 @@ fn letter(ui: &mut Ui, mut a: Rect) {
         ui.icon_button(rect(x, r.cy() - 16.0, TOOL, TOOL), glyph, label, Act::Post(act)).tip = Some(label.into());
         x -= 2.0;
     };
-    if shelf.trash {
+    if shelf.trash && !open.junk {
         tool(ui, g::DELETE, tr("Delete"), Post::Put(Place::Trash));
     }
-    if shelf.archive {
+    if shelf.archive && !open.junk {
         tool(ui, sign::ARCHIVE, tr("Archive"), Post::Put(Place::Archive));
     }
-    if h.seen {
+    if open.junk {
+        // It stays as it is until somebody says that it is none.
+    } else if h.seen {
         tool(ui, g::MAIL, tr("Mark as unread"), Post::Mark(false));
     } else {
         tool(ui, sign::OPENED, tr("Mark as read"), Post::Mark(true));
@@ -1227,7 +1369,11 @@ fn letter(ui: &mut Ui, mut a: Rect) {
     a.cut_bottom(BETWEEN);
     let web = account.and_then(|a| mail::page(a, &h.id)).map(|u| (g::GLOBE, tr("Open in the browser"), u));
     let reply = account.and_then(|a| mail::reply(a, h)).map(|u| (sign::REPLY, tr("Reply"), u));
-    let ways: Vec<_> = reply.into_iter().chain(web).collect();
+    if open.junk {
+        ui.button(foot, Some(g::CHECK), tr("Not spam"), Kind::Normal, Act::Post(Post::NotJunk)).detail = tr("Puts it back in your inbox").into();
+    }
+    // Nobody answers spam, or looks at it where its pictures are loaded.
+    let ways: Vec<_> = reply.into_iter().chain(web).filter(|_| !open.junk).collect();
     // Each gets as much as its words need, and the same of what is left.
     let need: Vec<f32> = ways.iter().map(|w| ui.p.measure(w.1, 13.0, 600)).collect();
     let more = (foot.w - 8.0 * (ways.len().max(1) - 1) as f32 - need.iter().sum::<f32>()) / ways.len().max(1) as f32;
@@ -1266,10 +1412,11 @@ fn letter(ui: &mut Ui, mut a: Rect) {
     let r = top.cut_top(high);
     ui.part("subject", r, |ui| ui.p.text(title, rect(r.x, r.y, r.w, r.h + 1.0), wrapped(17.0, 600, c.text, Align::Left)));
     top.cut_top(12.0);
+    belongs(ui, &mut top, open, h);
     let rest = rect(a.x, top.y, a.w, a.bottom() - top.y);
     match &open.letter {
         Some(l) => {
-            if let Some(code) = &l.code {
+            if let Some(code) = l.code.as_ref().filter(|_| !open.junk) {
                 let r = top.cut_top(48.0);
                 ui.plate("code", r, inner(CARD, 4.0), c.well);
                 let label = if open.copied { tr("Copied") } else { tr("Copy") };
@@ -1292,6 +1439,35 @@ fn letter(ui: &mut Ui, mut a: Rect) {
         }
     }
 }
+/// Among what this mail stands, and that its sender always belongs to the main ones. Nothing is said about one that is there anyway.
+fn belongs(ui: &mut Ui, top: &mut Rect, open: &crate::post::Open, h: &Head) {
+    let (st, c) = (ui.st, ui.c);
+    let (kind, always) = (st.post.kind_of(&open.user, h), st.post.always_main(&h.address));
+    if open.junk {
+        let s = tr("This is spam: its links do not open");
+        let high = tall(ui.p.shared(), s, 12.5, 400, top.w - 22.0);
+        let r = top.cut_top(high);
+        top.cut_top(12.0);
+        return ui.part("belongs", r, |ui| {
+            ui.p.icon(g::SHIELD, rect(r.x, r.y, 14.0, 17.0), 13.0, c.dim);
+            ui.p.text(s, rect(r.x + 22.0, r.y, r.w - 22.0, r.h + 1.0), wrapped(12.5, 400, c.dim, Align::Left));
+        });
+    }
+    if !st.post.rules.sort || kind == Sort::Main && !always || h.address.is_empty() {
+        return;
+    }
+    let r = top.cut_top(18.0);
+    top.cut_top(12.0);
+    let (sign, says, does) = if always { (g::CHECK, tr("Always in Main"), tr("Undo")) } else { (sign_of(kind), tr(kind.name()), tr("Always show in Main")) };
+    let w = ui.p.measure(does, 12.5, 600).ceil() + 1.0;
+    let b = rect(r.right() - w, r.y, w, r.h);
+    ui.part(("belongs", always), rect(r.x, r.y, r.w - w - 10.0, r.h), |ui| {
+        ui.p.icon(sign, rect(r.x, r.y, 14.0, r.h), 13.0, c.dim);
+        ui.text(says, rect(r.x + 22.0, r.y, r.w - w - 32.0, r.h), 12.5, 400, c.dim);
+    });
+    ui.part(("always", always), b, |ui| ui.text(does, rect(b.x, b.y, b.w + 1.0, b.h), 12.5, 600, c.accent));
+    ui.spot(b.inset(-8.0, -5.0), does, 9.0, Act::Post(Post::Main(h.address.clone(), !always))).detail = h.address.clone();
+}
 fn letter_body(ui: &mut Ui) {
     let st = ui.st;
     let Some(l) = st.post.open.as_ref().and_then(|o| o.letter.as_ref()) else { return };
@@ -1301,6 +1477,8 @@ fn letter_body(ui: &mut Ui) {
 /// The mail itself, from top to bottom. `dry`: only how high it is.
 fn lines(ui: &mut Ui, l: &Letter, a: Rect, dry: bool) -> f32 {
     let c = ui.c;
+    // The links of spam are words like others.
+    let dead = ui.st.post.open.as_ref().is_some_and(|o| o.junk);
     let begin = a.y;
     let mut a = rect(a.x + EDGE, a.y + 2.0, a.w - 2.0 * EDGE, a.h);
     let text = |ui: &mut Ui, a: &mut Rect, i: usize, s: &str, size: f32, weight: u16, col: Color, dx: f32| {
@@ -1338,10 +1516,27 @@ fn lines(ui: &mut Ui, l: &Letter, a: Rect, dry: bool) -> f32 {
                 let h = tall(ui.p.shared(), name, 13.5, 600, a.w - 20.0);
                 let r = a.cut_top(h + if same { 0.0 } else { 17.0 });
                 if !dry {
-                    ui.spot(r.inset(-8.0, -4.0), name, 9.0, Act::Url(to.clone())).detail = if lies { format!("{} {house}", tr("Leads to")) } else { house.into() };
+                    if !dead {
+                        ui.spot(r.inset(-8.0, -4.0), name, 9.0, Act::Url(to.clone())).detail = if lies { format!("{} {house}", tr("Leads to")) } else { house.into() };
+                    }
                     ui.part(("block", i), r, |ui| {
                         ui.p.icon(if lies { g::SHIELD } else { g::LINK }, rect(r.x, r.y + 1.0, 14.0, 17.0), 13.0, if lies { c.bad } else { c.dim });
-                        ui.p.text(name, rect(r.x + 20.0, r.y, r.w - 20.0, h + 1.0), wrapped(13.5, 600, if lies { c.bad } else { c.accent }, Align::Left));
+                        ui.p.text(
+                            name,
+                            rect(r.x + 20.0, r.y, r.w - 20.0, h + 1.0),
+                            wrapped(
+                                13.5,
+                                600,
+                                if lies {
+                                    c.bad
+                                } else if dead {
+                                    c.dim
+                                } else {
+                                    c.accent
+                                },
+                                Align::Left,
+                            ),
+                        );
                         if !same {
                             let house = if lies { format!("{} {house}", tr("Leads to")) } else { house.to_string() };
                             ui.text(&house, rect(r.x + 20.0, r.y + h, r.w - 20.0, 17.0), 12.0, if lies { 600 } else { 400 }, if lies { c.bad } else { c.dim });

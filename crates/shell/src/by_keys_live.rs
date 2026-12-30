@@ -389,3 +389,36 @@ fn the_menu_of_a_window() {
     choose(&mut h, "Fermer");
     assert!(!wins::exists(mine[1]) && wins::exists(mine[0]));
 }
+
+/// The button for some music, with a player that has only this window and plays nothing.
+#[test]
+#[ignore = "needs a desktop"]
+fn the_music_button_brings_the_player_that_was_used_last() {
+    if !crate::bench::alone(module_path!(), "the_music_button_brings_the_player_that_was_used_last") {
+        return;
+    }
+    let Some(mut h) = begin(1) else { return };
+    let mine = open(1);
+    h.a.windows();
+    let id = h.a.st.owner[&mine[0]].clone();
+    h.a.st.apps.push(smooth_platform::apps::App { id: id.clone(), name: "Stand-in".into(), ..Default::default() });
+    (h.a.st.track, h.a.st.heard_out) = (None, true);
+    h.a.set(|c| {
+        c.music.source = id.clone();
+        c.music.idle = smooth_core::config::Idle::Button;
+        c.bar.order = vec![Island::Apps, Island::Music, Island::Status];
+    });
+    h.a.run_for(400);
+    assert_eq!(h.a.st.source().as_deref(), Some(id.as_str()));
+    unsafe {
+        let _ = ShowWindow(smooth_platform::util::hwnd(mine[0]), SW_SHOWMINNOACTIVE);
+    }
+    h.a.windows();
+    h.a.run_for(200);
+    assert!(wins::minimized(mine[0]));
+    let at = h.place(Slot::Bar(Island::Music), |s| matches!(s.act, Act::PutOn));
+    h.click(Button::Left, at);
+    h.a.run_for(300);
+    assert!(!wins::minimized(mine[0]), "it does not come");
+    assert!(h.a.st.track.is_none(), "nothing plays by itself");
+}

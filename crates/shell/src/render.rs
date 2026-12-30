@@ -91,6 +91,11 @@ pub fn run(args: &[String]) -> Result<()> {
         if name.starts_with("clips-") {
             words(&mut st, name, val("picture"));
         }
+        // `cover=<file>`: with a cover of one's own.
+        if let Some(p) = val("cover").and_then(|p| os::image::load(p, 1080).ok()) {
+            let tint = smooth_core::color::accent(&p.rgba());
+            st.cover = Some((Arc::new(p.clone()), Bitmap::new(p.w, p.h, p.bgra), tint));
+        }
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
             gfx.shared.cut();
@@ -653,8 +658,8 @@ fn first_card(st: &mut State, name: &str) -> Option<Vec<What>> {
     st.cfg.bar = Config::default().bar;
     st.cfg.general.welcomed = false;
     desk(st);
-    let mut others = Choice::Light;
-    let mut t = Tour { at, boot: true, ..Default::default() };
+    let (mut others, mut style, mut ends) = (Choice::Light, None, false);
+    let mut t = Tour { at, boot: !st.packaged, levels: [0.72, 0.4, 0.92], ..Default::default() };
     for p in parts {
         match p {
             "one" | "two" => {
@@ -664,7 +669,17 @@ fn first_card(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             "same" => others = Choice::Same,
             "off" => others = Choice::Nothing,
-            "peek" => t.peeks = true,
+            "more" | "all" => t.more = true,
+            "copied" => t.copied = true,
+            "fired" => (t.copied, t.fired) = (true, true),
+            "fresh" => (t.fresh, t.file) = (true, Leftover::There),
+            "tube" | "spotify" | "else" => t.source = Some(["tube", "spotify", "else"].iter().position(|x| *x == p)? as u8),
+            "size" => t.size = Some(Island::Mail),
+            "face" => st.cfg.home.face = smooth_core::config::Face::Fill,
+            "adrift" => (t.boot, st.loose, st.adrift) = (false, true, true),
+            "islands" => style = Some(smooth_core::config::BarStyle::Islands),
+            "ends" => ends = true,
+            "beside" => smooth_core::asking::settle(&mut st.cfg, smooth_core::asking::Place::Beside, Default::default()),
             "once" => (st.noted.windows, st.cfg.alerts.follow_windows) = (Some(true), false),
             "twice" => st.noted.windows = Some(false),
             "discord" => st.apps.push(os::apps::App { id: "com.squirrel.Discord.Discord".into(), name: "Discord".into(), ..Default::default() }),
@@ -674,8 +689,25 @@ fn first_card(st: &mut State, name: &str) -> Option<Vec<What>> {
     }
     let plugs = st.plugs.clone();
     choose(&mut st.cfg.bar, &plugs, others);
+    st.cfg.bar.style = style.unwrap_or(st.cfg.bar.style);
+    if ends {
+        st.cfg.bar.zones = [(Island::Apps, smooth_core::zones::Zone::Left), (Island::Status, smooth_core::zones::Zone::Right)].into();
+    }
     st.tour = Some(t);
     Some(vec![What::Welcome(at as u8)])
+}
+
+/// What the package from the Microsoft Store asks: `asked-may`, `asked-may-offers`, `asked-which`, `asked-which-offers`.
+fn asked(st: &mut State, name: &str) -> Option<What> {
+    use smooth_core::asking::Question;
+    let question = match name.split('-').next()? {
+        "may" => Question::May,
+        "which" => Question::Which,
+        _ => return None,
+    };
+    let offers = name.ends_with("-offers");
+    st.asked = Some(Asked { question, offers, brings: offers, stay: Default::default() });
+    Some(What::Asked)
 }
 
 /// So many windows for Alt+Tab, the last used one first. The second one is chosen, as it is after the first press.
@@ -709,6 +741,25 @@ pub fn windows(st: &mut State, n: usize) {
 
 pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
+    // As it is in the package from the Store.
+    if let Some(name) = name.strip_prefix("store-") {
+        st.packaged = true;
+        smooth_core::asking::fit(&mut st.cfg);
+        return pick(st, name);
+    }
+    // Somebody has the volume of the music: `tune-tab-player`, `tune-browser-muted-face-wave`. With `turned` the wheel turns it now.
+    if let Some(name) = name.strip_prefix("tune-") {
+        let (who, mut name) = name.split_once('-')?;
+        let mut has = |w: &str| name.strip_prefix(w).map(|n| name = n).is_some();
+        let (muted, turned) = (has("muted-"), has("turned-"));
+        let what = pick(st, name)?;
+        crate::tune::sample(st, who, smooth_core::mixer::Loud { volume: 0.42, muted })?;
+        if turned {
+            let t = st.tuned()?;
+            st.level = Some(crate::state::Level { app: t.icon, note: t.note, monitor: 1, loud: Some(t.loud), over: true });
+        }
+        return Some(what);
+    }
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     // A page of the settings with everything unfolded.
     if let Some(folded) = name.strip_suffix("-open") {
@@ -722,6 +773,17 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     }
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        // Nothing plays: the button for it, large or small.
+        "bar-idle" | "bar-idle-compact" | "bar-idle-tube" => {
+            if name.ends_with("tube") {
+                st.cfg.music.source = smooth_core::sites::TUBE.into();
+            }
+            (st.track, st.heard_out, st.cfg.music.idle) = (None, true, smooth_core::config::Idle::Button);
+            if name.ends_with("compact") {
+                st.cfg.bar.resize(Island::Music, smooth_core::config::Width::Compact);
+            }
+            return Some(vec![]);
+        }
         // Three of them: one like the main one, one with a bar of its own. "-main", "-off", "-light": chosen, without, lighter.
         n if n.starts_with("desk") => {
             desk(st);
@@ -740,6 +802,7 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![What::Settings(Page::Bar)]);
         }
         n if n.starts_with("mailbar") => return mailbar(st, n),
+        n if n.starts_with("asked-") => asked(st, &n[6..])?,
         "dock" | "dock-joined" => {
             st.cfg.bar.order = Config::default().bar.row.order;
             return Some(vec![]);
@@ -840,7 +903,8 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Update
         }
-        // The notes with their scenes: `showcase-n4-p2`, with four of them and the third page; `-offer`, `-loading`, `-stuck`, `-only` without a last page.
+        // The notes with their scenes: `showcase-n4-p2`, with four of them and the third page; `-offer`, `-loading`, `-stuck`, `-only` without a last page,
+        // `-real` those of the next version, `-asks` with the page about the welcome.
         _ if name.starts_with("showcase") => {
             let has = |w: &str| name.split('-').any(|x| x == w);
             let of = |c: char, or: usize| name.split('-').find_map(|x| x.strip_prefix(c)?.parse().ok()).unwrap_or(or);
@@ -857,7 +921,7 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             } else if !has("offer") {
                 st.update.release = None;
             }
-            st.update.page = of('p', 0);
+            (st.update.page, st.update.asks) = (of('p', 0), has("asks"));
             What::Update
         }
         // Eighty of all sorts, see `messy`: `clips-many-picked`, `-deleted`, `-search`, `-pictures`.
@@ -1170,7 +1234,13 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
-        "tip" => What::Tip("Visual Studio Code".into()),
+        "tip" => What::Tip("Visual Studio Code  Win+2".into()),
+        // Any other view with one of the small tips in it: `tip-faces-home`, `tip-volume-quick`, `tip-take-arrivals-one`…
+        _ if name.starts_with("tip-") => {
+            let (id, rest) = name[4..].split_once('-')?;
+            st.tip = Some(smooth_core::tips::ALL.iter().find(|r| r.id == id)?.tip);
+            return pick(st, rest);
+        }
         "level" | "level-quiet" | "level-silent" => {
             goes_on(st, name.split_once('-').map_or("loud", |n| n.1))?;
             What::Level
@@ -1187,8 +1257,12 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Settings(Page::Look)
         }
         // The longest words for which windows a bar shows.
+        "settings-forbidden" => {
+            (st.starts, st.neighbour) = (Some(os::package::Starts::Forbidden), true);
+            What::Settings(Page::General)
+        }
         "settings-install" => {
-            st.loose = true;
+            (st.loose, st.adrift) = (true, true);
             What::Settings(Page::General)
         }
         // With several screens, Alt+Tab can keep to one of them.
@@ -1508,7 +1582,7 @@ fn goes_on(st: &mut State, words: &str) -> Option<()> {
             // That of an app: `dock-some-loud`. "quiet" is muted, "silent" has no sound, "above" has no music on the bar.
             "loud" | "quiet" | "silent" => {
                 let loud = smooth_core::mixer::Loud { volume: 0.62, muted: word == "quiet" };
-                st.level = Some(crate::state::Level { app: "Notes".into(), monitor: 1, loud: (word != "silent").then_some(loud), over: st.cfg.bar.order.contains(&Island::Music) });
+                st.level = Some(crate::state::Level { app: "Notes".into(), note: None, monitor: 1, loud: (word != "silent").then_some(loud), over: st.cfg.bar.order.contains(&Island::Music) });
             }
             // How far programs are, one state after the other.
             "loads" => st.loads = made_loads(st),
@@ -2471,6 +2545,15 @@ fn mail(st: &mut State, name: &str) -> Option<What> {
             };
             Some(c)
         }
+        n if n.starts_with("sorted") => {
+            sorted::show(st, n);
+            if n.ends_with("settings") {
+                (st.field, st.post.open) = (None, None);
+                st.unfolded.push("always");
+                return Some(What::Settings(Page::Mail));
+            }
+            None
+        }
         n => {
             letters(st, n);
             None
@@ -2581,11 +2664,13 @@ fn letters(st: &mut State, n: &str) {
         st.cfg.mail.accounts[1].name = "Travail".into();
     }
     smooth_core::boxes::colour(&mut st.cfg.mail.accounts);
+    st.post.follow(&st.cfg.mail);
     if n == "inbox-waiting" {
         return;
     }
     // Minutes ago, by the clock of the picture.
     let now = st.now - (os::util::to_local(os::util::now()) - os::util::now());
+    st.post.now = Some(now);
     let all = [
         (0, 12, "Léa Fontaine", "lea.fontaine@example.fr", "Dîner jeudi, ça tient toujours ?", false),
         (0, 34, "GitHub", "noreply@github.com", "Votre code de connexion est 482 913", false),
@@ -2608,12 +2693,13 @@ fn letters(st: &mut State, n: &str) {
     ];
     for (i, user) in boxes.iter().enumerate() {
         let heads = all.iter().enumerate().filter(|(k, m)| owner(*k, m.0) == i && n != "inbox-empty");
-        let heads =
-            heads.map(|(k, m)| Head { uid: 100 - k as u32, name: m.2.into(), address: m.3.into(), subject: m.4.into(), at: now - m.1 * 60, seen: m.5, id: format!("{k}@example.fr") }).collect();
-        st.post.hear(user, Action::Places(true, true));
+        let heads = heads
+            .map(|(k, m)| Head { uid: 100 - k as u32, name: m.2.into(), address: m.3.into(), subject: m.4.into(), at: now - m.1 * 60, seen: m.5, id: format!("{k}@example.fr"), ..Default::default() })
+            .collect();
+        st.post.hear(user, Action::Places(true, true, true));
         st.post.hear(user, Action::List(1, heads));
     }
-    st.post.boxes.values_mut().for_each(|b| b.at = Some(now));
+    st.post.boxes.values_mut().for_each(|b| (b.at, b.full) = (Some(now), [true; 4]));
     if let Some(b) = boxes.last().and_then(|b| st.post.boxes.get_mut(*b)).filter(|_| matches!(n, "inbox-lost" | "lost")) {
         b.at = Some(now - 3 * 3600);
     }
@@ -2636,7 +2722,7 @@ fn letters(st: &mut State, n: &str) {
             subject: "Confirmez votre opération".into(),
             at: now - 41 * 60,
             seen: true,
-            id: String::new(),
+            ..Default::default()
         };
         st.post.hear(boxes[1], Action::New(bank));
         st.post.found(boxes[0], 99, Some("482913".into()));
@@ -2674,7 +2760,7 @@ fn letters(st: &mut State, n: &str) {
         };
         let files = if kind.is_empty() { "--b\r\nContent-Type: image/jpeg; name=\"plan.jpg\"\r\nContent-Disposition: attachment; filename=\"plan de l'immeuble.jpg\"\r\n\r\n\r\n" } else { "" };
         let raw = format!("From: x\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n{files}--b--\r\n");
-        st.post.open = Some(Open { user: user.into(), uid, letter: (kind != "-loading").then(|| Letter::read(raw.as_bytes())), failed: false, copied: false });
+        st.post.open = Some(Open { letter: (kind != "-loading").then(|| Letter::read(raw.as_bytes())), ..st.post.opened(user, uid, false) });
     }
 }
 
@@ -2686,6 +2772,7 @@ fn connect(st: &mut State, name: &str) -> Option<What> {
     match word {
         "" => {}
         "lyrics" => st.cfg.music.lyrics = true,
+        "only" => st.cfg.music.only = true,
         "on" | "off" => {
             st.cfg.music.spotify = "0123456789abcdef".repeat(2);
             st.music.link = if word == "on" { Link::On } else { Link::Out };
@@ -2706,7 +2793,7 @@ fn connect(st: &mut State, name: &str) -> Option<What> {
             Err(_) => st.music.link = Link::Stopped(Trouble::ALL.into_iter().find(|t| format!("{t:?}").to_lowercase() == n)?),
         },
     }
-    if !matches!(word, "" | "lyrics" | "on" | "off") {
+    if !matches!(word, "" | "lyrics" | "only" | "on" | "off") {
         st.music.guide = Some(g);
     }
     Some(What::Settings(Page::Music))
@@ -3658,6 +3745,9 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
             }
             p.text(e.name(), s.name, Ui::style(14.0, 600, st.pal.text, smooth_compose::Align::Left));
         }
+        if let Some(b) = &out.perch {
+            b.draw(p, st.pal.text, st.pal.dark);
+        }
         if let Some(l) = &out.rail {
             p.fill(l.r, 1.0, st.pal.text);
         }
@@ -3719,6 +3809,7 @@ fn pieces(st: &State, ctx: Ctx, all: &[(Island, Rect)]) -> Vec<(Vec<Island>, Rec
     out
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, name: &str) -> Result<(u32, u32, Vec<u8>)> {
+    let name = name.strip_prefix("tip-take-").unwrap_or(name);
     if name.starts_with("arrivals") && !matches!(name, "arrivals-menu" | "arrivals-all") {
         return corner(gfx, st, scale);
     }
@@ -3913,9 +4004,10 @@ fn corner(gfx: &Rc<Gfx>, st: &State, scale: f32) -> Result<(u32, u32, Vec<u8>)> 
             }
             view(p, st, ctx, &what, r);
         }
-        let Some((_, parcel)) = all.iter().find(|a| a.0 == Island::Parcel).filter(|_| st.arrivals.open) else { return };
+        let take = st.tip == Some(smooth_core::tips::Tip::Take);
+        let Some((_, parcel)) = all.iter().find(|a| a.0 == Island::Parcel).filter(|_| st.arrivals.open || take) else { return };
         // The end of the bar grows. What moves it there is not here, but what it is in the end.
-        let ids = st.arrivals.above();
+        let ids = if take { vec![0] } else { st.arrivals.above() };
         let base = dock.map_or(*parcel, |d| d.0);
         let (_, seen) = smooth_core::arrivals::lines(ids.len(), base.y);
         let s = smooth_core::arrivals::sheet(base, *parcel, seen, false);
@@ -4247,6 +4339,7 @@ fn link_trouble(st: &mut State) {
 
 #[cfg(test)]
 mod odd;
+pub mod sorted;
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -85,6 +85,10 @@ pub fn is_ours(exe: &str) -> bool {
     exe.to_lowercase().starts_with(&format!("{}\\", dir.to_string_lossy().to_lowercase().replace('/', "\\")))
 }
 pub(crate) fn fetch(end: &Ending, say: &dyn Fn(Step)) -> Result<(), Snag> {
+    // The Store does not let a package fetch programs. Nobody is led here from there.
+    if crate::package::inside() {
+        return Err(Snag::Plan);
+    }
     Shelf::real().fetch(end, say)
 }
 pub(crate) fn sign_in(end: &Ending, say: &dyn Fn(Step)) -> Result<(), Snag> {

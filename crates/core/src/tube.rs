@@ -5,6 +5,7 @@
 //!
 //! Whatever comes in was written by a page. Nothing of it is believed: what is too long, of the wrong kind or from
 //! somewhere else is left out, and what is left is only ever shown.
+use crate::mixer::Loud;
 use crate::sites;
 use crate::spotify::{names, small, words, Answer, Ask, Card, Content, Fault, Found, Kind, Name, Only, Part, Queue, Thing, Track};
 use serde_json::{json, Value};
@@ -59,6 +60,35 @@ pub fn picture(url: &str) -> bool {
     known && url.len() <= 1024 && path.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// A cover as large as somebody wants it, by the address the page has for a small one: what to try, the best first. They all pass
+/// `picture`. Google makes a cover in any size. Of a video there are a few, and not of each one all of them.
+pub fn pictures(url: &str, side: u32) -> Vec<String> {
+    if !picture(url) {
+        return vec![];
+    }
+    let mut all = vec![];
+    let path = url.strip_prefix("https://").and_then(|r| r.split_once('/')).map_or("", |p| p.1);
+    if let Some(rest) = url.strip_prefix("https://i.ytimg.com/") {
+        let mut p = rest.split('/');
+        if let (Some("vi" | "vi_webp"), Some(id)) = (p.next(), p.next().filter(|i| plain(i))) {
+            all.extend(["hq720", "maxresdefault"].map(|n| format!("https://i.ytimg.com/vi/{id}/{n}.jpg")));
+            all.push(url.into());
+            all.push(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"));
+        }
+    } else if let Some((name, how)) = path.rfind('=').and_then(|_| url.rsplit_once('=')) {
+        let sized = |p: &str| p.len() > 1 && matches!(p.as_bytes()[0], b'w' | b'h' | b's') && p[1..].bytes().all(|b| b.is_ascii_digit());
+        if how.split('-').any(sized) {
+            let how: Vec<String> = how.split('-').map(|p| if sized(p) { format!("{}{side}", &p[..1]) } else { p.into() }).collect();
+            all.push(format!("{name}={}", how.join("-")));
+        }
+    }
+    if !all.iter().any(|u| u == url) {
+        all.push(url.into());
+    }
+    all.retain(|u| picture(u));
+    all
+}
+
 /// What plays in the tab, and what comes next.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Now {
@@ -73,15 +103,72 @@ pub struct Now {
     /// Off, all or one.
     pub again: Option<u8>,
 }
+/// The player in the tab, as it says itself. From 1.2 on, and then it is a player of its own, whatever the browser tells Windows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Play {
+    pub song: Track,
+    /// What the page tells the browser about it, so that nobody shows the same song twice.
+    pub heard: (String, String),
+    pub playing: bool,
+    /// Where it is, in seconds, and when that was, in milliseconds since 1970.
+    pub at: f64,
+    pub when: f64,
+    /// 0 if nobody knows.
+    pub lasts: f64,
+    pub rate: f64,
+    pub live: bool,
+    pub next: bool,
+    pub back: bool,
+    pub seek: bool,
+}
+impl Play {
+    /// Where it is by now. What is said may have waited in the browser until somebody was there to hear it.
+    pub fn reached(&self, now: f64) -> f64 {
+        let on = if self.playing { ((now - self.when) / 1000.0).clamp(0.0, LONGEST) * self.rate } else { 0.0 };
+        let at = self.at + on;
+        if self.lasts > 0.0 {
+            at.min(self.lasts)
+        } else {
+            at
+        }
+    }
+}
+/// Longer than anything that is played.
+const LONGEST: f64 = 360_000.0;
+fn play(v: &Value) -> Option<Play> {
+    let number = |v: &Value| v.as_f64().filter(|n| n.is_finite()).unwrap_or(0.0);
+    let song = track(&v["song"])?;
+    let live = v["live"] == true;
+    let lasts = if live { 0.0 } else { number(&v["long"]).clamp(0.0, LONGEST) };
+    let at = number(&v["at"]).clamp(0.0, if lasts > 0.0 { lasts } else { LONGEST });
+    Some(Play {
+        song,
+        heard: (words(&v["title"]).unwrap_or_default(), words(&v["by"]).unwrap_or_default()),
+        playing: v["on"] == true,
+        at,
+        when: number(&v["when"]),
+        lasts,
+        rate: v["rate"].as_f64().filter(|r| (0.1..=8.0).contains(r)).unwrap_or(1.0),
+        live,
+        next: v["next"] == true,
+        back: v["back"] == true,
+        seek: v["seek"] == true && lasts > 0.0,
+    })
+}
+
 /// What the extension says.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Said {
     /// Its version. If it has just been added or loaded again, also in how many tabs YouTube Music is open there.
     Hello(String, Option<u64>),
     Now(Box<Now>),
+    /// What its player does. `None`: it has nothing.
+    Play(Option<Box<Play>>),
+    /// How loud its player is. `None`: it does not say.
+    Loud(Option<Loud>),
     /// The number of a question, and what came of it.
     Reply(u64, Result<Value, Fault>),
-    /// The last tab with YouTube Music is closed or loads again.
+    /// The last tab with YouTube Music is closed or loads again. The line may stay.
     Bye,
 }
 pub fn read(body: &[u8]) -> Option<Said> {
@@ -95,6 +182,8 @@ pub fn read(body: &[u8]) -> Option<Said> {
             Said::Hello(version.into(), (v["fresh"] == true).then(|| v["tabs"].as_u64().unwrap_or(0)))
         }
         "bye" => Said::Bye,
+        "play" => Said::Play(play(&v).map(Box::new)),
+        "loud" => Said::Loud(v["v"].as_f64().map(|n| Loud { volume: (n.round().clamp(0.0, 100.0) / 100.0) as f32, muted: v["m"] == true || n < 0.5 })),
         "now" => Said::Now(Box::new(Now {
             queue: Queue { now: track(&v["song"]), next: v["next"].as_array().into_iter().flatten().take(NEXT).filter_map(track).collect() },
             heard: (words(&v["title"]).unwrap_or_default(), words(&v["by"]).unwrap_or_default()),
@@ -203,6 +292,20 @@ pub fn shuffle() -> Value {
 }
 pub fn repeat() -> Value {
     json!({ "do": "repeat" })
+}
+/// The player in the tab is to be so loud. The others in that browser stay as they are.
+pub fn loud(l: Loud) -> Value {
+    json!({ "do": "loud", "v": (l.volume.clamp(0.0, 1.0) * 100.0).round() as u8, "m": l.muted })
+}
+/// Play, or stop. Said as what is wanted, so that two of them do not undo each other.
+pub fn go(on: bool) -> Value {
+    json!({ "do": "on", "on": on })
+}
+pub fn skip(next: bool) -> Value {
+    json!({ "do": if next { "next" } else { "back" } })
+}
+pub fn seek(to: f64) -> Value {
+    json!({ "do": "seek", "at": if to.is_finite() { to.clamp(0.0, LONGEST) } else { 0.0 } })
 }
 /// Show the page of something in the tab.
 pub fn show(uri: &str) -> Value {
@@ -341,6 +444,62 @@ mod tests {
         // Nobody is signed in: then nobody knows.
         let Some(Said::Now(n)) = said(json!({ "t": "now", "liked": false, "signed": false, "repeat": 9 })) else { panic!() };
         assert_eq!((n.liked, n.queue.now.is_none(), n.again), (None, true, None));
+    }
+    #[test]
+    fn the_player_in_the_tab() {
+        let song =
+            json!({ "id": "id1", "name": "Slow Light", "by": [{ "name": "Ada" }], "album": { "id": "MPREb_a", "name": "Harbour" }, "cover": "https://lh3.googleusercontent.com/a=w226-h226-l90-rj" });
+        let v =
+            json!({ "t": "play", "song": song, "title": "Slow Light", "by": "Ada", "on": true, "at": 12.5, "when": 1_000_000.0, "long": 200.4, "rate": 2, "next": true, "back": true, "seek": true });
+        let Some(Said::Play(Some(p))) = said(v.clone()) else { panic!() };
+        assert_eq!((p.song.title.as_str(), p.song.on.as_str(), p.playing, p.lasts, p.seek), ("Slow Light", "Harbour", true, 200.4, true));
+        assert_eq!((p.reached(1_000_000.0), p.reached(1_010_000.0), p.reached(9e15), p.reached(0.0)), (12.5, 32.5, 200.4, 12.5));
+        assert_eq!(Play { playing: false, ..*p.clone() }.reached(9e15), 12.5);
+        // Nonsense: no numbers, too large, backwards.
+        let with = |k: &str, x: Value| {
+            let mut v = v.clone();
+            v[k] = x;
+            match said(v) {
+                Some(Said::Play(p)) => p,
+                _ => panic!(),
+            }
+        };
+        assert_eq!(with("at", json!(-5)).unwrap().at, 0.0);
+        assert_eq!(with("at", json!(1e300)).unwrap().at, 200.4);
+        assert_eq!(with("rate", json!("fast")).unwrap().rate, 1.0);
+        assert_eq!(with("rate", json!(0)).unwrap().rate, 1.0);
+        let p = with("long", json!("<b>")).unwrap();
+        assert_eq!((p.lasts, p.seek), (0.0, false), "without a length there is nowhere to go");
+        assert!(!with("live", json!(true)).unwrap().seek);
+        assert_eq!(with("song", json!({ "id": "../x", "name": "A" })), None);
+        assert_eq!(with("song", Value::Null), None);
+        assert_eq!((go(true).to_string(), skip(false).to_string()), (r#"{"do":"on","on":true}"#.into(), r#"{"do":"back"}"#.into()));
+        assert_eq!((seek(f64::NAN).to_string(), seek(-3.0).to_string()), (r#"{"do":"seek","at":0.0}"#.into(), r#"{"do":"seek","at":0.0}"#.into()));
+    }
+    #[test]
+    fn a_cover_as_large_as_it_is_needed() {
+        let all = pictures("https://lh3.googleusercontent.com/made=w226-h226-l90-rj", 544);
+        assert_eq!(all, ["https://lh3.googleusercontent.com/made=w544-h544-l90-rj", "https://lh3.googleusercontent.com/made=w226-h226-l90-rj"]);
+        assert_eq!(pictures("https://yt3.ggpht.com/made=s226-c-k", 720)[0], "https://yt3.ggpht.com/made=s720-c-k");
+        assert_eq!(pictures("https://lh3.googleusercontent.com/made", 544).len(), 1, "nothing to change");
+        let film = pictures("https://i.ytimg.com/vi/ab-_1/sddefault.jpg?sqp=x&rs=y", 544);
+        assert_eq!((film[0].as_str(), film.len()), ("https://i.ytimg.com/vi/ab-_1/hq720.jpg", 4));
+        assert!(film.contains(&"https://i.ytimg.com/vi/ab-_1/sddefault.jpg?sqp=x&rs=y".to_string()));
+        for bad in ["https://evil.example/a=w226-h226", "", "https://i.ytimg.com:81/vi/a/b.jpg"] {
+            assert!(pictures(bad, 544).is_empty(), "{bad}");
+        }
+        assert!(pictures("https://i.ytimg.com/vi/../b.jpg", 544).iter().all(|u| u.ends_with("../b.jpg")));
+    }
+    #[test]
+    fn how_loud_the_tab_is() {
+        let l = |volume, muted| Some(Said::Loud(Some(Loud { volume, muted })));
+        assert_eq!(said(json!({ "t": "loud", "v": 42, "m": false })), l(0.42, false));
+        assert_eq!(said(json!({ "t": "loud", "v": 42, "m": true })), l(0.42, true));
+        assert_eq!((said(json!({ "t": "loud", "v": 1e9 })), said(json!({ "t": "loud", "v": -5 }))), (l(1.0, false), l(0.0, true)));
+        for none in [json!({ "t": "loud" }), json!({ "t": "loud", "v": "loud", "m": 1 })] {
+            assert_eq!(said(none), Some(Said::Loud(None)));
+        }
+        assert_eq!(loud(Loud { volume: 1.7, muted: false }).to_string(), r#"{"do":"loud","v":100,"m":false}"#);
     }
     #[test]
     fn it_says_that_it_is_new() {

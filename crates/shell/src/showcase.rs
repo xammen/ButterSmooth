@@ -22,8 +22,14 @@ use windows::core::*;
 use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
 
-/// How long each one is there before the next one comes by itself.
-pub const STAYS: Duration = Duration::from_millis(6200);
+mod block;
+mod props;
+mod skit;
+pub use block::{Block, Perch, Seat};
+#[cfg(test)]
+pub use props::Pane;
+use skit::Skit;
+
 /// Never larger than this: it is there to be seen, not to be mistaken for the real one.
 pub const MOST: f32 = 0.82;
 
@@ -37,6 +43,14 @@ pub enum Sight {
     Call,
     Calendar,
     Spaces,
+    /// Mails that find their sort, and the bar that counts fewer.
+    Mails,
+    /// A window that is closed from Alt+Tab.
+    Tabs,
+    /// The wheel over the music.
+    Volume,
+    /// A gesture that the clock shows, and what it does.
+    Tips,
 }
 impl Sight {
     pub fn find(word: &str) -> Option<Sight> {
@@ -48,6 +62,10 @@ impl Sight {
             "call" => Sight::Call,
             "calendar" => Sight::Calendar,
             "spaces" => Sight::Spaces,
+            "mails" => Sight::Mails,
+            "alt-tab" => Sight::Tabs,
+            "volume" => Sight::Volume,
+            "tips" => Sight::Tips,
             _ => return None,
         })
     }
@@ -61,15 +79,36 @@ impl Sight {
             Sight::Call => tr("Discord calls"),
             Sight::Calendar => tr("The large calendar"),
             Sight::Spaces => tr("Workspaces"),
+            Sight::Mails => tr("Your mails"),
+            Sight::Tabs => "Alt+Tab",
+            Sight::Volume => tr("The volume"),
+            Sight::Tips => tr("The tips"),
         }
+    }
+    /// How long it is there before the next one comes by itself.
+    pub fn stays(self) -> Duration {
+        Duration::from_millis(match self {
+            Sight::Mails => 6400,
+            Sight::Tabs => 5400,
+            Sight::Volume => 6800,
+            Sight::Tips => 7400,
+            _ => 6200,
+        })
+    }
+    /// More than one thing has its part in it; see `skit.rs`.
+    pub fn plays(self) -> bool {
+        matches!(self, Sight::Mails | Sight::Tabs | Sight::Volume | Sight::Tips)
     }
     /// It is wide, and its words go under it. The others are tall, and have them at their side.
     pub fn wide(self) -> bool {
-        matches!(self, Sight::Clock | Sight::Screens | Sight::Clips | Sight::Calendar)
+        self.plays() || matches!(self, Sight::Clock | Sight::Screens | Sight::Clips | Sight::Calendar)
     }
     fn what(self) -> What {
         match self {
-            Sight::Clock | Sight::Calendar => What::Home,
+            Sight::Clock | Sight::Calendar | Sight::Tips => What::Home,
+            Sight::Mails => What::Mail,
+            Sight::Tabs => What::Overview,
+            Sight::Volume => What::Player,
             Sight::Screens => What::Desk,
             Sight::Themes => What::Quick(Quick::Main),
             Sight::Clips => What::Clips,
@@ -82,6 +121,8 @@ impl Sight {
         match self {
             Sight::Clips => (964.0, 900.0),
             Sight::Calendar => (816.0, 464.0),
+            Sight::Mails => (964.0, 430.0),
+            Sight::Tabs => (1010.0, 520.0),
             _ => (1920.0, 1080.0),
         }
     }
@@ -104,8 +145,9 @@ pub struct Rail {
     pub r: Rect,
     /// Which one, and how often somebody has come to it.
     pub page: (usize, u32),
-    /// It goes on by itself.
+    /// It goes on by itself, after so long.
     pub runs: bool,
+    pub stays: Duration,
 }
 
 /// What is made up on it. It is called when it is shown, so it must not take long.
@@ -179,6 +221,13 @@ fn made(st: &State, sight: Sight) -> State {
             crate::render::devices(&mut s, false);
         }
         Sight::Spaces => crate::sample::desks(&mut s),
+        Sight::Mails | Sight::Tabs | Sight::Volume | Sight::Tips => {
+            let by = st.today().days() - s.today().days();
+            (s.now, s.day) = (st.now, st.today());
+            s.events.iter_mut().for_each(|e| (e.start, e.end) = (e.start + by * 86_400, e.end + by * 86_400));
+            s.own.iter_mut().for_each(|e| e.start += by * 86_400);
+            s.todos.iter_mut().for_each(|t| t.day = t.day.add(by));
+        }
     }
     s
 }
@@ -209,7 +258,7 @@ pub struct Exposed {
 impl Exposed {
     /// `scale`: pixels in a unit, so that it lies on whole ones. `look`: another theme than the one that is worn.
     pub fn new(st: &State, sh: &Shared, ctx: Ctx, s: &Scene, scale: f32, look: Option<&str>) -> Exposed {
-        let mut made = Box::new(made(st, s.sight));
+        let mut made = Box::new(if s.sight.plays() { skit::made(st, s.sight, |_| None) } else { made(st, s.sight) });
         if look.is_some() {
             // How tall a panel is may depend on it too.
             crate::render::dress(&mut made, look, st.pal.dark);
@@ -253,40 +302,93 @@ struct Lit {
     track: SpriteVisual,
     fill: SpriteVisual,
 }
+/// One panel, or several things that play together.
+enum Show {
+    Play(Box<Play>),
+    Skit(Box<Skit>),
+}
+impl Show {
+    fn new(cx: &Cx, host: &ContainerVisual, scene: Scene) -> Result<Show> {
+        Ok(if scene.sight.plays() { Show::Skit(Box::new(Skit::new(cx, host, scene)?)) } else { Show::Play(Box::new(Play::new(cx, host, scene, None)?)) })
+    }
+    fn scene(&mut self) -> &mut Scene {
+        match self {
+            Show::Play(p) => &mut p.scene,
+            Show::Skit(s) => &mut s.scene,
+        }
+    }
+    fn slide(&self) -> &Slide {
+        match self {
+            Show::Play(p) => &p.slide,
+            Show::Skit(s) => &s.slide,
+        }
+    }
+    fn at(&self, k: f32) -> (f32, f32) {
+        match self {
+            Show::Play(p) => p.at(k),
+            Show::Skit(s) => s.at(k),
+        }
+    }
+    fn tick(&mut self, now: Instant) -> Option<Instant> {
+        match self {
+            Show::Play(p) => p.surface.tick(now),
+            Show::Skit(s) => s.tick(now),
+        }
+    }
+    fn remove(&self) {
+        let v = &self.slide().visual;
+        let _ = v.Parent().and_then(|p| p.Children()).and_then(|c| c.Remove(v));
+    }
+}
 #[derive(Default)]
 pub struct Showcase {
-    play: Option<Box<Play>>,
+    play: Option<Show>,
     /// Those on their way out, and until when.
-    old: Vec<(Box<Play>, Instant)>,
+    old: Vec<(Show, Instant)>,
     lit: Option<Lit>,
+    /// The butter that is the dot of the number.
+    block: Block,
 }
 impl Showcase {
     /// Bring it to what the page says now. The rest is as with `Whirls::update`.
     #[allow(clippy::too_many_arguments)]
-    pub fn update(&mut self, cx: &Cx, host: &ContainerVisual, new: Option<Scene>, rail: Option<Rail>, by: (f32, f32), on: Option<Spring>, now: Instant, gone: &mut Gone) -> Result<()> {
+    pub fn update(
+        &mut self,
+        cx: &Cx,
+        host: &ContainerVisual,
+        (new, rail, perch): (Option<Scene>, Option<Rail>, Option<Perch>),
+        by: (f32, f32),
+        on: Option<Spring>,
+        now: Instant,
+        gone: &mut Gone,
+    ) -> Result<()> {
         self.rail(cx, host, rail, by, on, now, gone)?;
+        self.block.update(cx, host, perch, gone)?;
         let first = self.play.is_none() && self.old.is_empty();
-        if let Some(p) = self.play.take_if(|p| new.is_none_or(|n| (n.sight, n.room.w, n.room.h) != (p.scene.sight, p.scene.room.w, p.scene.room.h))) {
+        if let Some(p) = self.play.take_if(|p| {
+            let was = *p.scene();
+            new.is_none_or(|n| (n.sight, n.room.w, n.room.h) != (was.sight, was.room.w, was.room.h))
+        }) {
             let time = cx.motion.content_out();
-            fade(&p.slide.visual, None, 0.0, time, Duration::ZERO)?;
+            fade(&p.slide().visual, None, 0.0, time, Duration::ZERO)?;
             self.old.push((p, Instant::now() + time + LATE));
         }
         let Some(scene) = new else { return Ok(()) };
         match &mut self.play {
             Some(p) => {
-                p.scene = scene;
+                *p.scene() = scene;
                 let (x, y) = p.at(cx.scale);
-                p.slide.ride((x, y), by, on, now)
+                p.slide().ride((x, y), by, on, now)
             }
             none => {
-                let p = none.insert(Box::new(Play::new(cx, host, scene, None)?));
+                let p = none.insert(Show::new(cx, host, scene)?);
                 let (x, y) = p.at(cx.scale);
                 let still = cx.motion.follow().is_none();
                 // The first one opens with the panel. Another one rises a little into its place.
-                p.slide.go(x, if first || still { y } else { y + 12.0 * cx.scale }, None, now)?;
-                p.slide.go(x, y, cx.motion.follow(), now)?;
+                p.slide().go(x, if first || still { y } else { y + 12.0 * cx.scale }, None, now)?;
+                p.slide().go(x, y, cx.motion.follow(), now)?;
                 if !first {
-                    fade(&p.slide.visual, Some(0.0), 1.0, cx.motion.content_in(), cx.motion.content_out().mul_f32(0.5))?;
+                    fade(&p.slide().visual, Some(0.0), 1.0, cx.motion.content_in(), cx.motion.content_out().mul_f32(0.5))?;
                 }
                 Ok(())
             }
@@ -336,13 +438,16 @@ impl Showcase {
             a.InsertKeyFrame(0.0, 0.0)?;
         }
         a.InsertKeyFrameWithEasingFunction(1.0, 1.0, &line)?;
-        a.SetDuration(span(if rail.runs { STAYS } else { cx.motion.content_in().max(Duration::from_millis(1)) }))?;
+        a.SetDuration(span(if rail.runs { rail.stays } else { cx.motion.content_in().max(Duration::from_millis(1)) }))?;
         l.fill.StartAnimation(h!("Scale.Y"), &a)
     }
     /// One step of what goes on in it. Says when the next one is due, if there is one.
     pub fn step(&mut self, cx: &Cx) -> Result<Option<Duration>> {
-        let Some(p) = &mut self.play else { return Ok(None) };
-        let (next, look) = p.step(cx)?;
+        let (next, look) = match &mut self.play {
+            Some(Show::Play(p)) => p.step(cx)?,
+            Some(Show::Skit(s)) => return s.step(cx),
+            None => return Ok(None),
+        };
         if let Some(look) = look {
             self.wear(cx, look)?;
         }
@@ -350,7 +455,13 @@ impl Showcase {
     }
     /// The panel in another theme takes the place of the one before: it comes to light over it, and may be of another size.
     fn wear(&mut self, cx: &Cx, look: &str) -> Result<()> {
-        let Some(was) = self.play.take() else { return Ok(()) };
+        let was = match self.play.take() {
+            Some(Show::Play(p)) => p,
+            other => {
+                self.play = other;
+                return Ok(());
+            }
+        };
         let host: ContainerVisual = was.slide.visual.Parent()?;
         let mut p = Play::new(cx, &host, was.scene, Some(look))?;
         (p.begun, p.beat) = (was.begun, was.beat);
@@ -364,8 +475,8 @@ impl Showcase {
             fade(&a.visual, None, 0.0, TIME.mul_f32(0.35), Duration::ZERO)?;
             fade(&b.visual, Some(0.0), 1.0, TIME.mul_f32(0.5), TIME.mul_f32(0.35))?;
         }
-        self.old.push((was, Instant::now() + TIME + LATE));
-        self.play = Some(Box::new(p));
+        self.old.push((Show::Play(was), Instant::now() + TIME + LATE));
+        self.play = Some(Show::Play(Box::new(p)));
         Ok(())
     }
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
@@ -375,11 +486,27 @@ impl Showcase {
             }
             now < *t
         });
-        self.old.iter().map(|o| o.1).chain(self.play.as_mut().and_then(|p| p.surface.tick(now))).min()
+        self.old.iter().map(|o| o.1).chain(self.play.as_mut().and_then(|p| p.tick(now))).chain(self.block.tick(now)).min()
+    }
+    pub fn plays(&self) -> bool {
+        self.play.is_some()
     }
     #[cfg(test)]
     pub fn shows(&self) -> Option<Sight> {
-        self.play.as_ref().map(|p| p.scene.sight)
+        self.play.as_ref().map(|p| match p {
+            Show::Play(p) => p.scene.sight,
+            Show::Skit(s) => s.scene.sight,
+        })
+    }
+    /// All that was due in it has been done.
+    #[cfg(test)]
+    pub fn over(&self) -> bool {
+        self.play.as_ref().is_some_and(|p| matches!(p, Show::Skit(s) if s.over()))
+    }
+    /// Where the block is.
+    #[cfg(test)]
+    pub fn seat(&self) -> Option<Seat> {
+        self.block.seat()
     }
     /// How many there are, with those on their way out.
     #[cfg(test)]
@@ -411,10 +538,6 @@ impl Play {
     fn at(&self, k: f32) -> (f32, f32) {
         let (r, w, h) = (self.scene.room, self.size.0 * self.scale, self.size.1 * self.scale);
         ((r.cx() * k - w / 2.0).round(), (r.cy() * k - h / 2.0).round())
-    }
-    fn remove(&self) {
-        let v = &self.slide.visual;
-        let _ = v.Parent().and_then(|p| p.Children()).and_then(|c| c.Remove(v));
     }
     /// The pictures it needs are asked for as all others are, and come from there.
     fn ask(&mut self, cx: &Cx) {
@@ -536,7 +659,7 @@ impl Play {
                 }
                 Some(ms(125))
             }
-            Sight::Clock | Sight::Calendar | Sight::Spaces => None,
+            _ => None,
         };
         Ok(([soon, next].into_iter().flatten().min(), look))
     }

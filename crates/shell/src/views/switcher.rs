@@ -41,6 +41,9 @@ pub(super) fn title(st: &State, h: isize) -> String {
 }
 /// What else there is to know about it: it is minimised, on another desktop or on another screen than this one.
 pub(super) fn state(st: &State, monitor: isize, h: isize) -> Option<String> {
+    if let Some(why) = st.closing.why(h) {
+        return Some(why.says().into());
+    }
     let (w, desktop) = window(st, h)?;
     if desktop > 0 {
         return Some(tr("Desktop {}").replace("{}", &desktop.to_string()));

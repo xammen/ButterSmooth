@@ -12,6 +12,8 @@ const AGAIN = [3000, 8000, 15_000];
 const ALONE = 60_000;
 
 const tabs = new Map(); // The port of each tab, and what it said last.
+const louds = new Map(); // How loud each one is.
+const plays = new Map(); // What the player of each one does.
 let active = null;
 let native = null;
 let failed = 0;
@@ -48,8 +50,7 @@ function connect(sure) {
     if (tries < AGAIN.length) setTimeout(connect, AGAIN[tries++], true);
   });
   line.postMessage({ t: 'hello', v: chrome.runtime.getManifest().version, ...fresh });
-  const now = tabs.get(active);
-  if (now) line.postMessage(now);
+  for (const all of [tabs, plays, louds]) if (all.get(active)) line.postMessage(all.get(active));
 }
 function leave() {
   if (tabs.size || fresh) return;
@@ -61,6 +62,9 @@ function take(port) {
   if (active === port) return;
   active = port;
   if (watch) port.postMessage(watch);
+  // What the tab before it said about that is not true any more.
+  native?.postMessage(louds.get(port) ?? { t: 'loud' });
+  native?.postMessage(plays.get(port) ?? { t: 'play' });
 }
 function choose(port) {
   if (active === port) return;
@@ -78,15 +82,26 @@ chrome.runtime.onConnect.addListener(port => {
       tabs.set(port, m);
       // Of several tabs the one that plays counts.
       if (m.playing && !tabs.get(active)?.playing) take(port);
+      // It stops, and another one plays: that one, unless this was only the moment between two songs.
+      if (port === active && !m.playing) setTimeout(() => {
+        const other = [...tabs.keys()].find(p => tabs.get(p)?.playing);
+        if (port === active && other && !tabs.get(port)?.playing) choose(other);
+      }, 1500);
     }
+    if (m?.t === 'loud') louds.set(port, m);
+    if (m?.t === 'play') plays.set(port, m);
     if (port !== active) return;
     if (native) native.postMessage(m);
     else connect();
   });
   port.onDisconnect.addListener(() => {
     tabs.delete(port);
+    louds.delete(port);
+    plays.delete(port);
     if (tabs.size === 0) {
       active = null;
+      // The line may stay a while, so that has to be said.
+      native?.postMessage({ t: 'bye' });
       leave();
     } else if (port === active) {
       const rest = [...tabs.keys()];

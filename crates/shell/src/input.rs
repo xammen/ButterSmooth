@@ -22,6 +22,7 @@ use smooth_core::guide::Step;
 use smooth_core::i18n::tr;
 use smooth_core::join;
 use smooth_core::layout::{drop_index, move_item, Placed};
+use smooth_core::tips::Tip;
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, taskbar, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -353,10 +354,12 @@ impl App {
     fn drop_window(&mut self) {
         self.dirty |= topic::VIEW;
         let Some((win, to)) = self.shown.cargo.take().and_then(|c| Some((c.win, c.to?))) else { return };
+        self.tip_known(Tip::Across);
         self.move_window(win, &to);
     }
     /// Move a window there, and give it the keyboard.
     pub fn move_window(&mut self, win: isize, to: &wins::Landing) {
+        wins::DRAGGED.store(0, Relaxed);
         if wins::move_to(win, to) {
             if !self.run.hands_off {
                 wins::front(win);
@@ -376,6 +379,7 @@ impl App {
         }
         let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).filter(|(s, _)| self.shown.menu.is_none() || *s == Slot::Menu).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
+        self.screens[n].looks(at);
         if self.panel() == Some(&What::Home) {
             let on = at.filter(|_| matches!(hit, Some((_, Slot::Pop, _))));
             let _ = self.screens[n].with(&self.st, self.motion, Slot::Pop, |cx, s| s.point_clock(cx, on));
@@ -405,8 +409,8 @@ impl App {
             }
             return;
         }
-        if matches!(hit, Some((_, Slot::Bar(Island::Music), _))) {
-            // What is there can be clicked, so it is there to be seen.
+        if matches!(hit, Some((_, Slot::Bar(Island::Music), _))) && self.loud.over(crate::tune::MUSIC).is_none() {
+            // What is there can be clicked, so it is there to be seen. Whoever turns the music is there already.
             self.loud_over();
         }
         if matches!(hit, Some((_, Slot::Pop, _))) {
@@ -448,12 +452,15 @@ impl App {
             _ => win::Cursor::Arrow,
         });
         // Pointing chooses in the switcher only after the cursor has moved.
-        if let (Some(What::Switch), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
+        if let (Some(What::Switch), Some(Act::Window(w) | Act::CloseWindow(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
             if self.switch_cursor.is_none() {
                 if let Some(i) = self.st.switch.iter().position(|x| x == w).filter(|i| *i != self.st.selected) {
                     self.select(i);
                 }
             }
+        }
+        if self.panel() == Some(&What::Switch) {
+            self.show_cross();
         }
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
     }
@@ -585,6 +592,7 @@ impl App {
     pub fn hide_tip(&mut self) {
         self.cancel(Tick::Tip);
         self.leave_icon();
+        self.screens.iter_mut().for_each(|s| s.cross_says(None, self.motion));
         // How loud an app is stays for its time.
         if self.shown.tip.take_if(|t| t.what != What::Level).is_some() {
             self.dirty |= topic::PLACES;
@@ -598,6 +606,17 @@ impl App {
             return;
         }
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
+        if slot == Slot::Bar(Island::Parcel) && self.st.tip == Some(Tip::Take) {
+            // The line about it is where its name would be.
+            return;
+        }
+        if slot == Slot::Centre {
+            // The live pictures would hide a bubble, so these words lie among them.
+            if let (Some(t), true) = (&s.tip, matches!(s.act, Act::CloseWindow(h) if self.screens[n].crossed(h))) {
+                self.screens[n].cross_says(Some(t), self.motion);
+            }
+            return;
+        }
         let mon = self.screens[n].m.id;
         if let (Act::App(id), Slot::Bar(_)) = (&s.act, slot) {
             if self.st.tasks.iter().any(|t| t.id == *id && !t.windows.is_empty()) {
@@ -677,6 +696,12 @@ impl App {
             return;
         }
         let hit = self.screens[n].hit(&self.st, x, y);
+        if hit.is_none_or(|h| h.1.is_none()) && self.too_soon(Slot::Centre, &Act::None, button) {
+            return;
+        }
+        if button == Button::Left && self.screens[n].on_actor(x, y) {
+            return self.tour_returns();
+        }
         if self.shown.menu.is_some() && !matches!(hit, Some((Slot::Menu, _))) {
             // From one list of outputs it is one click to the next.
             let next = hit.and_then(|(s, p)| self.screens[n].spot(s, p?)).is_some_and(|(s, _)| self.another_list(&s.act));
@@ -706,6 +731,10 @@ impl App {
                 }
             }
         }
+        if matches!(hit, Some((Slot::Table, _))) && !self.on_tour() {
+            // What was opened from the bar lies on the welcome, and closes as over any other window.
+            return self.close(true);
+        }
         let Some((slot, place)) = hit else {
             // Between the islands of a solid bar: the right button means the bar, any other nothing in particular.
             if !self.st.cfg.bar.dock() || self.screens[n].side != Side::Here {
@@ -732,6 +761,9 @@ impl App {
             return;
         };
         let place = place.unwrap();
+        if self.too_soon(slot, &spot.act, button) {
+            return;
+        }
         // A row on its way stops under the finger, and that is all this click does.
         if button == Button::Left && self.on_row(n, slot, x, y) && self.stop_row(n, slot) {
             win::capture(Some(h));
@@ -746,7 +778,7 @@ impl App {
             self.keep_open(h);
         }
         // Back from another window to one of ours that stayed open.
-        if (slot == Slot::Sheet && matches!(self.panel(), Some(What::Settings(_))) || slot == Slot::Pop && self.on_tour()) && wins::foreground() != h {
+        if (slot == Slot::Sheet && matches!(self.panel(), Some(What::Settings(_))) || matches!(slot, Slot::Pop | Slot::Table) && self.on_tour()) && wins::foreground() != h {
             self.keep_open(h);
         }
         win::capture(Some(h));
@@ -886,7 +918,10 @@ impl App {
                         let act = crate::frames::with_keys(&self.st, spot.act, monitor, win::held(VK_CONTROL), win::held(VK_SHIFT));
                         self.act(act, at)
                     }
-                    Button::Left => self.act(spot.act, at),
+                    Button::Left => {
+                        let act = self.as_seen(slot, spot.act);
+                        self.act(act, at)
+                    }
                     Button::Right => {
                         // The menu is about this one, so the card next to the results should be too.
                         if let Act::Result(i) = spot.act {
@@ -908,6 +943,7 @@ impl App {
                     Button::Middle => match spot.act {
                         Act::App(id) if slot == Slot::Bar(Island::Apps) && self.st.cfg.bar.middle_click_closes => self.act(Act::CloseApp(id), at),
                         Act::App(id) => self.act(Act::NewWindow(id), at),
+                        Act::Window(w) | Act::CloseWindow(w) if self.panel() == Some(&What::Switch) => self.close_in_switch(w, crate::parting::How::Wheel),
                         Act::Window(w) => self.act(Act::CloseWindow(w), at),
                         // The widget is about nothing but the sound.
                         Act::Toggle(w) if w == crate::trumpet::PANEL => self.act(Act::Mute, at),
@@ -1016,6 +1052,7 @@ impl App {
         self.grab = Grab::Slide(s, r, if matches!(way, Way::Around(_)) { Way::Around(Some(v)) } else { way });
     }
     pub fn slide_to(&mut self, s: &Slide, v: f32) {
+        self.tip_slid(s);
         match s {
             Slide::Volume => {
                 if self.st.sound.muted && v > 0.0 {
@@ -1039,6 +1076,7 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Session(exe.clone(), v));
                 self.again |= topic::SOUND;
             }
+            Slide::Music => self.set_music(smooth_core::mixer::Loud { volume: v, muted: v <= 0.0 }),
             Slide::Brightness(m) => {
                 for x in self.st.screens.iter_mut().filter(|x| x.monitor == *m) {
                     x.level = v;
@@ -1053,6 +1091,12 @@ impl App {
                 }
             }
             Slide::Theme => self.wear((v * (smooth_core::theme::ALL.len() - 1) as f32).round() as usize, None),
+            Slide::Tour(n) => {
+                if let Some(l) = self.st.tour.as_mut().and_then(|t| t.levels.get_mut(*n)) {
+                    *l = v;
+                }
+                self.again |= topic::VIEW;
+            }
             Slide::Zoom => self.zoom((v * smooth_core::backdrop::CLOSEST.ln()).exp(), (0.5, 0.5)),
             Slide::Part(end) => {
                 let Some((part, secs)) = self.st.backs.crop.as_ref().map(|c| (c.own.part, c.secs())) else { return };
@@ -1065,8 +1109,8 @@ impl App {
     fn slide_end(&mut self, s: &Slide) {
         self.st.sliding = None;
         // A song is moved once, when the finger lifts.
-        if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
-            let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
+        if let (Slide::Seek, Some(to)) = (s, self.st.track.as_ref().map(|t| t.position)) {
+            self.press_player(smooth_platform::media::Cmd::Seek(to));
         }
     }
 
@@ -1227,6 +1271,9 @@ impl App {
         let Some(t) = smooth_core::theme::ALL.get(i) else { return };
         let _ = self.gallery(|g, cx, v| g.go(cx, i, speed, v));
         self.set(|c| c.look.wear(t.id));
+        if self.st.tour.is_some_and(|t| t.at == smooth_core::tour::Moment::Style) && !self.pours_over() {
+            self.later(Tick::Shows, crate::tour::PREPARES);
+        }
     }
     /// The wheel to the side, or with Shift, over the gallery: one theme for every notch, and one for every swipe on a
     /// touchpad, which goes on sending for a while after the fingers have left it.
@@ -1301,11 +1348,15 @@ impl App {
             self.wheel_row(n, slot, place, -delta as f32 / STEP_OF_WHEEL as f32, (x, y));
             return;
         }
-        let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Music | Island::Status | Island::System | Island::Trumpet)));
+        if self.turn_music(n, slot, delta) {
+            return;
+        }
+        let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Status | Island::System | Island::Trumpet)));
         if bar {
             let steps = self.turning.by(delta, Instant::now());
             if steps != 0 {
                 self.volume(steps);
+                self.tip_known(Tip::Volume);
             }
             return;
         }
@@ -1318,7 +1369,8 @@ impl App {
         // In a list the wheel is there to go on, and changes nothing by chance. Where all of the mixer can be seen there is nothing
         // to go on to, and in a longer one it is the line itself that is turned.
         let level = place.and_then(|p| match (&self.screens[n].spot(slot, p)?, p) {
-            ((s, _), Place::Chrome(_)) if matches!(s.act, Act::Slide(Slide::Volume | Slide::Brightness(_))) => Some((s.act.clone(), s.value)),
+            ((s, _), Place::Chrome(_)) if matches!(s.act, Act::MuteMusic) => Some((Act::Slide(Slide::Music), 0.0)),
+            ((s, _), Place::Chrome(_)) if matches!(s.act, Act::Slide(Slide::Volume | Slide::Brightness(_) | Slide::Music)) => Some((s.act.clone(), s.value)),
             ((s, r), Place::Body(_)) if matches!(s.act, Act::Slide(Slide::App(_))) => {
                 let line = s.run?.offset(r.x - s.r.x, 0.0);
                 let all = self.screens[n].surface(slot)?.page.fits();
@@ -1330,6 +1382,13 @@ impl App {
             // One that is muted shows nothing, and goes on from where it was.
             let v = if s == Slide::Volume { self.st.sound.volume } else { v };
             let steps = self.turning.by(delta, Instant::now());
+            if s == Slide::Music {
+                // Muted it stays so if it is turned down.
+                if let Some(t) = self.st.tuned().filter(|_| steps != 0 && matches!(self.grab, Grab::None)) {
+                    self.set_music(t.loud.turned(steps));
+                }
+                return;
+            }
             if steps != 0 && matches!(self.grab, Grab::None) {
                 self.slide_to(&s, (((v * 100.0).round() + steps as f32) / 100.0).clamp(0.0, 1.0));
             }
@@ -1625,7 +1684,7 @@ impl App {
                 return;
             }
             _ if !own && !menu && self.notes_key(k) => return,
-            _ if !own && !menu && !ctrl && self.tour_key(k, self.focus.is_some()) => return,
+            _ if !own && !menu && !ctrl && (self.asking_key(k, self.focus.is_some()) || self.tour_key(k, self.focus.is_some())) => return,
             _ if !own && self.calendar_key(k, ctrl) => return,
             _ if !own && !menu && self.list_key(k, ctrl) => return,
             _ if !own && self.pins_key(k, ctrl, shift, win::held(VK_MENU)) => {
@@ -1725,7 +1784,8 @@ impl App {
         }
         let monitor = self.shown.panel.as_ref().map_or(self.st.monitor, |p| p.monitor);
         let r = self.screens.iter().find(|s| s.m.id == monitor).and_then(|s| s.island(Island::Status)).unwrap_or_default();
-        At { monitor, slot: Slot::Pop, from: r, x: r.cx(), y: r.y }
+        let slot = if matches!(self.panel(), Some(What::Welcome(_))) { Slot::Table } else { Slot::Pop };
+        At { monitor, slot, from: r, x: r.cx(), y: r.y }
     }
     /// The surface that has the keyboard.
     pub fn front(&self) -> Option<(usize, Slot)> {
@@ -1735,7 +1795,7 @@ impl App {
         }
         let p = self.shown.menu.as_ref().or(self.shown.panel.as_ref())?;
         let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
-        let slot = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
+        let slot = [Slot::Menu, Slot::Sheet, Slot::Pop, Slot::Table].into_iter().find(|s| self.screens[n].surface(*s).is_some());
         Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, p.monitor, &p.what).map(Slot::Bar))?))
     }
     /// Move the focus along the reading order.
@@ -2016,7 +2076,7 @@ impl App {
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
             Key::SwitchCancel => self.end_switch(true),
             Key::SwitchDone => {
-                let to = self.st.switch.get(self.st.selected).copied();
+                let to = self.window_chosen();
                 self.end_switch(to.is_none());
                 if let Some(h) = to {
                     wins::activate(h);
@@ -2061,6 +2121,7 @@ impl App {
     }
     fn select(&mut self, at: usize) {
         self.st.selected = at;
+        self.choices = self.choices.wrapping_add(1);
         // Before anything shows there is nothing to paint, and the release of Alt would have to wait for it.
         self.switching |= self.panel() == Some(&What::Switch);
     }
@@ -2098,6 +2159,7 @@ impl App {
     }
     /// Alt is down. If Tab follows, all of it is painted already.
     fn get_ready(&mut self) {
+        self.st.closing.calm = false;
         if self.shown.panel.is_some() || self.st.cfg.general.alt_tab != AltTab::Bar || self.game || !self.visible {
             return;
         }
@@ -2106,10 +2168,12 @@ impl App {
         self.st.switch_at = Some(self.switch_home());
         (self.st.switch, self.st.selected) = self.gather(false);
         let home = self.switch_place();
+        let tip = self.tip_ahead();
         if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == home) {
             // Without it the row comes a little later, and says then what is wrong.
             let _ = s.ready(&self.st, self.motion);
         }
+        self.st.tip = tip;
         self.fetch_icons();
         self.st.switch.clear();
         self.st.switch_at = None;
@@ -2118,6 +2182,7 @@ impl App {
         self.after(Tick::Trim, 60_000);
     }
     pub fn start_switch(&mut self, back: bool) {
+        self.st.closing.calm = false;
         // A moment ago they were the same.
         if self.readied.take().is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
             self.list_windows();
@@ -2162,6 +2227,7 @@ impl App {
     }
     pub fn clear_switch(&mut self) {
         self.cancel(Tick::Switcher);
+        self.end_partings();
         self.staying = false;
         self.st.switch.clear();
         self.st.switch_at = None;
@@ -2176,9 +2242,10 @@ impl App {
             VK_UP | VK_DOWN => self.next_row(k == VK_DOWN),
             VK_HOME => self.select(0),
             VK_END => self.select(self.st.switch.len().saturating_sub(1)),
-            VK_DELETE => {
-                if let Some(h) = self.st.switch.get(self.st.selected).copied().filter(|_| self.panel() == Some(&What::Switch)) {
-                    self.act(Act::CloseWindow(h), self.keyboard());
+            // W is where the left hand is while it holds Alt, and closes what one sees in most programs.
+            VK_DELETE | VK_W => {
+                if let Some(h) = self.window_chosen().filter(|_| self.panel() == Some(&What::Switch)) {
+                    self.close_in_switch(h, crate::parting::How::Key);
                 }
             }
             _ => {}

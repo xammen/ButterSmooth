@@ -130,6 +130,18 @@ for lights that are too round, and through every widget in every size for tiles 
 - The fill is a layer that is moved, and only the number is painted. The line is told directly and not over `topic`, or a wheel would paint the bar sixty times in a second. `reel::what_a_turn_costs` measures it.
 - The list of sounds came every 900 ms. Now Windows says when one comes, goes or changes, and only while somebody looks at the list (`App::keep_sounds`).
 
+### The volume of the music
+
+- The wheel over the music widget turned the volume of the computer. Now it turns the music and nothing else, also while nothing plays: a wheel that means one thing or the other would have to be looked at each time. The clock, the signs of the system and the mixer still have the volume of the computer.
+- Whose volume it is, is decided in one place (`mixer::Player::holder`): the tab with YouTube Music if our extension tells how loud it is, the sound of the program in Windows, all of a browser, or Spotify's service for a phone or a speaker. If nobody could turn it there is no line, and the wheel does nothing.
+- A browser has one volume for all that is in it, so it says so: "All of Chrome", in the panel and over the line in the widget.
+- The program is turned by the same `Cmd::Turn` and `Cmd::Session` as an app in the dock and in the mixer, and found by its name in the media controls (`audio::Player`), so one without a window is found as well. While the panel is open the list of the mixer is watched, and Windows tells of every change. At rest nobody listens: Windows is asked once when another player comes, begins or stops.
+- The song comes first. The line in the panel is thinner than the one of the song and has no colour, its sign and number are in the ink of a remark, and its knob comes with the pointer, the keyboard or a finger (`dial::Form::Fine`). In yellow, with a large knob, it was the first thing one saw. The line in the mixer stays as it is: there the volume is what the panel is about.
+- *Spotify somewhere else.* Windows shows the song of a phone as if it played here. It does not if it plays and its program has no active sound for a second. Then the service is asked for its device, once, and again when somebody opens the panel or begins to turn. The wheel never touches the silent program meanwhile (`Who::sounding`). A device that cannot be turned from afar, or no connected account: no line. The service is told one value after the other, and only the latest.
+- *YouTube Music.* From 1.2 on the extension says `loud` by itself when the page says `volumechange`, apart from the queue, and takes `loud`. An older one never says it, and then it is all of the browser. The page is told at most twenty times a second, and what it answers to an older turn is held back for a moment, or the line would jump back under the finger.
+- *The tab is closed.* The line to the extension closes with the last tab, but not in the first minute after the extension was added or replaced, and then the app believed in a closed tab until the minute was over: the volume turned nothing. So the extension also says `bye`, and the app gives the tab five seconds, as it may only load again.
+- `tune::tests` goes through all of it with sounds that are made up, `audio::only_our_own_sound_is_turned` with a silent one of its own, `from_the_panel_to_the_page` through a browser. `--render tune-<own|browser|tab|phone|gone>-[muted-][turned-]<view>` paints it, `reel::the_music_alone_gets_louder` films it.
+
 ### BetterTrumpet
 
 - The volumes never go through it, although it could: both read the same sessions of Windows, so both show the same, and nobody waits for a pipe. It adds what Windows offers no public way to do, and what is its own: an output for one app, and presets.
@@ -388,6 +400,8 @@ nothing any more: it is asked whether it still answers before it is taken for th
 **Which player is shown** is up to `core/players.rs`, not to the "current session" of Windows, which changes with every advert. ButterSmooth looks at all
 sessions and knows each by a key that stays. The rules, in this order:
 
+0. YouTube Music with our extension, and Spotify, are music, and come before any other video or sound while they play. Music takes over from a
+   video after 3 s even if that one goes on; a video never takes over from music that plays. If the music is paused, the rules below hold.
 1. A player somebody chose stays until its session ends, whatever else plays. "Always the one that plays" in the menu undoes that. A song started from
    ButterSmooth is no such choice, but its player is taken at once.
 2. The only one that plays is shown. If the shown one is paused, another that starts must play for 3 s and the pause be 5 s old; if the shown
@@ -398,6 +412,27 @@ sessions and knows each by a key that stays. The rules, in this order:
 Nothing polls: `Pick::due` says when to look again, and it is empty as soon as nothing is undecided. The other player is mentioned after 1.5 s, as its
 icon beside the left zone of the wide music (`Zone::Other`) and in the menu. A click there changes only what is shown and controlled; both go on
 playing, and "Pause ..." in the menu is a line of its own. The compact and the normal size have only the menu, since the wheel is the volume.
+
+**YouTube Music is a player of its own** (`core/stage.rs`, `platform/media.rs`, `shell/tube.rs`). A browser has one session for all that is in it, and Chromium
+gives it to the page that began last (`ActiveMediaSessionController`, `AudioFocusManager`). So a video on another site took the title, the picture, the line and
+the buttons away from the music, and "pause" paused the video. From 1.2 on the extension says `play` for its tab: song, whether it plays, where it is and what can
+be done. It says so when something changes, and in between the place is counted.
+
+- The tab goes through the same `Pick` as the sessions, under the key `TAB`. Its buttons and its line go to the page (`press_player`), never to Windows.
+- The session of the browser that repeats the tab (same title, begins or stops within 1.5 s of it) is hidden, or the song would be there twice. When it tells of
+  something else, it is a player like any other: with the tab playing it waits its turn, in the menu.
+- The tab stops for a moment between two songs. The app waits 250 ms before it believes a pause it did not ask for; the page cannot, since a tab in the background has slow clocks.
+- Of several tabs with YouTube Music, the one that plays counts. If it stops and another plays, that one follows after 1.5 s.
+- An extension from before 1.2 says none of this. Then it is as it was: the session of the browser is all there is.
+- **Only YouTube Music and Spotify** (`music.only`, off): nothing else is ever shown. Without the extension nobody can tell the music from other pages, so a browser
+  is not shown at all, and the setting says that and offers the extension.
+- **The media keys** of the keyboard are not ours. Windows gives them to the session it takes for the current one, so they may still pause the video. We grab none of them.
+
+**The cover.** Chromium gives Windows a picture of about 150 px (`kDesiredImageSize`), and the largest one here is 340 points wide, 510 px at 150 %. So the cover of
+the tab comes from its address, cut by Google to what is needed: 544 up to 160 %, then 720, then 1080 (`tube::pictures`, `side`). A video is asked for as `hq720`,
+`maxresdefault`, the address the page has, then `hqdefault`; the grey one that stands for a missing one is not taken. Hosts and sizes are limited as before. It comes within 450 ms or the
+smaller one, which the row of the next songs has already, is shown first; then the finer one comes over it, and the old one stays below until it is there (`Ui::solid`,
+`a_finer_cover_takes_over_softly`). One cover of 544 is 1.2 MB in memory, and there is one at a time. Spotify's picture comes from its own program and is as it was.
 
 **A film** (`core/thumb.rs`) has a wide picture of 48 by 27. Black, plain and blurred bars are cut off only if both sides have them and a common shape
 is left. The names of sites come from window titles, and " - YouTube" leaves the title. The next songs belong to Spotify and go with it, and
@@ -781,18 +816,48 @@ volume is ever set, the loudest it gets is a tenth of full scale, and as the las
 something else that is full screen there is none, nor if the sound of Windows is muted or on a stage. A call or an open microphone does not silence it: it comes once, it is quiet, and the user wants it so. If
 Windows lowers other programs during a call it lowers this one too, and we leave that as it is. `start.log` says "with its music", or the one reason why there is none.
 
-**The questions after it** (`core/tour.rs`, `shell/tour.rs`, `views/welcome.rs`) stand on one card over the bar: the style, what to keep in sight, the other screens, all set. Whoever has
-one screen is not asked about others, and Discord is only offered where it is installed. Every answer counts at once, so the bar itself is the picture of it, and there is nothing to
-confirm. Left and right choose, Enter goes on, Escape or "Skip" leaves everything as it is and says where the keys are.
+**The welcome after it** (`core/tour.rs`, `shell/tour.rs`, `views/welcome/`) is a panel that grows out of the middle of the bar on the main screen: the style, the clock, what to keep in
+sight, the music, mails and BetterTrumpet, all set. Each step has a size of its own. Every answer counts at once, so the bar itself is the picture of it and there is nothing to
+confirm. Left and right choose, Enter goes on, one can go back, and Escape or "Skip" leaves everything as it is and says where the keys are.
 
-- The other screens are seen as they are for 1.1 s, then they get lighter by themselves: that is the suggestion. Whoever has chosen before that is left alone.
-- The card waits. Whatever is opened meanwhile takes its place, and 220 ms after that has closed it is back: the keys it speaks of can be tried right there.
-- The taskbar of Windows can be looked at for 2.8 s, with the card still there. That is the answer to "can I go back?".
-- `welcomed` is only written at the end or when it is skipped. Whoever switches the computer off in between is asked again, without the butter.
+- Panel and bar are one body: the panel is a `Fan` as the list of downloads is (`overlay/arrivals.rs`), its joints are the same ones, and one spring moves both (`Motion::body`, and `bodiless` on the
+  way back). `the_panel_and_the_bar_are_one` compares pixels at the joints. With islands it is an island of its own, `APART` from the others. The bar is at least `ASIDE` wider than the panel on
+  both sides as long as that stands (`welcome::ASIDE`).
+- Beside the body nothing is covered, and a click goes to whatever is there (`Overlay::body_area`).
+- `Tour` says whether it stands. **Folded**: another panel, arranging, or something that has all of the screen; it goes into the bar at once and is back at the same step 220 ms after that has gone, or
+  as soon as the screen is free, without taking the keyboard from anybody. **Away**: the window of the settings is open; only the block stays, and a click on it brings the panel back. Alt+Tab, the
+  overview, menus and hints lie over it, and it stays when the keyboard goes to another window.
+- When the theme changes, the panel that was there is cut away from above and butter that runs down hides the cut (`overlay/table.rs`, `core/table.rs`). The bar gets its new colours when the
+  butter has reached it (`reaches`), and news of the bar wait until then (`App::pouring`).
+- The block is the mark of Start, which is not seen in the bar meanwhile (`overlay/actor.rs`). It leans over to the pointer, and falls asleep when nobody does anything. Each jump is worked out once
+  and runs in the compositor. It wears its paper in the shades that can be told from the ground (`logo::coat`, `APART`, a distance in OKLab); `nothing_is_lost_on_the_panel_of_any_theme` tries all.
+- What flies is `overlay/air.rs`, one sheet of small pictures that all of it is cut from, and **how much of it there is stands in `core/crumbs.rs` alone**: `ROOM` is the most there ever is at once. It is
+  behind the bar and the panel, or below the words of the panel, so that it never lies on anything that is read.
+- What takes long to draw is made beforehand, one thing in each turn: the block in its sizes and what flies while the very first opening has nothing left that falls (`Overlay::warms`), the clocks of the next
+  step while a style is chosen (`Overlay::prepares`), and the blocks of the themes after the page is there (`next_block`).
+- The page is smaller where there is no room for it (`Body::of`). With the bar at the top the block stands in the panel.
+- A download that asks to be installed shows the name where the opening had it (`welcome::name_at`). The installed copy stands its panel over the one that is there, and takes the paper off the block once
+  that one has gone (`App::tour_unwraps`).
+- With animations off nothing runs, jumps, flies or falls: sizes change at once and one panel fades into the other.
+- Nothing moves while the welcome waits. Once it is over all of it is let go of (`clear_table`).
+- `pages_of_the_welcome` takes pictures of every page, `from_the_butter_to_the_last_question` films all of it, `what_each_step_costs` and `what_the_welcome_uses` measure.
+- The step is kept in `tour.json`, so whoever ends the program in the middle goes on there.
+- `welcomed` is only written at the end or when it is skipped. Whoever switches the computer off in between goes on without the butter.
 - A copy with a borrowed data folder (`SMOOTH_HOME`) never touches what starts with Windows.
+
+**While nothing plays** the music is a small button (`State::puts_on`) that opens the lists of Spotify or YouTube Music where one of them is connected, or else whoever played last
+(`music.source`, only the name of the app or the page). `music.idle` chooses between that and nothing. A file from before 0.2 gets nothing: that is how its bar has always been. The button is not there
+before Windows has said that nothing plays, so it never comes and goes with the start of the program. `some_music_is_put_on` films it.
 
 To see all of this on a real desktop beside the copy one uses, `SMOOTH_GUEST=1` together with a new `SMOOTH_HOME` makes it a guest: nothing is written to the registry, secrets
 are only kept as long as it runs, those that are there are neither found nor deleted, and nothing is read of what other programs know about their accounts (`util::guest`).
+
+**A download is asked first whether to install it** (`Moment::Install`, only when none is installed: `install::adrift`). That is the clear way, "Just try it" the quiet one. The installed
+copy goes on at the same step, which `tour.json` tells it. Whoever only tries it is asked once more, three days later, in the place of the music (`Ask::Install`): `general.install_asks`
+says when, and it is 0 again before the question is seen. Whoever has been welcomed by an earlier version, a package and an installed copy never hear of it.
+
+**Only the installed copy starts with Windows** (`install::start_with_windows`). A download is moved or cleared away one day, and Windows says nothing about it. At every start an entry of ours
+that leads nowhere is led to the installed copy, or goes if there is none (`moving::repair`). One that leads to a file that is still there stays, wherever that is.
 
 **Install** in the settings is only there while the program runs from somewhere else than its folder (`install::offered`). It does what `--install` does, but the installed copy
 takes over from the running one (`heir.rs`), so the bar stays. A guest is offered it only with `SMOOTH_PROGRAMS=<folder>`, and then everything goes there.
@@ -823,6 +888,15 @@ ours to show them on: they are still its windows, but on the screen with the poi
 The pictures (`core/overview.rs`) keep the proportions of their windows, fill their rows from edge to edge, and get smaller from row to row. Nothing moves while Alt is
 held, except when a window is closed. The title stands once, at the foot of the panel and always at the same place; twice it was only noise. The others are a little darker than
 the chosen one, minimised ones much darker, with the sign of their program in the middle. The panel comes and goes without any animation.
+
+**A window is closed from there** (`parting.rs`) with the cross on its picture, with Del or W, or with the wheel button. W is the letter of Ctrl+W, and the hand that
+holds Alt reaches it on every keyboard; Q means the whole program elsewhere, so it is not taken. The cross is small and its corner of the picture is all its own. It lies
+on the chosen picture only: at once under the pointer, and faintly for the keyboard once the choice has rested for 350 ms. In the bar there is none, for a place there is hardly wider than it.
+Its picture gets smaller and fades, the others glide, and only then is the window asked to close, never more than asked. If it has a question, hangs or refuses, it
+comes back to its place, chosen unless something else has been chosen since, and the title says why. What has glided under a pointer that lies still was not pointed at, so a second click there does nothing.
+From the first one closed on (`Closing::lifted`) all that is to be seen of a window is in the wall, since what is painted below could not glide with it.
+The mark lies below the pictures, so it comes only when its picture has arrived. `App::closed_from_switch` is the one place that hears of each of them and how it was closed, and
+`Closing::foot` is one short line at the foot of the panel, for which the title makes room and the pictures do not.
 
 In the bar as few widgets as will do make room, from the apps on, and the clock last of all; the others stay where they are, at a third of their strength. Only windows
 that share a program have a name beside them. If they do not fit with their names they stand without, then closer together, and then there is a part of them at a time.
@@ -1248,7 +1322,7 @@ the button after that trusts it. A certificate that changes later stops everythi
 ## The inbox
 
 It lives on the connection that waits for codes: one per mailbox, at rest in `IDLE`. On that one nothing asks at intervals. Mailboxes at Google have a second one that does while somebody is there (see *Login codes*). After the login come the names of the folders and the
-headers of the last 50 mails; a whole one, up to 256 KiB, only when somebody opens it. All of it is in memory only (`post.rs`), and never in a log.
+headers of the last 50 mails, and of those further back that a sort needs (see *Sorted mails*); a whole one, up to 256 KiB, only when somebody opens it. All of it is in memory only (`post.rs`), and never in a log.
 
 - The inbox is opened with `EXAMINE`, so a mistake here cannot change anything. Only an order that somebody clicked for opens it with `SELECT`, and after that
   it is `EXAMINE` again with the next connection.
@@ -1284,7 +1358,7 @@ is the one that was asked the longest ago. `whirl.rs` turns the sign on a layer 
 - A code that comes with a mail stands in the widget and not beside the clock (`Ctx::code_by_mail`). On a screen that has only the clock, or where the widget found no room, the clock has it. If a program tells
   of the same code, nothing happens a second time.
 - While the screen is recorded, it says how many there are and nothing else.
-- Unread are those among the mails that are known here, the last 50 or so of each box, not all in the mailbox.
+- Unread are as many as Google counts in the whole inbox. Other providers cannot say it by sort without a list of all of them, so there it is those among the mails that are known here.
 
 **Several mailboxes** (`core/boxes.rs`). With one, nothing of this is there.
 - Each has a name and a colour by itself. The name is the provider, or, with two of one provider, the word of the address that tells them apart; long ones that begin alike show their end. The
@@ -1299,6 +1373,26 @@ is the one that was asked the longest ago. `whirl.rs` turns the sign on a layer 
 - The open mail, the hint of the widget and a new code name the mailbox too. The bar itself does not.
 - The same address with another spelling (dots and `+` at Gmail, the three names of iCloud, the two of Proton) is known (`boxes::same`), and is told before anybody makes a password for it.
 - The name lives in the settings file, like the address, and never in a log.
+
+**Sorted mails** (`core/kinds.rs`, on unless somebody switches it off). The main ones are what one sees; promotions, networks, notifications and spam are signs beside them with how many are new, and only the
+chosen one has its name. They stand where *All* and *Unread* stood; *Unread* is the funnel at the end of the line. *Undo* is a line below the list, so nothing above it moves.
+- Google has sorted already, and that counts: `UID SEARCH … X-GM-RAW "category:promotions"`, and the same for social with forums and for updates. What is in none of them is a main one. `category:primary` is
+  not asked, as it finds nothing for some accounts. The three questions go in one packet with the list, with each new mail, and when the inbox is opened, once a minute at most. No timer asks.
+- Each sort has some fifty mails of its own, not what the last fifty of the inbox happen to hold. The list is there first, as before; then the line goes back, one small question at a time, and everything else goes
+  before the next one: a new mail, a code, an order. Google is asked which are main ones (what is in none of the other categories) in windows of 1,000 mails, five at most, and only headers not here yet are fetched.
+  The other sorts are fetched when somebody opens them. Elsewhere the headers of 50 more come at a time until 50 are main ones, or 300 have been looked at. What is known survives a lost line, so after it only
+  the marks are asked for. Nothing of this happens at rest. No more than 60 of a sort are kept, and 500 in all.
+- How many are unread comes from Google with the list, four counts in the same packet (`SEARCH RETURN (COUNT)`). `Shelf::beyond` is what of that is not here.
+- A list that grows moves nothing: whoever has scrolled keeps the row they look at (`Out::stands`).
+- If Google finds nothing in any of them, refuses, or leaves it unanswered twice, the mails speak for themselves, as at every other provider.
+- There, `guess` reads a few header lines (`List-Id`, `List-Unsubscribe`, `Precedence`, `Auto-Submitted` …) on this computer. It leans to one side: an answer to something, a person who writes to a person, or any
+  doubt is a main one. An advertisement among the main ones is a nuisance, a letter among the advertisements is lost.
+- A new mail stands nowhere until Google has answered, or it would jump from one list to the next. Its login code waits for nothing: codes are looked for before anything is sorted, whatever it is, and a mail with a fresh
+  one stands with the main ones too.
+- The badge, the widget and its hint speak of the main ones, unless the settings say otherwise.
+- *Always in Main* keeps the address of the sender in the settings file (500 at most). It counts before anything else, but not for spam.
+- Spam is a folder of its own (`\Junk`, or its name in many languages). It is read with `EXAMINE` when somebody opens it and forgotten when the panel closes. Its links do not open and codes in it are not
+  offered. *Not spam* moves it to the inbox. While that folder is open the connection hears nothing of the inbox, so it goes back at once and looks what has come meanwhile.
 
 ## Spotify
 
@@ -1394,7 +1488,7 @@ What the extension does is in `docs/youtube-music-extension`. This is about how 
 - **The small picture** is a browser seen by a camera. Its pieces are painted once, large enough for the nearest look, one at a time and ahead of their moment; then only
   the compositor moves them. It plays twice and rests; pointing at it plays it again. Without animations it stands still at the moment that tells most.
 - **The developer mode has to stay on**: Chrome switches such extensions off together with it (Edge did not). It is said once, under the good news.
-- **Versions.** From 1.1 on an extension knows `reload` and `remove`. An older version is asked once to load itself again after the new files are written; asked again
+- **Versions.** From 1.1 on an extension knows `reload` and `remove`, from 1.2 on the volume of its tab and what its player does (`play`). An older version is asked once to load itself again after the new files are written; asked again
   and again, it would only stop again and again. 1.0.1 cannot do that and gets a sentence in the settings.
 
 ## Lyrics
@@ -1942,6 +2036,11 @@ process means nothing. An app counts as gone when its entry is, and only then do
 **Our own** (`shell/install.rs`). A program that runs cannot delete itself. The usual way out is a line for `cmd.exe` that waits and deletes, and that looks for its tools in the current folder
 first and reads percent signs in a path as its own. A running file may be renamed, though: it moves itself to the temporary folder, and Windows clears that away.
 
+**With nobody there** (`--install --quiet`, `--uninstall --quiet`): that is how winget and Chocolatey call it, see `packaging`. Nothing is asked or shown, and what went wrong is on the error output and in the
+exit code. No bar comes up that was not there. One that runs from the installed file is followed by the new one: its file gets another name, as in an update (`update::place`), because a browser with our
+extension or the guard may hold it as well. The new bar gets nothing of the installer's output, or Chocolatey would wait until somebody quits the bar. Removing keeps the data unless `--with-data` is there too.
+`QuietUninstallString` in the registry says all that to winget.
+
 ## The name, the butter and the colours
 
 `core::NAME` is the name for people and for Windows alike: the file, the data folder, the registry, the keys in the Credential Manager, the windows, pipes and locks, and the answer to
@@ -2121,6 +2220,25 @@ their whole path (`util::of_windows`), and `gh` only from the `PATH` (`util::on_
 The file GitHub builds is some 3.5 MB larger than one from the toolchain of LLVM. With Microsoft's, every piece of tidying up after a panic is a function of its own: 23,000 of them, 2.7 MB. Only
 `panic = "abort"` would save that, and then nothing could give the taskbar back after a panic.
 
+## As a package from the Microsoft Store
+
+One program for both ways. `package::inside()` asks Windows once, and a view asks `st.packaged`. Outside of a package none of what follows exists, not even a thread. What is different and why is in
+`tools/store/README.md`.
+
+- **The first question** (`core/asking.rs` decides, `shell/asking.rs` does it). The whole bar is there, unseen, before the card comes, so a yes leads straight into the very first opening. `Which`, the
+  question beside a version that runs, is asked by a copy that is only tried out: it takes no key and has no guard. *Not now* and Escape change nothing.
+- **Two versions.** A package holds the lock of the other version as well as its own, and answers for its window. So a version that knows nothing of packages finds "itself" running and ends. There is
+  never a moment with two bars that both hide the taskbar.
+- **Its folder** lies beside `LocalCache\Local` and not in it. A package that says a name in `%LOCALAPPDATA%` finds its own copy there first, so with our data in it the settings of the other version could
+  not be read any more as soon as we had some.
+- **Who hears of the bar.** `Overlay::heard`: a screen reader finds no bar as long as nobody sees one, neither behind the question nor behind the butter of the very first opening.
+- **The end** (`platform/leaving.rs`). An event with a name tells all processes of a data folder, and a lock has the taskbar given back once. The guard has a window of the desktop only to be asked by
+  Windows: one for messages alone hears nothing. On a stage it takes 20 to 30 ms until the taskbar is back and about 100 until nobody is left.
+- **What cannot be there is off** (`asking::fit`), whatever settings were brought over.
+
+`SMOOTH_HOME=<new folder> cargo test -p smooth-shell asking:: -- --ignored --nocapture --test-threads=1` goes through the questions and has two versions and their guards meet on a stage. It needs
+`SMOOTH_EXE=<a debug build>`, and each test wants a process of its own. The views are `asked-may`, `asked-may-offers`, `asked-which`, `asked-which-offers`, and `store-<any view>`.
+
 ## Reporting a bug
 
 The program writes the report, somebody reads it, and their own browser opens the page of GitHub with the form filled in. So there is no key in the program that
@@ -2160,6 +2278,7 @@ In `%LOCALAPPDATA%\ButterSmooth` (or the folder in `SMOOTH_HOME`):
 | `helper` | there only if somebody fetched the program of OpenAI: that program, its home and its sign-in. Signing out deletes all of it |
 | `lyrics` | the lyrics that were found, and which songs have none: 200 songs and 3 MB at most, gone when lyrics are switched off |
 | `window.json` | where the settings were, and how large |
+| `store.json` | only in the package: what was answered to its first question |
 | `taskbar.txt`, `strips.txt` | there only while the taskbar is hidden |
 | `bar.bin` | what the bar looked like, for the next start; can be deleted at any time |
 | `start.log` | only if you make it: how long every start takes, and what happens to the room for the bar |
@@ -2244,6 +2363,8 @@ for that one file, and AES-256-GCM the rest: 2.5 ms. With the small picture besi
 - `SMOOTH_FILM=<folder> cargo test -p smooth-shell the_bar_comes -- --ignored --nocapture` films how the bar comes and goes (`SMOOTH_FILM_ONLY=calm,exit` only
   those). `docs/entrance/pictures.mjs` makes moving pictures of them.
 - `--render mail-boxes` has four mailboxes, also `-work` (one chosen), `-slow`, `-silent`, `-lost`, `-long`, `-letter`; `mail-naming` is their page in the settings, `mailbar-boxes` the bar.
+- `--render mail-sorted` has mails of every sort, also `-one` or `-boxes` (how many mailboxes), `-promotions`, `-social`, `-updates`, `-spam`, `-unread`, `-undo`, `-empty`, `-asking`, `-lost`, `-code`, `-off`,
+  `-letter`, `-always`, `-settings`. `steps::mail_of_one_sort` films the way from one to the next, and `sorting_in_the_whole_program` (in `post.rs`) goes through it with the played mailbox.
 - `cargo run -p smooth-platform --example mailbox` is a mailbox that is only played, and `SMOOTH_REHEARSE_MAIL=<port>` sends every connection of a debug build there, without
   a password of anybody and without Credential Manager. `from_the_address_to_the_inbox` (in `post.rs`) goes the whole way with it, and `steps::mailbox` films it.
 - `theme=<name>` after `--render` puts a theme on. `SMOOTH_FILM=<folder> cargo test -p smooth-shell turning:: -- --ignored --nocapture --test-threads=1` films
@@ -2279,3 +2400,15 @@ for that one file, and AES-256-GCM the rest: 2.5 ms. With the small picture besi
 
 - Updates that install themselves: a shell should not restart in the middle of something.
 - Replacing Win+Tab and virtual desktops: Windows has no public interface for them.
+
+## Small tips
+
+Eight gestures nobody would guess are told about in one quiet line, each at the moment it would have helped (`core::tips` has the table, the
+rules and their tests, `shell/tips.rs` what is noticed and how the line looks). A tip is decided before its panel opens and is painted with it,
+so nothing moves for it and Alt+Tab has it in the picture made while only Alt is down. Only the one about a download comes by itself.
+
+- Twice in a life, three days apart, one a day, four hours after the welcome. Never again once the gesture was made, however it was made:
+  `App::tip_known` is called by what is done, not by the key or the button that led there.
+- Never in a game, over anything full screen, in a call, while somebody writes, or when they want to be left alone.
+- Where neither of its two sentences has room there is no tip. It is never cut.
+- `tips.json` has how often each was seen, what is known, and until when all are quiet. What was counted on the way is never written down.

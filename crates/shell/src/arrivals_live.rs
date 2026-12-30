@@ -887,3 +887,22 @@ fn film() {
     f.rest(1200);
     f.end(&dir);
 }
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_tip_over_the_parcel() {
+    use smooth_core::tips::Tip;
+    let Some(mut s) = Set::new(|_| {}) else { return };
+    s.a.st.in_use = Default::default();
+    s.a.tips.after(5);
+    s.fetch("First.pdf", b"one");
+    assert!(s.until(5000, |a| a.st.tip == Some(Tip::Take)), "a moment after it has come");
+    s.a.run_for(400);
+    assert!(s.a.st.tip_fits.get() && s.a.screens[0].surface(Slot::Arrival(0)).is_some(), "a line over the parcel");
+    assert!(s.a.screens[0].arrivals_area().is_none() && s.a.screens[0].arrival_slots().is_empty(), "and nothing to click on");
+    assert!(s.until(8000, |a| a.st.tip.is_none()), "it leaves by itself");
+    assert!(!s.a.tips.unseen(Tip::Take) && s.until(1500, |a| a.screens[0].surface(Slot::Arrival(0)).is_none()));
+    s.a.tips.after(24);
+    s.fetch("Second.pdf", b"two");
+    assert!(!s.until(2600, |a| a.st.tip.is_some()), "not again on the next day");
+}

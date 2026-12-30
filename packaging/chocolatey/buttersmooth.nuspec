@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>buttersmooth</id>
+    <version>0.1.0</version>
+    <packageSourceUrl>https://github.com/xammen/ButterSmooth/tree/main/packaging/chocolatey</packageSourceUrl>
+    <owners>xammen</owners>
+    <title>ButterSmooth</title>
+    <authors>xammen</authors>
+    <projectUrl>https://github.com/xammen/ButterSmooth</projectUrl>
+    <iconUrl>https://cdn.jsdelivr.net/gh/xammen/ButterSmooth@v0.1.0/packaging/icon.png</iconUrl>
+    <copyright>Copyright 2026 xammen, and the contributors of Smooth and ButterSmooth</copyright>
+    <licenseUrl>https://github.com/xammen/ButterSmooth/blob/v0.1.0/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <projectSourceUrl>https://github.com/xammen/ButterSmooth</projectSourceUrl>
+    <docsUrl>https://github.com/xammen/ButterSmooth/blob/v0.1.0/README.md</docsUrl>
+    <bugTrackerUrl>https://github.com/xammen/ButterSmooth/issues</bugTrackerUrl>
+    <tags>buttersmooth taskbar bar shell start-menu alt-tab clipboard calendar widgets themes customization desktop windows-11 rust foss</tags>
+    <summary>A new bar for Windows 11, plus the start menu, Alt+Tab, your music, your mail and your day.</summary>
+    <description><![CDATA[
+ButterSmooth puts a bar of its own in the place of the Windows 11 taskbar. It is a single file, written in Rust and drawn by the compositor Windows itself uses. The start button is a block of butter.
+
+## Features
+
+- The clock opens a large dial, the month and what comes next.
+- Start finds apps, settings and files, also with a typo, and does sums.
+- Win+V shows everything you copied, and emojis. Alt+Tab shows your windows live.
+- Music from any player, your Discord call, your mail and your downloads have their place on the bar.
+- Every screen can have its own widgets, and there are nine themes.
+
+## Your taskbar
+
+While ButterSmooth runs, the taskbar of Windows is hidden. Quit it, and the taskbar is back. A second, tiny process brings it back if the program crashes. No system file is changed, and nothing is injected into other programs.
+
+## Good to know
+
+- It needs Windows 11 on a 64-bit PC (x64).
+- It is young, and so far it has only been used on one build of Windows 11 (26300).
+- The file is not signed. GitHub builds each release from the public code and attests it; VERIFICATION.txt in this package says how to check that.
+- The package installs for the user who runs Chocolatey, in %LOCALAPPDATA%\Programs\ButterSmooth. If you type the password of another account to become administrator, it is installed for that account.
+- It does not start by itself after the installation. Open it from the Start menu.
+- A few times a day it asks GitHub whether there is a new version, which can be switched off in the settings. Nothing is installed without you. If it has updated itself to a newer version than the one of this package, the package leaves that version alone.
+- There is no telemetry and no account.
+
+## Package parameters
+
+- `/RemoveData` when uninstalling: deletes your settings, notes and lists too. Without it they stay in %LOCALAPPDATA%\ButterSmooth.
+
+Example: `choco uninstall buttersmooth --params "'/RemoveData'"`
+
+ButterSmooth started as a fork of Smooth, under the same licence. It is an independent project, not affiliated with or endorsed by Microsoft, Discord or anybody else it names.
+]]></description>
+    <releaseNotes>https://github.com/xammen/ButterSmooth/releases/tag/v0.1.0</releaseNotes>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+    <file src="legal\**" target="legal" />
+  </files>
+</package>

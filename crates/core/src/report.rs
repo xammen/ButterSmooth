@@ -461,19 +461,39 @@ fn address(title: &str, fields: [&str; 3]) -> String {
 }
 /// `details`: the technical part, or nothing if somebody leaves it out.
 pub fn letter(what: &str, doing: &str, details: &str, crash: Option<&Crash>) -> Letter {
+    filled(&crash.map_or_else(|| title(what.trim()), Crash::title), [what, doing, details])
+}
+/// Where somebody can write who has no account at GitHub, or who does not want everybody to read it.
+pub const CONTACT: &str = "hello@buttersmooth.app";
+/// About something an assistant has said. `by`: which one, `said`: its words, or nothing if somebody leaves them out.
+pub fn about_answer(what: &str, by: &str, said: &str) -> Letter {
+    let said = if said.is_empty() { String::new() } else { format!("{by} said:\n{}", said.trim()) };
+    filled(&title(&format!("answer of {by}: {}", what.trim())), [what, "", &said])
+}
+/// The same to our own address, in the program somebody writes mails with.
+pub fn mailed(what: &str, by: &str, said: &str) -> Letter {
+    let l = about_answer(what, by, said);
+    let to = |body: &str| {
+        let safe = |s: &str| escaped(&s.replace("\r\n", "\n").replace('\n', "\u{1}")).replace('+', "%20").replace("%01", "%0D%0A");
+        format!("mailto:{CONTACT}?subject={}&body={}", safe(&title(&format!("answer of {by}: {}", what.trim()))), safe(body))
+    };
+    let all = to(&l.whole);
+    let cut = all.len() > LONGEST;
+    Letter { address: if cut { to(PASTE) } else { all }, whole: l.whole, cut }
+}
+fn filled(title: &str, [what, doing, details]: [&str; 3]) -> Letter {
     let (what, doing) = (what.trim(), doing.trim());
-    let title = crash.map_or_else(|| title(what), Crash::title);
     let parts = [("what happened", what), ("what i was doing", doing), ("the technical bit", details)];
     let whole = parts.iter().filter(|p| !p.1.is_empty()).map(|(n, s)| format!("{n}:\n{s}")).collect::<Vec<_>>().join("\n\n");
     let fits = |a: &String| a.len() <= LONGEST;
-    let all = address(&title, [what, doing, details]);
+    let all = address(title, [what, doing, details]);
     if fits(&all) {
         return Letter { address: all, whole, cut: false };
     }
     // What somebody wrote goes before what the computer says about itself.
     let instead = if details.is_empty() { "" } else { PASTE };
-    let words = Some(address(&title, [what, doing, instead])).filter(|a| fits(a) && !details.is_empty());
-    Letter { address: words.unwrap_or_else(|| address(&title, [PASTE, "", ""])), whole, cut: true }
+    let words = Some(address(title, [what, doing, instead])).filter(|a| fits(a) && !details.is_empty());
+    Letter { address: words.unwrap_or_else(|| address(title, [PASTE, "", ""])), whole, cut: true }
 }
 /// The reports with this title that are there already.
 pub fn known(c: &Crash) -> String {
@@ -667,6 +687,23 @@ mod tests {
             assert_eq!(field(&l.address, "what").as_deref(), Some(PASTE));
         }
         assert!(title(&"word ".repeat(40)).chars().count() <= TITLE + 1);
+    }
+    #[test]
+    fn an_answer_can_be_reported() {
+        let (what, said) = ("C'est dangereux & faux", "Mix it with 100% bleach.\r\nThen + wait?");
+        let l = about_answer(what, "ChatGPT, GPT-5.6", said);
+        assert_eq!(field(&l.address, "title").unwrap(), "answer of ChatGPT, GPT-5.6: C'est dangereux & faux");
+        assert_eq!(field(&l.address, "details").unwrap(), "ChatGPT, GPT-5.6 said:\nMix it with 100% bleach.\nThen + wait?");
+        assert!(!l.cut && l.whole.contains(what) && l.whole.contains("bleach"));
+        let m = mailed(what, "ChatGPT, GPT-5.6", said);
+        assert!(m.address.starts_with("mailto:hello@buttersmooth.app?subject=answer%20of%20ChatGPT") && !m.cut && !m.address.contains('+'));
+        // A mail knows no plus for a space, and wants both signs for the end of a line.
+        assert_eq!(field(&m.address, "body").unwrap(), l.whole.replace("\r\n", "\n").replace('\n', "\r\n"));
+        // Left out it is nowhere, and what is too long is on the clipboard.
+        assert!(!about_answer(what, "Claude", "").whole.contains("said") && !mailed(what, "Claude", "").address.contains("said"));
+        let m = mailed(what, "Claude", &"é ".repeat(3000));
+        assert!(m.cut && m.address.len() <= LONGEST && m.whole.contains(what));
+        assert_eq!(field(&m.address, "body").as_deref(), Some(PASTE));
     }
     #[test]
     fn the_form_has_these_fields() {

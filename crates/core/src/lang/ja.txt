@@ -303,7 +303,6 @@ Quit at any time and your taskbar comes back = いつ終了しても元のタス
 How should it look? = 見た目を選んでください
 You can change all of this later in settings. = どれもあとから設定で変更できます。
 Everything here can be undone with one click. = どれもワンクリックで元に戻せます。
-Windows key and Alt+Tab = WindowsキーとAlt+Tab
 in use = 使用中
 Download = ダウンロード
 Upload = アップロード

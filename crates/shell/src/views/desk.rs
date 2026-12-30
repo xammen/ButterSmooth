@@ -95,16 +95,11 @@ pub fn alone(ui: &mut Ui) {
     let r = ui.p.area().inset(14.0, 14.0);
     draw(ui, r, For::Looking);
 }
-/// A click on one that is not the main one gives it another bar.
-pub fn to_turn(ui: &mut Ui, r: Rect) {
-    draw(ui, r, For::Turning);
-}
 /// What the drawing is there for.
 #[derive(Clone, Copy, PartialEq)]
 enum For {
     Looking,
     Choosing,
-    Turning,
 }
 fn draw(ui: &mut Ui, r: Rect, what: For) {
     let st = ui.st;
@@ -114,7 +109,7 @@ fn draw(ui: &mut Ui, r: Rect, what: For) {
     let k = ((r.w - 2.0 * GAP) / w as f32).min((r.h - 2.0 * GAP) / h as f32);
     let from = (r.cx() - w as f32 * k / 2.0, r.cy() - h as f32 * k / 2.0);
     let place = |m: &smooth_platform::util::Monitor| rect(from.0 + (m.x - x) as f32 * k, from.1 + (m.y - y) as f32 * k, m.w as f32 * k, m.h as f32 * k).inset(GAP / 2.0, GAP / 2.0);
-    let (c, chosen) = (ui.c, if what == For::Turning { st.main } else { st.on_desk() });
+    let (c, chosen) = (ui.c, st.on_desk());
     if let Some(m) = all.iter().find(|m| m.id == chosen).filter(|_| what != For::Looking) {
         ui.light("chosen screen", r, place(m).inset(-RING, -RING), ROUND + RING, c.chosen);
     }
@@ -133,11 +128,11 @@ fn draw(ui: &mut Ui, r: Rect, what: For) {
             ui.out.heavy.push(q);
             ui.within(("bar of", m.id), |ui| super::small::on_screen(ui, m, q));
         }
-        if what == For::Looking || what == For::Turning && m.id == st.main {
+        if what == For::Looking {
             continue;
         }
-        let s = ui.spot(q, &name, ROUND, if what == For::Turning { Act::Tour(Go::Turn(m.id)) } else { Act::Desk(m.id) });
-        s.role = if what == For::Turning { Role::Button } else { Role::Radio(m.id == chosen) };
+        let s = ui.spot(q, &name, ROUND, Act::Desk(m.id));
+        s.role = Role::Radio(m.id == chosen);
         s.tip = Some(name);
         s.detail = match (on, st.cfg.bar.follows(&st.plugs, m.id)) {
             (false, _) => tr("No bar on this screen").into(),

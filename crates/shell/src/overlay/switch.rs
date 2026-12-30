@@ -87,7 +87,7 @@ impl Overlay {
     pub fn switch(&mut self, st: &State, motion: Motion, on: bool, dirty: u32) -> Result<()> {
         if !on {
             if self.centre.as_ref().is_some_and(|c| c.on) {
-                self.reveal(st, false).and(self.end_row())?;
+                self.reveal(st, false).and(self.end_row(st.closing.calm.then(|| motion.folding())))?;
                 self.catch(st);
             }
             return Ok(());
@@ -98,18 +98,25 @@ impl Overlay {
         } else {
             // Without windows the bar has nothing to make room for: the panel says so, and once is enough.
             // Whoever has hidden the bar does not want a piece of it back for this. The pictures are enough.
-            self.end_row()?;
+            self.end_row(None)?;
         }
         self.reveal(st, true)?;
         self.catch(st);
         Ok(())
     }
-    fn end_row(&mut self) -> Result<()> {
+    /// `calm`: the last window has gone, and nobody waits for anything.
+    fn end_row(&mut self, calm: Option<Duration>) -> Result<()> {
         // Only a screen has a bar; the window of the settings has its page there.
         let Some(s) = self.sheet.take_if(|s| s.what == What::Switch) else { return Ok(()) };
-        let done = s.glass.hide();
-        self.kept = Some(s);
-        done.and(self.make_room(None))
+        let calm = calm.unwrap_or_default();
+        let done = s.glass.dim(calm);
+        if std::mem::take(&mut self.lifted) || !calm.is_zero() {
+            // It is another page since then, and the next time there would be a change to be seen on it.
+            self.leaving.push((s, None));
+        } else {
+            self.kept = Some(s);
+        }
+        done.and(self.make_room(None, calm))
     }
     /// The windows in the bar.
     fn row(&mut self, st: &State, motion: Motion, dirty: u32) -> Result<()> {
@@ -127,7 +134,7 @@ impl Overlay {
             s.glass.show()?;
             self.sheet = Some(s);
         }
-        self.make_room(Some(p))
+        self.make_room(Some(p), Duration::ZERO)
     }
     /// Clicks go to what is there now.
     fn catch(&mut self, st: &State) {
@@ -135,11 +142,11 @@ impl Overlay {
             self.unmasked = Some(Instant::now() + SOON);
         }
     }
-    fn make_room(&mut self, p: Option<switcher::Place>) -> Result<()> {
+    fn make_room(&mut self, p: Option<switcher::Place>, time: Duration) -> Result<()> {
         if p.is_none() && self.windows_at.is_none() {
             return Ok(());
         }
-        let show = |v: &ContainerVisual, to: f32| fade(v, None, to, Duration::ZERO, Duration::ZERO);
+        let show = |v: &ContainerVisual, to: f32| fade(v, None, to, time, Duration::ZERO);
         let covered = |who: &[Island]| p.as_ref().is_some_and(|p| who.iter().any(|i| p.covers.contains(i)));
         // What is not to be seen anyway has gone over the edge, and stays there.
         for (i, c) in self.carriers.iter().filter(|c| self.shows(c.0)) {

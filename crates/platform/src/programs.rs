@@ -153,7 +153,7 @@ pub fn ask(p: &Program) -> std::result::Result<(u64, isize), Why> {
     }
     let list = windows(&all);
     // One that waits for its own dialog cannot close before that is answered.
-    list.iter().filter(|h| unsafe { IsWindowEnabled(hwnd(**h)) }.as_bool()).for_each(|h| wins::close(*h));
+    list.iter().filter(|h| unsafe { IsWindowEnabled(hwnd(**h)) }.as_bool()).for_each(|h| _ = wins::close(*h));
     Ok((all.iter().map(Process::memory).sum(), list.first().copied().unwrap_or(0)))
 }
 /// What has become of it.

@@ -133,6 +133,10 @@ impl Animated {
         let Some(spring) = spring else { return Self::new(target) };
         Self { spring, from: x, velocity: speed, target, start: now, instant: (x - target).abs() < 1e-3 && speed.abs() < 1e-2 }
     }
+    /// The same movement, that many times as large.
+    pub fn scaled(self, by: f32) -> Self {
+        Self { from: self.from * by, velocity: self.velocity * by, target: self.target * by, ..self }
+    }
     /// The way it set out with, for whoever carries it out: from where, and how fast.
     pub fn start(&self) -> (f32, f32) {
         (self.from, self.velocity)
@@ -326,6 +330,18 @@ impl Motion {
     /// end; this one swings by a seventh of a percent, which nobody can see, and arrives in half the time.
     pub fn room(&self) -> Option<Spring> {
         self.spring(20.0, 0.9)
+    }
+    /// The bar growing into the welcome, for the first time or from one step of it to the next; it and all of the bar take this one, for
+    /// they are one body. And back into the bar.
+    pub fn body(&self, first: bool) -> Option<Spring> {
+        if first {
+            self.spring(17.0, 0.8)
+        } else {
+            self.spring(18.0, 0.83)
+        }
+    }
+    pub fn bodiless(&self) -> Option<Spring> {
+        self.spring(14.5, 1.0)
     }
     /// How long that can be seen.
     pub fn making_room(&self) -> Duration {

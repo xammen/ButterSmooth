@@ -301,7 +301,6 @@ Quit at any time and your taskbar comes back = Bármikor kiléphetsz, és a tál
 How should it look? = Hogyan nézzen ki?
 You can change all of this later in settings. = Mindezt később megváltoztathatod a beállításokban.
 Everything here can be undone with one click. = Itt minden visszavonható egy kattintással.
-Windows key and Alt+Tab = Windows billentyű és Alt+Tab
 in use = használatban
 Download = Letöltés
 Upload = Feltöltés

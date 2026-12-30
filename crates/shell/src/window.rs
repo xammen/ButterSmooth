@@ -122,6 +122,7 @@ impl App {
     pub fn open_settings(&mut self, page: Page, monitor: Option<isize>) {
         let monitor = monitor.filter(|m| self.screen(*m).is_some()).or(self.shown.panel.as_ref().map(|p| p.monitor)).unwrap_or_else(|| self.here());
         self.close(false);
+        self.tour_aside();
         self.pass_on();
         if self.settings_page() != Some(page) {
             // Whatever is being typed belongs to the page before.
@@ -148,9 +149,14 @@ impl App {
         for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
             self.st.drafts.insert(f, TextBox::new(t));
         }
-        self.st.autostart = crate::install::autostart();
+        if self.st.packaged {
+            self.look_at_starts();
+            self.st.neighbour = crate::install::neighbour();
+        } else {
+            self.st.autostart = crate::install::autostart();
+        }
         self.st.claude_ready = crate::install::claude_ready();
-        self.st.loose = crate::install::offered();
+        (self.st.loose, self.st.adrift) = (crate::install::offered(), crate::install::adrift());
     }
     /// Another page is shown, or none any more.
     fn leave_page(&mut self) {
@@ -253,6 +259,7 @@ impl App {
         self.own = None;
         self.screens.own = None;
         self.dirty |= topic::VIEW;
+        self.tour_returns();
         self.after(Tick::Windows, 40);
         self.later(Tick::Trim, 5000);
     }

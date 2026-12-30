@@ -46,6 +46,7 @@ mod keys;
 mod news;
 mod pour;
 mod shine;
+mod welcome;
 mod zones;
 
 const SCREEN: (i32, i32) = (1400, 800);
@@ -619,7 +620,7 @@ fn a_mail() {
             ms,
             topic::VIEW,
             Box::new(move |st: &mut State| {
-                let head = Head { uid, name: name.into(), address: "x@exemple.fr".into(), subject: subject.into(), at: smooth_platform::util::now() + uid as i64, seen: false, id: String::new() };
+                let head = Head { uid, name: name.into(), address: "x@exemple.fr".into(), subject: subject.into(), at: smooth_platform::util::now() + uid as i64, seen: false, ..Default::default() };
                 st.post.hear(BOX, Action::New(head));
             }),
         )
@@ -956,7 +957,7 @@ fn an_app_gets_louder() {
         st
     };
     let level = |ms: u64, music: bool, app: usize, loud: Option<(f32, bool)>| -> Cue {
-        (ms, topic::PLACES, Box::new(move |st| st.level = Some(Level { app: st.tasks[app].id.clone(), monitor: 1, loud: loud.map(|(volume, muted)| Loud { volume, muted }), over: music })))
+        (ms, topic::PLACES, Box::new(move |st| st.level = Some(Level { app: st.tasks[app].id.clone(), note: None, monitor: 1, loud: loud.map(|(volume, muted)| Loud { volume, muted }), over: music })))
     };
     let over = |ms: u64| -> Cue { (ms, topic::PLACES, Box::new(|st| st.level = None)) };
     // The last one is for whoever has switched the animations of Windows off.
@@ -995,6 +996,143 @@ fn an_app_gets_louder() {
     let film = s.play(&cues).unwrap();
     raw("volume-all", &s, &film);
 }
+/// The music alone gets louder: by the wheel over its widget, then in its panel under a finger, and muted and back.
+#[test]
+#[ignore = "needs a desktop; writes films"]
+fn the_music_alone_gets_louder() {
+    on_stage();
+    if std::env::var("SMOOTH_FILM_LANG").is_ok_and(|l| l == "fr") {
+        smooth_core::i18n::set_language("fr");
+    }
+    let (k, screen, high) = (1.5, (2100, 1080), 560.0 * 1.5);
+    let state = || {
+        let mut st = crate::render::demo(true, None, Some(rgb(0x7fb0ff)));
+        crate::render::pick(&mut st, "dock-music").unwrap();
+        crate::render::pick(&mut st, "tune-browser-face-cover").unwrap();
+        st.cfg.bar.order = vec![Island::Apps, Island::Music, Island::System, Island::Status];
+        st.tasks.truncate(6);
+        for id in st.tasks.iter().map(|t| t.id.clone()).chain(["Chrome".into()]) {
+            let picture = crate::stand::of(&id).map(|p| Bitmap::new(p.w, p.h, p.bgra));
+            st.icons.borrow_mut().insert(id, picture);
+        }
+        st
+    };
+    let tell = |st: &mut State, volume: f32, muted: bool| crate::tune::sample(st, "browser", Loud { volume, muted }).unwrap();
+    let place = {
+        let mut s = Set::part(state(), k, screen, rect(0.0, 0.0, 64.0, 64.0)).unwrap();
+        s.o.refresh(&s.st, s.motion, &Shown::default(), topic::ALL).unwrap();
+        s.o.island(Island::Music).unwrap()
+    };
+    let w = 620.0 * k;
+    let mut s = Set::part(state(), k, screen, rect((place.cx() * k - w / 2.0).round(), screen.1 as f32 - high, w, high)).unwrap();
+    let panel = |s: &mut Set, open: bool, dirty: u32| {
+        let from = s.o.island(Island::Music).unwrap_or_default();
+        let panel = open.then_some(crate::overlay::Panel { what: crate::state::What::Player, monitor: 1, from });
+        s.o.refresh(&s.st, s.motion, &Shown { panel, ..Default::default() }, dirty).unwrap();
+    };
+    let mut film = vec![];
+    panel(&mut s, false, topic::ALL);
+    s.roll(700, &mut film).unwrap();
+    film.drain(..film.len().saturating_sub(1));
+    s.roll(500, &mut film).unwrap();
+    for n in (1..=7).map(|i| 0.42 + 0.04 * i as f32).chain((1..=4).map(|i| 0.70 - 0.02 * i as f32)) {
+        tell(&mut s.st, n, false);
+        let t = s.st.tuned().unwrap();
+        s.st.level = Some(Level { app: t.icon, note: t.note, monitor: 1, loud: Some(t.loud), over: true });
+        s.o.loud(&s.st, s.motion).unwrap();
+        s.roll(75, &mut film).unwrap();
+    }
+    s.roll(1200, &mut film).unwrap();
+    s.st.level = None;
+    s.o.loud(&s.st, s.motion).unwrap();
+    s.roll(800, &mut film).unwrap();
+    panel(&mut s, true, topic::VIEW);
+    s.roll(1000, &mut film).unwrap();
+    // The knob is there for whoever points at the line.
+    let point = |s: &mut Set, on: bool| {
+        let its = |s: &crate::ui::Spot| matches!(s.act, Act::Slide(Slide::Music));
+        let find = |o: &Overlay, slot| o.surface(slot)?.page.out.spots.iter().position(its).map(|i| (slot, i));
+        let (slot, i) = find(&s.o, Slot::Pop).or_else(|| find(&s.o, Slot::Bar(Island::Music))).unwrap();
+        s.o.with(&s.st, s.motion, slot, |cx, f| f.page.hover(cx, on.then_some(Place::Chrome(i)))).unwrap().unwrap();
+    };
+    point(&mut s, true);
+    s.roll(500, &mut film).unwrap();
+    s.st.sliding = Some(Instant::now());
+    for i in 0..=90 {
+        tell(&mut s.st, 0.62 + 0.3 * (i as f32 / 90.0 * std::f32::consts::TAU).sin(), false);
+        panel(&mut s, true, topic::SOUND);
+        s.roll(16, &mut film).unwrap();
+    }
+    s.st.sliding = None;
+    s.roll(300, &mut film).unwrap();
+    point(&mut s, false);
+    for muted in [true, false] {
+        s.roll(600, &mut film).unwrap();
+        tell(&mut s.st, 0.62, muted);
+        panel(&mut s, true, topic::SOUND);
+    }
+    s.roll(900, &mut film).unwrap();
+    panel(&mut s, false, topic::VIEW);
+    s.roll(700, &mut film).unwrap();
+    let t = film.get(1).map_or(0.0, |f| f.ms);
+    film.iter_mut().for_each(|f| f.ms -= t);
+    raw("volume-musique", &s, &film);
+}
+/// The finer picture of the same song comes a moment later: it takes over softly, in the panel and in the bar, and nothing shines through.
+#[test]
+#[ignore = "needs a desktop"]
+fn a_finer_cover_takes_over_softly() {
+    on_stage();
+    let (screen, w, h) = ((1400, 800), 1000.0, 760.0);
+    // So far apart that every step can be seen. In truth they are the same picture.
+    let (small, large) = ([90u8, 60, 200], [200u8, 60, 90]);
+    let cover = |st: &mut State, n: u32, c: [u8; 3]| {
+        let p = smooth_platform::image::Pixels { w: n, h: n, bgra: [c[0], c[1], c[2], 255].repeat((n * n) as usize) };
+        st.cover = Some((std::sync::Arc::new(p.clone()), Bitmap::new(n, n, p.bgra), None));
+    };
+    for face in ["player", "face-cover"] {
+        let mut st = crate::render::demo(true, None, Some(rgb(0x7fb0ff)));
+        crate::render::pick(&mut st, "dock-music").unwrap();
+        crate::render::pick(&mut st, face).unwrap();
+        st.cfg.bar.order = vec![Island::Music, Island::Status];
+        cover(&mut st, 150, small);
+        let mut s = Set::part(st, 1.0, screen, rect((screen.0 as f32 - w) / 2.0, screen.1 as f32 - h, w, h)).unwrap();
+        s.o.refresh(&s.st, s.motion, &Shown::default(), topic::ALL).unwrap();
+        let from = s.o.island(Island::Music).unwrap();
+        let shown = || Shown { panel: Some(crate::overlay::Panel { what: crate::state::What::Player, monitor: 1, from }), ..Default::default() };
+        s.o.refresh(&s.st, s.motion, &shown(), topic::VIEW).unwrap();
+        let mut film = vec![];
+        s.roll(1200, &mut film).unwrap();
+        let far = |p: &[u8], c: [u8; 3]| (0..3).map(|i| p[i].abs_diff(c[i])).max().unwrap();
+        // Where the small one is seen at rest, well inside.
+        let last = film.pop().unwrap();
+        let at = |x: usize, y: usize| (y * w as usize + x) * 4;
+        let inside: Vec<usize> = (8..h as usize - 8)
+            .flat_map(|y| (8..w as usize - 8).map(move |x| (x, y)))
+            .filter(|&(x, y)| [(0, 0), (6, 6), (6, 0), (0, 6)].iter().all(|d| far(&last.px[at(x + d.0 - 3, y + d.1 - 3)..], small) < 3))
+            .map(|(x, y)| at(x, y))
+            .collect();
+        let bar = ((h - 60.0) * w) as usize * 4;
+        let (panel, bar): (Vec<usize>, Vec<usize>) = inside.into_iter().partition(|i| *i < bar);
+        println!("{face}: {} in the panel, {} in the bar", panel.len(), bar.len());
+        assert!(panel.len() > 1000 && bar.len() > 50);
+        let mut film = vec![];
+        cover(&mut s.st, 544, large);
+        s.o.refresh(&s.st, s.motion, &shown(), topic::MEDIA).unwrap();
+        s.roll(900, &mut film).unwrap();
+        for (name, spots) in [("panel", panel), ("bar", bar)] {
+            let i = spots[spots.len() / 2];
+            // How far it is, and by how much it is darker or lighter than anything in between.
+            let steps: Vec<(f32, i32)> = film.iter().map(|f| (f.px[i] as f32, f.px[i] as i32 + f.px[i + 2] as i32)).map(|(b, sum)| ((b - 90.0) / 110.0, sum - 290)).collect();
+            let largest = steps.windows(2).map(|w| (w[1].0 - w[0].0).abs()).fold(0.0, f32::max);
+            let between = steps.iter().filter(|s| (0.05..0.95).contains(&s.0)).count();
+            println!("  {name}: {between} pictures in between, largest step {largest:.2}, off by at most {}", steps.iter().map(|s| s.1.abs()).max().unwrap());
+            // How many pictures the camera gets depends on what else the computer does. A jump would have none in between.
+            assert!(steps.last().unwrap().0 > 0.97 && between >= 2 && largest < 0.75);
+            assert!(steps.windows(2).all(|w| w[1].0 > w[0].0 - 0.03) && steps.iter().all(|s| s.1.abs() < 24), "{steps:?}");
+        }
+    }
+}
 /// The wheel turns as fast as a wheel can, for four seconds, and then the line just stands there for two.
 #[test]
 #[ignore = "needs a desktop; measures"]
@@ -1013,7 +1151,7 @@ fn what_a_turn_costs() {
     let mut s = Set::new(st).unwrap();
     s.play(&[]).unwrap();
     let turned = |s: &mut Set, v: u32| {
-        s.st.level = Some(Level { app: s.st.tasks[1].id.clone(), monitor: 1, loud: Some(Loud { volume: v as f32 / 100.0, muted: v == 0 }), over: true });
+        s.st.level = Some(Level { app: s.st.tasks[1].id.clone(), note: None, monitor: 1, loud: Some(Loud { volume: v as f32 / 100.0, muted: v == 0 }), over: true });
         s.o.loud(&s.st, s.motion).unwrap();
     };
     turned(&mut s, 50);
@@ -2202,6 +2340,38 @@ fn a_screen_is_arranged() {
             let far = |a: &Frame, b: &Frame| a.px.iter().zip(&b.px).map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>() as f32 / 1e4;
             println!("== {name}: {:?}", film.windows(2).map(|w| (w[1].ms as i32, far(&w[0], &w[1]) as i32)).collect::<Vec<_>>());
         }
+    }
+}
+
+/// While nothing plays there is a button. A song takes its place, it comes back, and it goes when somebody does not want it: the bar
+/// follows with its springs, and its end never leaps.
+#[test]
+#[ignore = "needs a desktop; writes films"]
+fn some_music_is_put_on() {
+    use smooth_core::config::Idle;
+    on_stage();
+    type Do = fn(&mut State);
+    let ends: Do = |st| (st.track, st.lists) = (None, false);
+    let plays: Do = |st| {
+        st.track = crate::render::demo(true, None, None).track;
+        song(st, "Northern Lights", "The Quiet Hours", Some(0xc84060));
+    };
+    let without: Do = |st| st.cfg.music.idle = Idle::Nothing;
+    let with: Do = |st| st.cfg.music.idle = Idle::Button;
+    for (name, before, cue) in [("a song comes", vec![ends], plays), ("the song ends", vec![], ends), ("the button goes", vec![ends], without), ("the button comes", vec![ends, without], with)] {
+        let mut st = scene();
+        (st.heard_out, st.lists) = (true, false);
+        st.up_next.clear();
+        before.iter().for_each(|f| f(&mut st));
+        let film = Set::high(st, 1.0, 120).unwrap().play(&[(30, topic::ALL, Box::new(cue) as Box<dyn Fn(&mut State)>)]).unwrap();
+        strip(name, &film, 3, 14);
+        // The end of the bar on the line through its middle.
+        let end = |f: &Frame| (0..SCREEN.0 as usize).rev().find(|x| f.at(*x, 88)[3] > 200).unwrap_or(0) as f32;
+        let ends: Vec<f32> = film.iter().map(end).collect();
+        let (from, to) = (ends[0], ends[ends.len() - 1]);
+        let leap = film.windows(2).map(|w| (end(&w[1]) - end(&w[0])).abs() / (w[1].ms - w[0].ms).max(1.0) * 8.3).fold(0.0, f32::max);
+        println!("{name}: the end goes from {from} to {to}, {} frames, at most {leap:.1} in 8 ms", film.len());
+        assert!((from - to).abs() > 20.0 && leap < (from - to).abs() * 0.3, "{name} leaps");
     }
 }
 

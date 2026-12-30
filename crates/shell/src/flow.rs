@@ -409,7 +409,7 @@ impl Flow {
                 None => t.leaving().1,
             };
             // It stays until what comes in its place does.
-            let wait = g.to.map_or(Duration::ZERO, |n| late(&t.parts[n], false));
+            let wait = g.to.map_or(Duration::ZERO, |n| late(&t.parts[n], false)) + if g.stays { m.melt } else { Duration::ZERO };
             let light = Fade::new(at, g.was.light * t.leaving().0, 0.0, wait, time);
             shine(
                 &v,

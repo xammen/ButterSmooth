@@ -681,6 +681,17 @@ pub fn place(body: &[u8]) -> Option<Option<String>> {
     Some(v["context"]["uri"].as_str().and_then(|s| if liked(s) { Some(LIKED) } else { Some(s).filter(|s| uri(s)) }).map(String::from))
 }
 
+/// What it plays on. Nothing at all comes back if it plays nowhere.
+pub fn device(body: &[u8]) -> Option<Option<Device>> {
+    if body.is_empty() {
+        return Some(None);
+    }
+    let v: Value = serde_json::from_slice(body).ok()?;
+    let d = &v["device"];
+    let volume = d["volume_percent"].as_u64().filter(|_| d["supports_volume"] != false && d["is_restricted"] != true);
+    Some(d.is_object().then(|| Device { name: words(&d["name"]).unwrap_or_default(), volume: volume.map(|v| v.min(100) as u8) }))
+}
+
 /// Which parts of the liked songs are played, by where they begin. `luck`: in any order, so from anywhere.
 pub fn parts(total: u32, from: u32, luck: Option<u64>) -> Vec<u32> {
     let step = SONGS as u32;
@@ -763,6 +774,16 @@ pub enum Ask {
     Enqueue(String),
     /// Go to something that is waiting, and where it stood.
     Jump(String, usize),
+    /// On what it plays, and how loud that is, and that it be so loud, in hundredths.
+    Device,
+    Loud(u8),
+}
+/// What Spotify plays on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Device {
+    pub name: String,
+    /// In hundredths. `None`: nobody can turn it from afar.
+    pub volume: Option<u8>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -771,6 +792,8 @@ pub enum Answer {
     Named(Card),
     /// Its address, if there is one.
     Place(Option<String>),
+    /// `None`: it plays nowhere.
+    Device(Option<Device>),
     Found(Found),
     Page(Card, Option<Content>),
     More(Content),
@@ -801,7 +824,10 @@ impl Ask {
     }
     /// Looking at something changes nothing. It can be asked again, and dropped when nobody waits for it.
     pub fn looks(&self) -> bool {
-        matches!(self, Self::Queue | Self::Playlists(_) | Self::Albums(_) | Self::Named(_) | Self::Place | Self::Search(_) | Self::Further(..) | Self::Page(_) | Self::More(..) | Self::Liked(_))
+        matches!(
+            self,
+            Self::Queue | Self::Playlists(_) | Self::Albums(_) | Self::Named(_) | Self::Place | Self::Device | Self::Search(_) | Self::Further(..) | Self::Page(_) | Self::More(..) | Self::Liked(_)
+        )
     }
     /// How it is said: the verb, the rest of the address, and what goes along. `Jump` and `Mine` take several.
     pub fn request(&self) -> (&'static str, String, String) {
@@ -813,7 +839,8 @@ impl Ask {
             Self::Albums(from) => get(&format!("/me/albums?limit={SAVED}&offset={from}")),
             Self::Named(u) => get(&format!("/playlists/{}?fields={}", id(u), encode("uri,name,images,owner(display_name)"))),
             Self::Mine { from, .. } => get(&format!("/me/tracks?limit={SONGS}&offset={from}")),
-            Self::Place => get("/me/player"),
+            Self::Place | Self::Device => get("/me/player"),
+            Self::Loud(v) => ("PUT", format!("/me/player/volume?volume_percent={}", v.min(&100)), String::new()),
             Self::Search(q) => get(&format!("/search?type={}&limit={FOUND}&best_match=true&q={}", Only::All.sort(), sought(q))),
             Self::Further(q, o) => get(&format!("/search?type={}&limit={FOUND}&offset={FOUND}&q={}", o.sort(), sought(q))),
             Self::Page(u) => match u.split(':').nth(1) {
@@ -847,6 +874,7 @@ impl Ask {
             Self::Named(u) => Answer::Named(named(u, body)?),
             Self::Mine { from, .. } => Answer::More(rest(LIKED, *from, body)?),
             Self::Place => Answer::Place(place(body)?),
+            Self::Device => Answer::Device(device(body)?),
             Self::Search(_) | Self::Further(..) => Answer::Found(found(body)?),
             Self::Page(u) => page(u, body).map(|(c, all)| Answer::Page(c, all))?,
             Self::More(u, from) => Answer::More(rest(u, *from, body)?),

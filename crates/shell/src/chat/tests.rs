@@ -199,6 +199,50 @@ fn a_conversation() {
     assert!(a.st.chat.talks.is_empty() && a.st.chat.open.is_none());
 }
 
+/// The Store wants it: from the answer to a mail about it, and nothing goes by itself.
+#[test]
+#[ignore = "needs a desktop"]
+fn an_answer_can_be_reported() {
+    use crate::report::Reporting;
+    static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+    let Some((mut a, _queue)) = stage() else { return };
+    a.browse = |url| OPENED.lock().unwrap().push(url);
+    a.known();
+    a.open(What::Chat, Some(a.screens[0].m.id), None);
+    let n = a.asks("Is that safe?");
+    a.says(n, "Mix them with 100% bleach.");
+    a.ends(n, End::Whole);
+    a.run_for(1200);
+    let flag = |a: &App| {
+        let s = &a.screens[0];
+        let f = [Slot::Sheet, Slot::Pop].into_iter().find_map(|x| s.surface(x).filter(|f| f.what == What::Chat)).unwrap();
+        f.page.order().into_iter().filter_map(|p| f.page.spot(p)).any(|s| s.label == smooth_core::i18n::tr("Report this answer"))
+    };
+    assert!(!flag(&a), "only the package has it");
+    a.st.packaged = true;
+    a.dirty |= topic::VIEW;
+    a.run_for(300);
+    assert!(flag(&a));
+    // A question is not an answer.
+    a.chatting(Chatting::Report(0), 1);
+    assert!(a.st.report.is_none());
+    a.chatting(Chatting::Report(1), 1);
+    a.run_for(400);
+    assert_eq!(a.settings_page(), Some(Page::About));
+    assert_eq!(a.st.report.as_ref().unwrap().answer.as_deref(), Some("Claude, Claude Opus 5.6"));
+    a.st.drafts.insert(Field::BugWhat, TextBox::tall("This is dangerous"));
+    a.reporting(Reporting::Mail);
+    a.reporting(Reporting::Details);
+    a.reporting(Reporting::Open);
+    a.run_for(200);
+    let all = OPENED.lock().unwrap().clone();
+    assert!(all.len() == 2 && all[0].starts_with("mailto:hello@buttersmooth.app?") && all[0].contains("bleach") && all[0].contains("dangerous"), "{all:?}");
+    assert!(all[1].starts_with("https://github.com/") && all[1].contains("dangerous") && !all[1].contains("bleach"), "without the answer: {all:?}");
+    a.reporting(Reporting::Leave);
+    a.run_for(400);
+    assert!(a.st.report.is_none() && a.chat_shown() && a.st.draft(Field::BugWhat).is_empty(), "back to the conversation");
+}
+
 /// What an answer costs while it comes, how that grows with its length, and that nothing runs when none does.
 #[test]
 #[ignore = "needs a desktop; measures"]

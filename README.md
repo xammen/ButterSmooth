@@ -25,7 +25,7 @@ there's no browser hiding in here, it's native code drawn by the compositor Wind
 - **win+v** is everything you copied, and emojis. it hides passwords behind dots, can undo a delete, and reads the text out of a screenshot.
 - **downloads** show up at the end of the bar with a pat of butter that melts its way to 100 %. then you drag the file wherever you need it.
 - **workspaces** put a bunch of windows back where they were.
-- **alt+tab** shows your windows live, right away, the ones you just used the biggest, and lines them up in the bar too. or keep the one from Windows if you'd rather.
+- **alt+tab** shows your windows live, right away, the ones you just used the biggest, and lines them up in the bar too. a small cross closes one right there. or keep the one from Windows if you'd rather.
 
 <p><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/images/alttab.jpg"><img src="docs/images/alttab.webp" width="100%" alt="alt+tab: open windows as live pictures, the chosen one in a white frame"></picture></p>
 
@@ -40,9 +40,9 @@ there's no browser hiding in here, it's native code drawn by the compositor Wind
 </tr>
 </table>
 
-- **music** from any player, with lyrics if you want them.
+- **music** from any player, with lyrics if you want them, and its own volume: just turn the wheel over it.
 - **your Discord call**: how long it's been going, mute, leave, who's talking.
-- **mail**, and a login code lands next to the clock, one click copies it.
+- **mail**, sorted so the ads stay out of the way, and a login code lands next to the clock, one click copies it.
 - **win+y** asks an ai, with your ChatGPT plan, OpenRouter, or your own key for Claude, Gemini or ChatGPT.
 - **ai limits**: how much is left of your Claude or Codex plan, before you find out the hard way.
 - **[BetterTrumpet](https://bettertrumpet.com)**, if you have it: a volume and an output for each app.
@@ -140,7 +140,8 @@ that's 0.1.0, freshly set up on one 1920 × 1080 screen and left alone for 40 se
 ## what it can't do
 
 - virtual desktops and win+tab stay with Windows. night light and casting just open the page Windows has for them.
-- while a program that runs as administrator is in front, the Windows key and alt+tab behave as usual. a game in exclusive full screen keeps the alt+tab of Windows too.
+- the Windows key opens the start of Windows while a program that runs as administrator is in front.
+- alt+tab is the one of Windows there too, and in a game in exclusive full screen.
 - barely tested or not at all: laptops (battery, brightness), touch screens, input method editors, games in exclusive full screen. no build for arm.
 
 ## found a bug?

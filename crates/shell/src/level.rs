@@ -26,6 +26,8 @@ pub struct Plan {
     pub r: Rect,
     /// Whose it is: an app, and where its icon is. Without one the sign of the sound stands before it already.
     pub app: Option<(String, Rect)>,
+    /// What else goes along with it, above the line.
+    pub note: Option<(String, Rect)>,
     pub line: Rect,
     pub number: Rect,
     /// `None`: nothing can be heard of it.
@@ -73,6 +75,7 @@ pub struct Level {
     slide: Slide,
     plan: Plan,
     pic: Option<Layer>,
+    note: Option<Layer>,
     track: Frame,
     fill: Frame,
     /// The number, the sign that it is muted, and the words that there is nothing to hear.
@@ -151,7 +154,7 @@ impl Level {
         for f in [&track, &fill] {
             slide.visual.Children()?.InsertAtTop(&f.visual)?;
         }
-        Ok(Level { slide, plan: plan.clone(), pic: None, track, fill, says: [const { None }; 3], said: None })
+        Ok(Level { slide, plan: plan.clone(), pic: None, note: None, track, fill, says: [const { None }; 3], said: None })
     }
     /// It says something else, in the place it has.
     pub fn show(&mut self, cx: &Cx, plan: &Plan, fresh: bool, gone: &mut Gone) -> Result<()> {
@@ -171,6 +174,23 @@ impl Level {
                     fade(&old.visual, None, 0.0, time, Duration::ZERO)?;
                     gone.push((self.slide.visual.clone(), old.visual.cast()?, Instant::now() + time));
                 }
+            }
+        }
+
+        if self.note.as_ref().is_some_and(Layer::stale) || self.note.is_none() && plan.note.is_some() || was.note != plan.note {
+            if let Some(old) = self.note.take() {
+                fade(&old.visual, None, 0.0, time, Duration::ZERO)?;
+                gone.push((self.slide.visual.clone(), old.visual.cast()?, Instant::now() + time));
+            }
+            if let Some((n, r)) = &plan.note {
+                let (l, r) = (cx.gfx.layer()?, px(*r, k));
+                l.paint(r.w / k, r.h / k, k, |p| note(p, &cx.st.pal, n, rect(0.0, 0.0, r.w / k, r.h / k)))?;
+                l.visual.SetOffset(windows_numerics::Vector3 { X: r.x, Y: r.y, Z: 0.0 })?;
+                kids.InsertAtTop(&l.visual)?;
+                if !fresh {
+                    fade(&l.visual, Some(0.0), 1.0, time, Duration::ZERO)?;
+                }
+                self.note = Some(l);
             }
         }
 
@@ -236,11 +256,17 @@ fn words(p: &Painter, c: &Palette, said: Said, a: Rect, align: Align) {
         Said::Nothing => p.text(tr("No sound right now"), a, Ui::style(13.0, 400, c.dim, Align::Left)),
     }
 }
+fn note(p: &Painter, c: &Palette, s: &str, r: Rect) {
+    p.text_fading(s, r, Ui::style(11.0, 400, c.dim, Align::Left), 14.0);
+}
 /// All of it at once, for a picture.
 pub fn draw(p: &mut Painter, st: &State, plan: &Plan) {
     p.inner(plan.r, |p| {
         if let Some((id, r)) = &plan.app {
             icon(p, st, id, *r);
+        }
+        if let Some((n, r)) = &plan.note {
+            note(p, &st.pal, n, *r);
         }
         if let Some(l) = plan.loud {
             let a = plan.line;

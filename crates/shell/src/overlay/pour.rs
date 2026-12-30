@@ -2,12 +2,13 @@
 //! The very first opening on this screen: the block falls on the taskbar of Windows and melts, the butter runs to both sides,
 //! sets, and is the bar. `core/pour.rs` works out the pictures, `compose/pour.rs` moves them, and here they meet the real bar: it
 //! lies under the butter before that goes, and what lies on it comes with the notes in `core/score.rs`.
+use super::table::APART;
 use super::*;
 use smooth_compose::glass::{fade_along, put};
 use smooth_compose::pour::{Pour, Seen, Sheet};
 use smooth_core::butter::{self, first};
 use smooth_core::i18n::tr;
-use smooth_core::pour::{Bed, BARE, CLEARS, OVER, ROWS};
+use smooth_core::pour::{Bed, BARE, CLEARS, ROWS};
 use smooth_core::score::{PARTS, START as LAST};
 use smooth_motion::GENTLE;
 
@@ -21,8 +22,11 @@ const DOWN: f32 = 104.0;
 const FALLEN: f32 = 0.62;
 const SINKS: (f32, f32) = (1.18, 2.24);
 /// The name and the line under it.
-const NAME: Seen = (2.0, 2.7, 6.5, 7.0);
-const LINE: Seen = (2.7, 3.3, 6.4, 6.9);
+/// They have gone when the panel of the welcome rises. Where that begins with the name, this one stays until it is there: the
+/// compositor has a clock of its own, so nobody can say beforehand when that is.
+const NAME: Seen = (2.0, 2.7, 5.6, 5.95);
+const STAYS: Seen = (2.0, 2.7, 6.95, 7.1);
+const LINE: Seen = (2.7, 3.3, 5.5, 5.85);
 const PIXEL: f32 = 4.0;
 /// Both have a dark edge, or nobody could read them on a light wallpaper. Room for that around them.
 const EDGE: f32 = 4.0;
@@ -74,6 +78,8 @@ pub(super) struct Pouring {
     pour: Pour,
     /// The way out of it, in pixels.
     pub pill: Rect,
+    /// The name, where the welcome begins with it.
+    name: Option<Visual>,
     lit: bool,
 }
 
@@ -115,19 +121,22 @@ impl Overlay {
         p.block(side, &turns, corner, (FAR * k).round(), FALLEN, (DOWN * k).round(), SINKS, |p| crate::logo::sheet(p, true, &grids, zoom))?;
         // What is said above it.
         let ink = rgb(0x2b2720);
-        let (w, h) = crate::logo::word_size(PIXEL, k);
+        // Where the page has it, if that is the first one.
+        let page = st.adrift.then(|| crate::views::welcome::name_at(st, self.ctx, place.all.y / k - if self.dock.is_some() { 0.0 } else { APART }));
+        let (pixel, up) = page.unwrap_or((PIXEL, low / k - 172.0));
+        let (w, h) = crate::logo::word_size(pixel, k);
         let edge = (EDGE * k).round();
-        let name = rect((mid - w * k / 2.0).round() - edge, (low - 172.0 * k).round() - edge, w * k + 2.0 * edge, h * k + 2.0 * edge);
-        p.words(name, k, -(6.0 * k).round(), NAME, |p| {
+        let name = rect((mid - w * k / 2.0).round() - edge, (up * k).round() - edge, w * k + 2.0 * edge, h * k + 2.0 * edge);
+        let word = p.words(name, k, -(6.0 * k).round(), if page.is_some() { STAYS } else { NAME }, |p| {
             let r = rect(edge / k, edge / k, w, h);
             // Half a pixel of the letters, on whole ones of the screen.
-            let by = (PIXEL / 2.0 * k).round() / k;
+            let by = (pixel / 2.0 * k).round() / k;
             for (x, y) in AROUND {
-                crate::logo::word(p, r.offset(x * by, y * by), PIXEL, ink);
+                crate::logo::word(p, r.offset(x * by, y * by), pixel, ink);
             }
-            crate::logo::word(p, r, PIXEL, rgb(0xfffbe6));
+            crate::logo::word(p, r, pixel, rgb(0xfffbe6));
         })?;
-        let line = rect((mid - 200.0 * k).round(), (low - 122.0 * k).round(), (400.0 * k).round(), (26.0 * k).round());
+        let line = rect((mid - 200.0 * k).round(), ((up + 50.0) * k).round(), (400.0 * k).round(), (26.0 * k).round());
         p.words(line, k, 0.0, LINE, |p| {
             let style = |color| TextStyle { size: 17.0, weight: 600, color, align: Align::Center, wrap: false };
             for (x, y) in AROUND {
@@ -143,7 +152,7 @@ impl Overlay {
         let w = PAD + a + 10.0 + b + PAD;
         let right = place.all.right().min(self.m.w as f32 - 20.0 * k);
         let pill = rect((right - w * k).round(), (low - 138.0 * k).round(), (w * k).round(), (34.0 * k).round());
-        let seen = (0.02, 0.2, OVER - 0.8, OVER - 0.3);
+        let seen = (0.02, 0.2, 5.5, 5.85);
         let one = |color, size, weight| TextStyle { size, weight, color, align: Align::Left, wrap: false };
         p.button(
             pill,
@@ -165,7 +174,7 @@ impl Overlay {
         } else {
             self.panels.Parent()?.Children()?.InsertAbove(&p.butter, &self.bars)?;
         }
-        self.pouring = Some(Pouring { pour: p, pill, lit: false });
+        self.pouring = Some(Pouring { pour: p, pill, name: page.map(|_| word), lit: false });
         self.under(st, motion, place)?;
         self.mask(st);
         Ok(())
@@ -212,6 +221,11 @@ impl Overlay {
         }
         self.rising = Some(cx.now + secs(LAST + 0.5));
         Ok(())
+    }
+    /// The panel comes. Says whether it has the name that is in the air, in the same place.
+    pub(super) fn hands_over(&self, motion: Motion) -> Result<bool> {
+        let Some(v) = self.pouring.as_ref().and_then(|p| p.name.as_ref()) else { return Ok(false) };
+        fade(v, None, 0.0, motion.frame(140), motion.frame(260)).map(|_| true)
     }
     pub fn pours(&self) -> bool {
         self.pouring.is_some()
@@ -261,6 +275,7 @@ impl Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smooth_core::pour::OVER;
     /// The pictures lie over the bar to the pixel, whatever size the screen has.
     #[test]
     fn the_butter_lies_exactly_where_the_bar_is() {
@@ -285,6 +300,6 @@ mod tests {
     fn everything_has_its_moment() {
         assert!(BARE + 0.3 < CLEARS.0, "the ground is whole before the butter goes");
         assert!(cooled(1.0) < CLEARS.0 && LAST < OVER);
-        assert!([NAME, LINE].iter().all(|s| s.0 < s.1 && s.1 < s.2 && s.2 < s.3 && s.3 <= OVER));
+        assert!([NAME, STAYS, LINE].iter().all(|s| s.0 < s.1 && s.1 < s.2 && s.2 < s.3 && s.3 <= OVER));
     }
 }

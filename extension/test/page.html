@@ -30,7 +30,8 @@
     const v = of(state.queue.items[state.queue.selectedItemIndex]);
     navigator.mediaSession.metadata = new MediaMetadata({ title: v.title.runs[0].text, artist: v.longBylineText.runs[0].text });
     navigator.mediaSession.playbackState = 'playing';
-    put({ player: { playerState: 1 } });
+    set(1, 0);
+    happens('playing');
   };
   const select = (items, i) => { put({ queue: { ...state.queue, items: at(items, i), selectedItemIndex: i } }); setTimeout(heard, 30); };
   const $ = s => document.querySelector(s);
@@ -45,7 +46,24 @@
     } },
   };
   $('#movie_player').getVideoData = () => ({ video_id: of(state.queue.items[state.queue.selectedItemIndex] ?? { playlistPanelVideoRenderer: {} }).videoId });
-  $('#movie_player').playVideo = () => put({ player: { playerState: 1 } });
+  // It keeps time as a player does, and says what happens as the element in the real page does.
+  const film = $('#movie_player');
+  const LONG = +(q.get('long') ?? 200);
+  let from = 0, since = 0, state_ = -1, ending = 0;
+  const reached = () => Math.min(LONG, from + (state_ === 1 ? (performance.now() - since) / 1000 : 0));
+  const set = (s, at) => { from = at ?? reached(); since = performance.now(); state_ = s; clearTimeout(ending); if (s === 1) ending = setTimeout(() => made.next(), (LONG - from) * 1000); put({ player: { playerState: s } }); };
+  const happens = what => film.dispatchEvent(new Event(what));
+  Object.assign(film, {
+    getPlayerState: () => state_, getCurrentTime: reached, getDuration: () => LONG, getPlaybackRate: () => 1, getAdState: () => -1,
+    playVideo: () => { set(1); navigator.mediaSession.playbackState = 'playing'; happens('playing'); },
+    pauseVideo: () => { set(2); navigator.mediaSession.playbackState = 'paused'; happens('pause'); },
+    seekTo: at => { set(state_, at); happens('seeked'); },
+    nextVideo: () => made.next(), previousVideo: () => (reached() > 5 ? film.seekTo(0) : made.next(-1)),
+  });
+  // The volume, as the player of the page has it, and what the browser says when it changes.
+  let volume = 60, muted = false;
+  const turned = () => $('#movie_player').dispatchEvent(new Event('volumechange'));
+  Object.assign($('#movie_player'), { getVolume: () => volume, isMuted: () => muted, setVolume: v => { volume = v; turned(); }, mute: () => { muted = true; turned(); }, unMute: () => { muted = false; turned(); } });
   $('ytmusic-player-bar').onShuffleButtonClick = () => put({ queue: { ...state.queue, shuffleEnabled: !state.queue.shuffleEnabled } });
   $('ytmusic-player-bar').onRepeatButtonClick = () => put({ queue: { ...state.queue, repeatMode: { NONE: 'ALL', ALL: 'ONE', ONE: 'NONE' }[state.queue.repeatMode] } });
   const like = (id, on) => put({ likeStatus: { videos: { ...state.likeStatus.videos, [id]: on ? 'LIKE' : 'INDIFFERENT' } } });
@@ -91,6 +109,6 @@
       select(items, mix ? 0 : n);
     }, slow);
   });
-  window.made = { state: () => state, next: () => select(state.queue.items, state.queue.selectedItemIndex + 1) };
+  window.made = { state: () => state, next: (by = 1) => select(state.queue.items, Math.max(0, state.queue.selectedItemIndex + by)) };
 }
 </script>

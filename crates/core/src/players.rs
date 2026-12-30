@@ -1,7 +1,7 @@
 // ButterSmooth, GPL-3.0-only with additional terms under section 7: see NOTICE.md.
 //! Several apps play at once: which of them the bar shows. Windows only knows which one was touched last, so with a browser
 //! open the bar would jump to every preview and back. Here somebody has to mean it: what plays wins, but not for a moment,
-//! and what the user has chosen stays.
+//! and what the user has chosen stays. Places for music come before everything else that plays.
 use crate::music::is_spotify;
 use std::time::{Duration, Instant};
 
@@ -30,12 +30,15 @@ pub struct Seen<'a> {
     pub playing: bool,
     /// It says what it has. Without a title there is nothing to show.
     pub named: bool,
+    /// A place for music and nothing else. While it plays no video takes its place.
+    pub music: bool,
 }
 #[derive(Clone, Debug)]
 struct Known {
     key: u64,
     app: String,
     named: bool,
+    music: bool,
     playing: bool,
     /// When it began to play, short breaks aside, and when it stopped.
     since: Option<Instant>,
@@ -89,6 +92,32 @@ impl Players {
         self.songs = Some(now + SOON);
     }
 
+    /// The same player goes by another name from now on. If that one is there already, `from` was only its echo.
+    pub fn becomes(&mut self, from: u64, to: u64) {
+        let there = self.all.iter().any(|k| k.key == to && k.left.is_none());
+        let Some(i) = self.all.iter().position(|k| k.key == from).filter(|_| from != to) else { return };
+        if there {
+            self.all.remove(i);
+            // Whoever chose the other one chose something else than this.
+            self.chosen = self.chosen.filter(|c| *c != from);
+        } else {
+            self.all[i].key = to;
+            let mut n = 0;
+            self.all.retain(|k| {
+                n += 1;
+                k.key != to || n == i + 1
+            });
+            self.chosen = self.chosen.map(|c| if c == from { to } else { c });
+        }
+        self.shown = self.shown.map(|s| if s == from { to } else { s });
+    }
+    /// Only places for music are wanted from now on. The others go at once.
+    pub fn only_music(&mut self) {
+        self.all.retain(|k| k.music);
+        let there = |x: &u64| self.all.iter().any(|k| k.key == *x);
+        (self.shown, self.chosen) = (self.shown.filter(there), self.chosen.filter(there));
+    }
+
     pub fn look(&mut self, now: Instant, list: &[Seen]) -> Pick {
         self.hear(now, list);
         if self.songs.is_some_and(|t| now >= t) {
@@ -123,7 +152,7 @@ impl Players {
             let k = match at {
                 Some(i) => &mut self.all[i],
                 None => {
-                    self.all.push(Known { key: s.key, app: s.app.into(), named: s.named, playing: false, since: None, until: None, came, left: None });
+                    self.all.push(Known { key: s.key, app: s.app.into(), named: s.named, music: s.music, playing: false, since: None, until: None, came, left: None });
                     self.all.last_mut().unwrap()
                 }
             };
@@ -134,7 +163,7 @@ impl Players {
                     k.came = Some(now);
                 }
             }
-            (k.key, k.named, k.left) = (s.key, s.named, None);
+            (k.key, k.named, k.music, k.left) = (s.key, s.named, s.music, None);
             if s.playing && !k.playing && (k.since.is_none() || k.until.is_none_or(|u| now >= u + BLIP)) {
                 k.since = Some(now);
             } else if !s.playing && k.playing {
@@ -157,7 +186,7 @@ impl Players {
         let now_shown = self.all.iter().find(|k| Some(k.key) == self.shown).filter(|k| k.left.is_none_or(|l| now < l + AWAY));
         let Some(cur) = now_shown else {
             // Nothing, or it has ended: whatever plays, or else has played last.
-            let best = self.all.iter().filter(here).filter(|k| k.named).rev().max_by_key(|k| (k.plays(now), k.since.max(k.until)));
+            let best = self.all.iter().filter(here).filter(|k| k.named).rev().max_by_key(|k| (k.plays(now), k.music && k.plays(now), k.since.max(k.until)));
             self.shown = best.or_else(|| self.all.iter().find(here)).map(|k| k.key);
             return;
         };
@@ -174,20 +203,23 @@ impl Players {
             let late = cur.since.is_none() && k.came.is_none() && self.looked.is_some_and(|l| since < l + BLIP);
             let at = if late {
                 since
+            } else if on && k.music != cur.music {
+                // Music comes before a video, and no video before music.
+                k.music.then_some(since + SURE)?
             } else if on {
                 // Both play: the one that was started last.
                 (Some(since) > cur.since).then_some(since + STEAL)?
             } else {
                 (since + SURE).max(cur.until.map_or(since, |u| u + KEEP))
             };
-            Some((k, since, at))
+            Some((k, (k.music, since), at))
         });
         let (mut next, mut last) = (None, None);
-        for (k, since, at) in ready {
+        for (k, rank, at) in ready {
             if at > now {
                 due.push(at);
-            } else if last < Some(since) {
-                (next, last) = (Some(k.key), Some(since));
+            } else if last < Some(rank) {
+                (next, last) = (Some(k.key), Some(rank));
             }
         }
         self.shown = next.or(self.shown);
@@ -251,7 +283,7 @@ mod tests {
         /// At this second these are there, each with whether it plays. In between it looks whenever it wanted to.
         fn at(&mut self, s: f64, list: &[((u64, &str), bool)]) -> Option<u64> {
             let now = self.start + Duration::from_secs_f64(s);
-            let list: Vec<_> = list.iter().map(|((key, app), playing)| Seen { key: *key, app, playing: *playing, named: true }).collect();
+            let list: Vec<_> = list.iter().map(|((key, app), playing)| Seen { key: *key, app, playing: *playing, named: true, music: false }).collect();
             self.last = self.p.look(now, &list);
             self.last.shown
         }
@@ -406,7 +438,7 @@ mod tests {
     #[test]
     fn one_without_a_title_is_not_there_yet() {
         let (now, mut p) = (Instant::now(), Players::default());
-        let see = |key, app, playing, named| Seen { key, app, playing, named };
+        let see = |key, app, playing, named| Seen { key, app, playing, named, music: false };
         p.look(now, &[see(1, "a", false, true)]);
         let l = p.look(now + SURE * 9, &[see(1, "a", false, true), see(2, "b", true, false)]);
         assert_eq!(l, Pick { shown: Some(1), others: vec![], chosen: false, due: None });

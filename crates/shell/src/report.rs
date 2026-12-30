@@ -3,6 +3,7 @@
 //! sends it themselves on the page of GitHub that opens in their browser. The program has no key to anything, and sends nothing.
 //! What may be in it is decided in `core/report.rs`.
 use crate::app::{file, App, Tick};
+use crate::resume::Ask;
 use crate::state::*;
 use crate::views::topic;
 use smooth_core::i18n::{self, tr};
@@ -28,6 +29,8 @@ pub enum Reporting {
     /// With the technical part, or without.
     Details,
     Open,
+    /// To our own address, in the program somebody writes mails with.
+    Mail,
     Copy,
     /// Look whether somebody else has told about this crash.
     Known,
@@ -37,6 +40,7 @@ pub enum Reporting {
 pub enum Done {
     Copied,
     Opened,
+    Written,
 }
 /// A report that is being written. The words are in the fields `BugWhat` and `BugDoing`.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,14 +49,31 @@ pub struct Report {
     pub details: String,
     pub with: bool,
     pub crash: Option<Crash>,
+    /// It is about something an assistant has said: which one. Its words are the details then.
+    pub answer: Option<String>,
     pub done: Option<Done>,
 }
 impl Report {
     pub fn new(details: String, crash: Option<Crash>) -> Report {
-        Report { details, with: true, crash, done: None }
+        Report { details, with: true, crash, answer: None, done: None }
+    }
+    pub fn about(answer: String, by: String) -> Report {
+        Report { answer: Some(by), ..Report::new(answer, None) }
     }
     pub fn letter(&self, st: &State) -> Letter {
-        letter(st.draft(Field::BugWhat), st.draft(Field::BugDoing), if self.with { &self.details } else { "" }, self.crash.as_ref())
+        let (what, details) = (st.draft(Field::BugWhat), if self.with { self.details.as_str() } else { "" });
+        match &self.answer {
+            Some(by) => says::about_answer(what, by, details),
+            None => letter(what, st.draft(Field::BugDoing), details, self.crash.as_ref()),
+        }
+    }
+    /// What it is called above it, and for those who cannot see it.
+    pub fn title(&self) -> &'static str {
+        match () {
+            _ if self.answer.is_some() => tr("Report an answer"),
+            _ if self.crash.is_some() => tr("Report the crash"),
+            _ => tr("Report a bug"),
+        }
     }
 }
 
@@ -106,7 +127,7 @@ impl App {
     }
     fn ask_about_crash(&mut self, away: bool) {
         let Some(c) = &self.crash else { return };
-        let busy = self.game || !self.covered.is_empty() || !self.st.cfg.general.welcomed || self.shown.panel.is_some() || self.st.guests.first().is_some() || away;
+        let busy = self.game || !self.covered.is_empty() || self.welcoming() || self.shown.panel.is_some() || self.st.guests.first().is_some() || away;
         if busy {
             return self.after(Tick::Report, AGAIN);
         }
@@ -118,7 +139,7 @@ impl App {
         if !DISK.settle(&path, std::time::Duration::from_millis(500)) {
             return self.crash = None;
         }
-        self.ask_to_report();
+        self.ask_about_us(Ask::Report);
     }
     pub fn crash_answered(&mut self, yes: bool) {
         let crash = self.crash.take();
@@ -141,19 +162,40 @@ impl App {
     }
     fn write_report(&mut self, crash: Option<Crash>) {
         // Whoever has begun goes on where they were.
-        if self.st.report.is_none() || crash.is_some() {
+        if self.st.report.as_ref().is_none_or(|r| r.answer.is_some()) || crash.is_some() {
+            if self.st.report.is_some() {
+                self.forget_report();
+            }
             self.st.report = Some(Box::new(Report::new(self.details(crash.as_ref()), crash)));
         }
+        self.show_report();
+    }
+    fn show_report(&mut self) {
         self.open(What::Settings(Page::About), None, None);
         self.report_turned();
         self.window_field(Field::BugWhat);
+    }
+    /// Something an assistant has said is wrong, or worse. Its words are shown, and only go along if whoever tells about it wants that.
+    pub fn report_answer(&mut self, m: &smooth_core::chat::Message) {
+        let by = if m.model.is_empty() { m.maker.name().to_string() } else { format!("{}, {}", m.maker.name(), m.model) };
+        let new = Report::about(m.text.clone(), by);
+        if self.st.report.as_ref().is_none_or(|r| (&r.answer, &r.details) != (&new.answer, &new.details)) {
+            self.forget_report();
+            self.st.report = Some(Box::new(new));
+        }
+        self.show_report();
     }
     pub fn reporting(&mut self, r: Reporting) {
         match r {
             Reporting::Start => self.write_report(None),
             Reporting::Leave => {
                 self.set_field(None);
+                let answer = self.st.report.as_ref().is_some_and(|r| r.answer.is_some());
                 self.forget_report();
+                if answer {
+                    // Back to where it was said.
+                    return self.open(What::Chat, None, None);
+                }
                 self.report_turned();
             }
             Reporting::Details => {
@@ -177,6 +219,16 @@ impl App {
                 (self.browse)(l.address);
                 self.report_done(Done::Opened, tr("Now send it on the page that has opened"));
             }
+            Reporting::Mail => {
+                let Some((by, r)) = self.st.report.as_ref().and_then(|r| Some((r.answer.as_ref()?, r))) else { return };
+                let l = says::mailed(self.st.draft(Field::BugWhat), by, if r.with { &r.details } else { "" });
+                if l.cut && !self.copy(&l.whole) {
+                    return self.say(tr("Could not copy the report"), tr("Another program is using the clipboard. Try again in a moment."));
+                }
+                self.expect();
+                (self.browse)(l.address);
+                self.report_done(Done::Written, tr("Now send the e-mail that has opened"));
+            }
             Reporting::Known => {
                 if let Some(a) = self.st.report.as_ref().and_then(|r| r.crash.as_ref()).map(says::known) {
                     self.expect();
@@ -197,7 +249,7 @@ impl App {
         self.dirty |= topic::VIEW;
         self.st.unfolded.clear();
         self.show_focus(None);
-        crate::uia::announce(self, if self.st.report.is_some() { tr("Report a bug") } else { tr("About") });
+        crate::uia::announce(self, self.st.report.as_ref().map_or(tr("About"), |r| r.title()));
     }
     fn forget_report(&mut self) {
         self.st.report = None;
@@ -208,7 +260,7 @@ impl App {
     /// Another page is shown, or none. What somebody has begun to write is still there when they come back.
     pub fn leave_report(&mut self) {
         let written = [Field::BugWhat, Field::BugDoing].iter().any(|f| !self.st.draft(*f).trim().is_empty());
-        if !written || self.st.report.as_ref().is_some_and(|r| r.done == Some(Done::Opened)) {
+        if !written || self.st.report.as_ref().is_some_and(|r| matches!(r.done, Some(Done::Opened | Done::Written))) {
             self.forget_report();
         }
     }

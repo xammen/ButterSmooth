@@ -4,10 +4,79 @@ What is under a version here becomes the text of its release, and what the progr
 written for those who use ButterSmooth: what they will notice, in plain words.
 
 The short part comes first, in English and folded away in French, with the same scenes in both. `<!-- scene: themes -->` at the end
-of a line shows the program's own panel beside it; the words it knows are clock, themes, clips, call, calendar and spaces. Whatever
+of a line shows the program's own panel beside it; the words it knows are clock,
+screens, themes, clips, call, calendar, spaces, mails, alt-tab, volume and tips. Whatever
 is under "Everything in detail" is for readers of this page only, so that is where every change goes first.
 
 What was there before, when this was still Smooth by fursonek, is in [docs/HISTORY-OF-SMOOTH.md](docs/HISTORY-OF-SMOOTH.md).
+
+## 0.2.0 · 2026-12-30
+
+<!-- lead: mails -->
+### Your mails, sorted
+The main ones stay, and the bar counts only those.
+
+### New
+- **Close it from Alt+Tab.** One small cross on the picture, and the others take its place. <!-- scene: alt-tab -->
+- **The music has its own volume.** Turn the wheel over the music, and nothing else moves. <!-- scene: volume -->
+- **Small tips.** Now and then, a grey line shows you a gesture. <!-- scene: tips -->
+- **A new welcome.** Pick your butter, your clock and your widgets, and watch them land on the bar. <!-- scene: welcome -->
+- With no music on, the bar can keep a small button that puts some on.
+- The name of an app that isn't open shows its shortcut, such as Win+2.
+
+### Better
+- A downloaded copy offers to install itself.
+- The wheel over the clock or the sound turns the volume of the PC.
+- Covers from YouTube Music are sharp now.
+
+### Fixed
+- If you move the file you downloaded, ButterSmooth still starts with Windows.
+- When you close the YouTube Music tab, its panel goes within seconds.
+- A video in another tab no longer takes the place of YouTube Music.
+
+<details lang="fr"><summary>En français</summary>
+
+<!-- lead: mails -->
+### Vos mails, triés
+Les principaux restent, et la barre ne compte qu’eux.
+
+### Nouveau
+- **Fermez depuis Alt+Tab.** Une petite croix sur l’image, et les autres prennent sa place. <!-- scene: alt-tab -->
+- **La musique a son volume.** Tournez la molette sur la musique, rien d’autre ne bouge. <!-- scene: volume -->
+- **De petites astuces.** De temps en temps, une ligne grise vous montre un geste. <!-- scene: tips -->
+- **Un nouvel accueil.** Choisissez votre beurre, votre horloge et vos widgets, et regardez-les se poser sur la barre. <!-- scene: welcome -->
+- Sans musique, la barre peut garder un petit bouton pour en mettre.
+- Le nom d’une appli fermée indique son raccourci, comme Win+2.
+
+### Mieux
+- Une version téléchargée propose de s’installer.
+- Pour le son du PC, tournez la molette sur l’heure ou sur le son.
+- Les pochettes de YouTube Music sont maintenant bien nettes.
+
+### Corrigé
+- Si vous déplacez le fichier téléchargé, ButterSmooth démarre quand même avec Windows.
+- Quand vous fermez l’onglet YouTube Music, son panneau s’en va en quelques secondes.
+- Une vidéo dans un autre onglet ne prend plus la place de YouTube Music.
+
+</details>
+
+<details><summary>Everything in detail</summary>
+
+- Mails are in five kinds, and all but the main ones are one click away: main, promotions, social, updates and spam. With Gmail it is Gmail's own sorting; for the others it is worked out on your PC, from the headers alone. Right-click a mail to always keep its sender in Main. Spam is only fetched when you open it, and "Not spam" brings a mail back.
+- Main shows your last fifty or so real mails even if the inbox is mostly advertising. Outside Gmail the search goes back 300 mails. With Gmail the unread count covers the whole inbox, elsewhere the mails that are loaded. Login codes come first, as before.
+- The panel of Alt+Tab is arranged as before, and takes about a third of the room.
+- Alt+Tab closes a window with the cross, or with Del or W. The cross stands on the chosen picture, and faintly if you go by keyboard. The others glide into its place, and a second click without moving closes nothing by mistake. If a window still has a question for you, it comes back and says so. In the row on the bar it is still the button of the wheel. A window that asks something, does not answer or runs as administrator says so under its picture.
+- The wheel over the music used to turn the volume of the PC. Now that is the wheel over the clock or the sound. The panel of the music has a line for its own volume too.
+- The volume of the music is that of the tab with the extension for YouTube Music, version 1.2.0, which updates itself. Without it, or with an older one, it is the whole browser, and the panel says so. Spotify on a phone or a speaker is turned there, if your account is connected and the device allows it. Where nothing can be turned, there is no line.
+- The tab with YouTube Music now tells the bar itself what it plays, so a video on another site cannot take its place, and the buttons always go to your music. With "Only show YouTube Music and Spotify" in the settings, no other video or sound ever appears there. The media keys of your keyboard still go wherever Windows sends them.
+- The welcome leaves at once for a game or a film in full screen and goes on at the same step. It shows ten clocks, nine themes and the widgets, with the Windows key and Alt+Tab as two switches. Whoever comes from 0.1.0 is asked once, in the notes of this version, whether they want to go through it. It begins with everything as it is, and nothing changes unless you change it.
+- There are eight tips, one a day at most, each of them twice at most and never once you know the gesture. There are none in a game, in a call or while you type. Settings → General switches them off.
+- The button for music while none plays is in Settings → Bar.
+- A downloaded copy that you only try asks once more, three days later, whether it should be installed.
+- Starting with Windows always means the installed copy. A dead entry of ours is repaired or removed.
+- `--quiet` with `--install` or `--uninstall` asks nothing and shows nothing, for winget, Chocolatey and scripts. `--with-data` also removes your settings.
+
+</details>
 
 ## 0.1.0 · 2026-12-29
 

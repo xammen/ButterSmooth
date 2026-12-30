@@ -64,7 +64,7 @@ fn is_a_test(exe: &std::path::Path) -> bool {
 pub fn chosen() -> bool {
     std::env::var_os("SMOOTH_HOME").is_some() || of_a_test().is_some()
 }
-/// `%LOCALAPPDATA%\ButterSmooth`, or `SMOOTH_HOME` for tests and portable use.
+/// `%LOCALAPPDATA%\ButterSmooth`, or `SMOOTH_HOME` for tests and portable use. A package has a folder of its own.
 pub fn data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("SMOOTH_HOME") {
         return p.into();
@@ -72,8 +72,13 @@ pub fn data_dir() -> PathBuf {
     if let Some(p) = of_a_test() {
         return p;
     }
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join(smooth_core::NAME)
+    match crate::package::family() {
+        Some(f) => crate::package::home(&local(), f),
+        None => local().join(smooth_core::NAME),
+    }
+}
+pub(crate) fn local() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
 }
 
 pub fn now() -> i64 {

@@ -382,7 +382,7 @@ fn the_place_of_the_one_before_is_made_free() {
     std::fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("ButterSmooth.exe");
     let old = old(&exe);
-    std::fs::write(&old, "the one before").unwrap();
+    std::fs::write(&old, format!("the one before {REPO}")).unwrap();
     let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&old).unwrap();
     make_room(&exe, Duration::from_millis(100));
     assert!(old.exists());
@@ -396,7 +396,7 @@ fn the_place_of_the_one_before_is_made_free() {
     // Two guards, each from a version of its own.
     let ping = Path::new(&std::env::var("SystemRoot").unwrap()).join(r"System32\ping.exe");
     let mut running = [0, 1].map(|_| {
-        std::fs::copy(&ping, &old).unwrap();
+        std::fs::write(&old, [std::fs::read(&ping).unwrap(), REPO.into()].concat()).unwrap();
         let p = Command::new(&old).args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().unwrap();
         let since = Instant::now();
         make_room(&exe, Duration::from_secs(20));
@@ -410,4 +410,74 @@ fn the_place_of_the_one_before_is_made_free() {
     }
     clean_beside(&exe);
     std::fs::remove_dir(dir).unwrap();
+}
+/// What `winget upgrade` does while the bar is there: the file changes, and whoever runs goes on.
+#[test]
+fn an_installer_puts_it_over_one_that_runs() {
+    let exe = installed("placed", "1.0.0");
+    let from = exe.with_file_name("download.exe");
+    std::fs::write(&from, program("1.1.0", "well")).unwrap();
+    // One that runs until it is told otherwise.
+    std::fs::write(&exe, program("1.0.0", "never")).unwrap();
+    let mut runs = Command::new(&exe).arg("--take-over").stdin(Stdio::null()).stdout(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().unwrap();
+    started(&exe, 1);
+    assert!(std::fs::OpenOptions::new().write(true).open(&exe).is_err(), "Windows keeps the file of what runs");
+    for _ in 0..2 {
+        place(&from, &exe).unwrap();
+        assert_eq!(version(&exe), "1.1.0");
+        assert!(runs.try_wait().unwrap().is_none(), "nobody has ended it");
+    }
+    let _ = (runs.kill(), runs.wait());
+    clean_beside(&exe);
+    assert!(place(&exe.with_file_name("nothing.exe"), &exe).is_err());
+    assert_eq!(version(&exe), "1.1.0", "the one that was there still is");
+    assert!(!beside(&exe).iter().any(|f| f.contains(".old") || f.contains(".setup")), "{:?}", beside(&exe));
+    // And where there is none yet.
+    std::fs::remove_file(&exe).unwrap();
+    place(&from, &exe).unwrap();
+    assert_eq!(version(&exe), "1.1.0");
+    tidy(&exe);
+}
+/// Beside the program lies what somebody has put there, under the very names we use. None of it is ours.
+#[test]
+fn files_of_others_beside_the_program_stay() {
+    let exe = installed("others", "0.1.0");
+    let from = exe.with_file_name("download.exe");
+    std::fs::write(&from, program("0.2.0", "well")).unwrap();
+    let theirs = ["setup.exe", "setup-0123456789abcdef.exe", "new.exe", "old.exe", "old3.exe"].map(|e| exe.with_extension(e));
+    theirs.iter().for_each(|f| std::fs::write(f, f.to_string_lossy().as_bytes()).unwrap());
+    let whole = |f: &PathBuf| std::fs::read(f).is_ok_and(|b| b == f.to_string_lossy().as_bytes());
+    clean_beside(&exe);
+    assert!(place(&exe.with_file_name("nothing.exe"), &exe).is_err());
+    assert!(theirs.iter().all(whole), "{:?}", beside(&exe));
+    // Whoever needs a name gives what has it another one.
+    place(&from, &exe).unwrap();
+    clean_beside(&exe);
+    assert_eq!(version(&exe), "0.2.0");
+    assert!(theirs.iter().filter(|f| !f.ends_with("ButterSmooth.old.exe")).all(whole));
+    assert_eq!(std::fs::read(aside(&exe, 1)).unwrap(), theirs[3].to_string_lossy().as_bytes());
+    assert_eq!(beside(&exe).len(), 2 + theirs.len(), "{:?}", beside(&exe));
+    tidy(&exe);
+}
+/// All that 0.1.0 can leave there is known, and what this version leaves when it is interrupted.
+#[test]
+fn what_earlier_versions_left_goes() {
+    let exe = installed("leftovers", "0.2.0");
+    for left in ["old.exe", "old1.exe", "old9.exe", "setup-0123456789abcdef.exe"] {
+        std::fs::write(exe.with_extension(left), program("0.1.0", "well")).unwrap();
+    }
+    // It made the file first and fetched then.
+    std::fs::write(new(&exe), "").unwrap();
+    clean_beside(&exe);
+    assert_eq!(beside(&exe), ["ButterSmooth.exe", "ButterSmooth.setup-0123456789abcdef.exe"], "another one may be installing just now");
+    let old = std::fs::FileTimes::new();
+    let f = std::fs::OpenOptions::new().write(true).open(exe.with_extension("setup-0123456789abcdef.exe")).unwrap();
+    use std::os::windows::fs::FileTimesExt;
+    f.set_times(old.set_created(std::time::SystemTime::now() - 2 * RESTS)).unwrap();
+    drop(f);
+    clean_beside(&exe);
+    assert_eq!(beside(&exe), ["ButterSmooth.exe"]);
+    let one = setup(&exe).unwrap();
+    assert!(is_setup(&exe, &one) && one != setup(&exe).unwrap() && !is_setup(&exe, &exe.with_extension("setup.exe")));
+    tidy(&exe);
 }

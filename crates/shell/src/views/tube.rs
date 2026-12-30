@@ -357,6 +357,10 @@ pub(super) fn start(l: &mut List) {
     let (st, c) = (l.ui.st, l.ui.c);
     let (known, on) = (st.cfg.music.tube, st.web.link == Link::On);
     l.section(sites::TUBE);
+    // It needs an extension, and a package may not lay one down for a browser.
+    if st.packaged {
+        return l.says(tr("Shows the song that plays, and its buttons work"), tr("Search and next songs are not in the version from the Store"));
+    }
     if let Some(r) = l.slot(sites::TUBE, if known { ROW_HIGH } else { 76.0 }) {
         let mut q = r.inset(ROW_PAD, 0.0);
         let mut button = |l: &mut List, label: &str, kind: Kind, act: Tubing| {

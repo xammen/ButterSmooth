@@ -1,5 +1,6 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod arrivals;
+pub mod ask;
 pub mod band;
 pub mod bar;
 pub mod begin;
@@ -42,6 +43,7 @@ pub mod tiles;
 pub mod timer;
 pub mod trumpet;
 pub mod tube;
+pub mod tune;
 pub mod update;
 pub mod welcome;
 pub mod widgets;
@@ -118,6 +120,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Settings(_) => tr("Settings").into(),
         What::Desk => tr("Screens").into(),
         What::Welcome(n) => welcome::title_of(st, smooth_core::tour::Moment::from(*n)).into(),
+        What::Asked => ask::title(st).into(),
         What::Switch | What::Overview => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(Menu::Places(who)) => trumpet::list_name(st, who.as_deref()),
@@ -167,7 +170,7 @@ pub fn topics(w: &What) -> u32 {
         What::Notes => NOTES | ICONS | CLOCK | VIEW | UPDATE,
         What::Timer => PILL | TIMER | AGENDA | LISTS | CLOCK | VIEW,
         What::Mail => VIEW | EDIT | ICONS | CLOCK,
-        What::Player => MEDIA | POSITION | ICONS | VIEW | SONGS | EDIT,
+        What::Player => MEDIA | POSITION | ICONS | VIEW | SONGS | EDIT | SOUND,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW | CLOCK | WALL | AGENDA | LISTS,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
@@ -188,7 +191,8 @@ pub fn topics(w: &What) -> u32 {
         What::Desk => VIEW | ICONS,
         What::Settings(_) => VIEW | PLACES | EDIT | ICONS | UPDATE | SONGS | WALL,
         What::Arrival(_) => PLACES | ICONS,
-        What::Welcome(_) => VIEW | PLACES | APPS | ICONS | WALL,
+        What::Welcome(_) => VIEW | PLACES | APPS | ICONS | WALL | CLOCK,
+        What::Asked => VIEW | WALL,
     }
 }
 
@@ -227,6 +231,8 @@ pub fn key(st: &State, w: &What) -> Key {
         // The same page whatever the song: what is different on it turns into the next by itself (`fold.rs`).
         What::Island(I::Music) => (if st.plays() { "music" } else { "pins" }.into(), String::new()),
         What::Island(i) => (format!("{i:?}"), String::new()),
+        // With a window less one row turns into the next.
+        What::Switch if st.closing.lifted => (format!("switch{}", st.switch.len()), String::new()),
         // One sheet: another day has another plan on it, and the rest stays where it is.
         What::Home if st.cal.big => ("calendar".into(), calendar::key(st)),
         What::Home => ("home".into(), String::new()),
@@ -334,7 +340,8 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         // It fills its window. This is for pictures of it.
         What::Settings(_) => (settings::W.min(ctx.w), settings::H.min(ctx.h)),
         What::Desk => desk::SIZE,
-        What::Welcome(n) => welcome::size(st, sh, ctx, *n),
+        What::Welcome(n) => welcome::size(st, ctx, *n),
+        What::Asked => ask::size(st, sh, ctx),
         What::Arrival(_) => arrivals::HELD,
     }
 }
@@ -364,7 +371,12 @@ pub fn manner(m: smooth_motion::Motion, w: &What) -> smooth_motion::Manner {
     if matches!(w, What::Island(_) | What::Notes) {
         return m.row();
     }
-    m.manner(if matches!(w, What::Settings(_)) { Register::Quiet } else { Register::Lively })
+    let own = m.manner(if matches!(w, What::Settings(_)) { Register::Quiet } else { Register::Lively });
+    // It is one with the bar, and all of that goes with one spring.
+    if matches!(w, What::Welcome(_)) {
+        return smooth_motion::Manner { glide: m.body(false), ..own };
+    }
+    own
 }
 /// Whether one is another page of the other, and not another panel in its place.
 pub fn related(a: &What, b: &What) -> bool {
@@ -406,6 +418,7 @@ pub fn radius(c: &Palette, w: &What, h: f32) -> f32 {
         What::Arrival(_) => arrivals::HELD_ROUND.min(h / 2.0) + bend,
         // Windows rounds the corners of its windows.
         What::Settings(_) => 1.0,
+        What::Welcome(_) => welcome::ROUND,
         w if *w == crate::trumpet::PANEL => trumpet::ROUND + bend,
         _ => PANEL + bend,
     }
@@ -421,6 +434,9 @@ fn bend(c: &Palette, w: &What) -> f32 {
 
 pub fn draw(ui: &mut Ui, w: &What) {
     ui.p.bend = bend(&ui.c, w);
+    if *w == What::Player {
+        ui.out.steady = quick::steady(ui.st, w);
+    }
     match w {
         What::Island(i) => bar::draw(ui, *i),
         What::Home if ui.st.cal.big => calendar::draw(ui),
@@ -465,6 +481,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Settings(p) => settings::draw(ui, *p),
         What::Desk => desk::alone(ui),
         What::Welcome(n) => welcome::draw(ui, *n),
+        What::Asked => ask::draw(ui),
         What::Arrival(id) => arrivals::draw(ui, *id),
     }
 }
@@ -507,7 +524,8 @@ mod tests {
     #[test]
     fn colours_come_from_the_theme() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files: Vec<_> = std::fs::read_dir(dir.join("views")).unwrap().map(|f| f.unwrap().path()).collect();
+        let all = |d: std::path::PathBuf| std::fs::read_dir(d).unwrap().map(|f| f.unwrap().path());
+        let mut files: Vec<_> = all(dir.join("views")).flat_map(|f| if f.is_dir() { all(f).collect() } else { vec![f] }).collect();
         files.push(dir.join("ui.rs"));
         let mut found = vec![];
         for f in files {

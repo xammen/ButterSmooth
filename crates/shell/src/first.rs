@@ -27,6 +27,9 @@ const PATIENCE: u64 = 4000;
 const GIVES_UP: u64 = 9000;
 /// From here on the bar may change again: all of it has come.
 const HOLDS: f32 = score::START + 0.45;
+/// When the pictures of the welcome are made, and how many milliseconds lie between two of them.
+const WARMS: f32 = 3.0;
+const EACH: u64 = 60;
 
 /// What is worked out beforehand, on a thread of its own.
 pub struct Poured {
@@ -56,6 +59,10 @@ pub struct First {
     chime: Option<Chime>,
 }
 
+/// Whether the start is played through on a stage: nobody would see it, so only when a test asks for it.
+pub fn played() -> bool {
+    smooth_platform::stage::on() && std::env::var_os("SMOOTH_FIRST").is_some()
+}
 /// Whether nothing of this program has ever run here.
 pub fn untouched() -> bool {
     !crate::update::memory_file().exists() && !crate::kept::is_there()
@@ -83,6 +90,10 @@ impl App {
             Some(Stage::Runs(t)) => t.elapsed().as_secs_f32() < HOLDS,
             _ => false,
         }
+    }
+    /// The welcome has to wait for it. Its last second is only the name, which stands where the page has it.
+    pub fn first_covers(&self) -> bool {
+        self.first.as_ref().is_some_and(|f| !matches!(f.stage, Stage::Runs(t) if t.elapsed().as_secs_f32() >= HOLDS))
     }
     pub fn first_painted(&mut self) {
         if let Some(f) = &mut self.first {
@@ -117,13 +128,25 @@ impl App {
                     // Something is full screen now, or the screen is gone.
                     return self.first_over();
                 }
-                match [pour::SINKS.0, HOLDS, pour::OVER].into_iter().find(|t| *t > gone) {
+                if (WARMS..HOLDS).contains(&gone) && self.first_warms() {
+                    // One thing in each turn, and time for everything else between two of them.
+                    return self.later(Tick::Pour, EACH);
+                }
+                if gone >= HOLDS {
+                    self.tour_goes_on();
+                }
+                match [pour::SINKS.0, WARMS, HOLDS, pour::OVER].into_iter().find(|t| *t > gone) {
                     Some(next) => self.later(Tick::Pour, ((next - gone) * 1000.0) as u64 + 1),
                     None => self.first_over(),
                 }
             }
             Stage::Skipped => self.first_over(),
         }
+    }
+    /// What the welcome needs is made while the bar stands and nothing falls any more.
+    fn first_warms(&mut self) -> bool {
+        let main = self.st.main;
+        self.screens.iter_mut().find(|s| s.m.id == main).is_some_and(|s| s.warms(&self.st))
     }
     fn first_seen(&self) -> bool {
         self.screens.iter().any(|s| s.pours() && s.side == crate::overlay::Side::Here)
@@ -228,12 +251,18 @@ impl App {
     }
     /// The bar has come for the first time, with or without all that. This is where whoever is new gets to know it.
     fn first_card(&mut self) {
-        self.later(Tick::Tour, 250);
+        if !self.st.cfg.general.welcomed && !self.on_tour() {
+            self.later(Tick::Tour, 250);
+        }
     }
 
     /// While it runs, all there is to do is to skip it. Says whether this was for it.
     pub fn first_input(&mut self, e: &Ev) -> bool {
         let Some(f) = &self.first else { return false };
+        if self.on_tour() {
+            // The panel is there already. A key that was meant for the opening does not end the welcome.
+            return matches!(*e, Ev::Key(_) | Ev::Char(_));
+        }
         let runs = matches!(f.stage, Stage::Runs(_));
         let main = |a: &App, h: isize| a.screens.of_window(h).filter(|n| a.screens[*n].pours());
         match *e {

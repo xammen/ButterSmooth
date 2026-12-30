@@ -1,7 +1,7 @@
 //! Live pictures of other windows, drawn by the window manager on top of everything else in ours.
 use crate::glass::{FOLDED, LATE};
 use crate::Gfx;
-use smooth_motion::Stage;
+use smooth_motion::{Animated, Fade, Spring, Stage};
 use smooth_shapes::{rect, Corner, Rect};
 use std::ffi::c_void;
 use std::rc::Rc;
@@ -14,7 +14,7 @@ use windows::Win32::System::LibraryLoader::*;
 use windows_numerics::Matrix3x2;
 
 mod wall;
-pub use wall::Piece;
+pub use wall::{Cross, Moves, Piece};
 
 type Shared = unsafe extern "system" fn(HWND, HWND, u32, *const DWM_THUMBNAIL_PROPERTIES, *mut c_void, *mut *mut c_void, *mut isize) -> HRESULT;
 

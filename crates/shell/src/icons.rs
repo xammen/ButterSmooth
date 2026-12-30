@@ -27,6 +27,8 @@ pub const LARGE: &str = "large:";
 
 /// Pictures of albums and playlists, by their address at Spotify.
 pub const COVER: &str = "cover:";
+/// The cover of the song in the tab with YouTube Music: how many pixels it should have, a line, and its address there.
+pub const ART: &str = "art:";
 /// Pictures of people in a call, by their address at Discord. They stay in memory, and only while somebody can see them.
 pub const PERSON: &str = "person:";
 /// The picture of a pinned playlist: the address of the playlist, a line, and that of the picture. These are kept on the
@@ -88,6 +90,9 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
             return smooth_platform::tube::cover(url, 300);
         }
         return smooth_platform::spotify::cover(url, 300);
+    }
+    if let Some((side, url)) = key.strip_prefix(ART).and_then(|k| k.split_once('|')) {
+        return smooth_platform::tube::art(url, side.parse().ok()?);
     }
     if let Some(url) = key.strip_prefix(PERSON) {
         return smooth_platform::company::picture(url);

@@ -19,6 +19,7 @@ pub mod pour;
 pub mod progress;
 pub mod rich;
 pub mod swing;
+pub mod table;
 pub mod talk;
 pub mod tally;
 pub mod thumbs;

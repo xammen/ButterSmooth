@@ -4,6 +4,7 @@ use crate::win::{self, call, Call};
 use smooth_core::i18n::tr;
 use smooth_core::store::write_atomic;
 use smooth_core::NAME;
+use smooth_platform::package::{self, Starts};
 use smooth_platform::{apps, taskbar, util};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
@@ -11,8 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use windows::core::{Error, HSTRING};
-use windows::Win32::Foundation::E_FAIL;
+use windows::Win32::Foundation::{SetHandleInformation, E_FAIL, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -37,11 +39,46 @@ pub fn startup_target(command: &str) -> Option<&Path> {
     (target.is_absolute() && !path.contains('"') && target.extension()?.eq_ignore_ascii_case("exe")).then_some(target)
 }
 
+/// Whether an entry is one that this program has written: nothing but the file, and that is a version of it. One that is gone is known by
+/// its name, as a browser may have changed it: `ButterSmooth (1).exe`. Whatever else stands there somebody has written themselves.
+pub fn is_ours(command: &str) -> bool {
+    let Some(target) = startup_target(command) else { return false };
+    if target.is_file() {
+        return smooth_platform::before::ours(target);
+    }
+    let name = target.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    let more = name.strip_prefix("buttersmooth").map(str::trim);
+    let number = |m: &str| m.strip_prefix('(').and_then(|m| m.strip_suffix(')')).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    more.is_some_and(|m| m.is_empty() || number(m))
+}
+/// Lead our own entry to where the program is now, if there is one. Whether it is switched on is not for us to say.
+pub fn leads_to(root: HKEY, to: &Path) -> Done {
+    match util::reg_text(root, RUN, NAME).is_some_and(|c| is_ours(&c)) {
+        true => util::reg_set_text(root, RUN, NAME, &format!("\"{}\"", to.display())),
+        false => Ok(()),
+    }
+}
 /// Somebody has switched it off in Task Manager.
 pub fn switched_off(root: HKEY, name: &str) -> bool {
     util::reg_bytes(root, APPROVED, name).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0))
 }
 pub fn autostart() -> bool {
+    starts().map_or_else(with_windows, |s| s.on())
+}
+/// Somebody has switched this program off there. A copy with a borrowed folder has nothing to do with that.
+pub fn is_switched_off() -> bool {
+    !borrowed() && switched_off(HKEY_CURRENT_USER, NAME)
+}
+/// Nobody has said there how it is to be, neither with that switch nor with a command of their own. Only then may it begin unasked.
+pub fn undecided(root: HKEY) -> bool {
+    !switched_off(root, NAME) && util::reg_text(root, RUN, NAME).is_none_or(|c| is_ours(&c))
+}
+/// What Windows says about the package. `None` outside of one. Waits for Windows, so not for the interface.
+pub fn starts() -> Option<Starts> {
+    package::inside().then(package::starts)
+}
+/// Whether the version that is a file like any other starts with Windows.
+pub fn with_windows() -> bool {
     !switched_off(HKEY_CURRENT_USER, NAME) && util::reg_text(HKEY_CURRENT_USER, RUN, NAME).is_some_and(|command| startup_target(&command).is_none_or(Path::is_file))
 }
 /// Whether this copy only has its data folder for now, from who started it. Windows would start it without, in the place of the one
@@ -55,15 +92,26 @@ pub fn set_autostart(on: bool) -> Done {
     if borrowed() {
         return Err(wrong(tr("This copy runs with a data folder of its own")));
     }
-    start_with_windows(on)
+    start_with_windows(HKEY_CURRENT_USER, on.then(installed).as_deref())
 }
-fn start_with_windows(on: bool) -> Done {
-    util::reg_delete(HKEY_CURRENT_USER, APPROVED, NAME);
-    if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, NAME, &format!("\"{}\"", exe().display()))
-    } else {
-        util::reg_delete(HKEY_CURRENT_USER, RUN, NAME);
-        Ok(())
+/// Only the installed copy is ever written there. A download is moved or cleared away one day, and Windows says nothing about it.
+pub fn start_with_windows(root: HKEY, on: Option<&Path>) -> Done {
+    if let Some(to) = on {
+        if !to.is_file() {
+            return Err(wrong(tr("Once ButterSmooth is installed")));
+        }
+        util::reg_delete(root, APPROVED, NAME);
+        return util::reg_set_text(root, RUN, NAME, &format!("\"{}\"", to.display()));
+    }
+    util::reg_delete(root, APPROVED, NAME);
+    util::reg_delete(root, RUN, NAME);
+    Ok(())
+}
+/// Before the program goes: only its own entry goes with it, and not a command that somebody has put in its place.
+pub fn starts_no_more(root: HKEY) -> Done {
+    match util::reg_text(root, RUN, NAME).is_none_or(|c| is_ours(&c)) {
+        true => start_with_windows(root, None),
+        false => Ok(()),
     }
 }
 
@@ -100,15 +148,31 @@ fn stop(file: &Path) -> Done {
     Err(wrong(tr("ButterSmooth is still running")))
 }
 
-/// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
-pub fn install() -> Done {
+/// Nobody is there to read or to answer: `winget` and Chocolatey say so.
+pub const QUIET: &str = "--quiet";
+/// With `--uninstall --quiet`: the settings, notes and lists go as well. Without it they stay, as nobody was asked.
+pub const WITH_DATA: &str = "--with-data";
+
+/// Copy this program to the user's programs, with a shortcut and an entry in Installed apps. `quiet`: no bar comes up that was not
+/// there, and only the installed one is followed by the new one.
+pub fn install(quiet: bool) -> Done {
     if util::guest() {
         return Err(wrong(tr("This copy runs with a data folder of its own")));
     }
     let (from, to) = (exe(), installed());
     let running = win::other();
+    let from_there = |(_, pid): (isize, u32)| util::process_path(pid).is_some_and(|p| same(Path::new(&p), &to));
+    if quiet {
+        let follow = from != to && running.is_some_and(from_there);
+        settle(&from, &to)?;
+        if follow {
+            keep_to_ourselves(&[STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|h| unsafe { GetStdHandle(h) }.unwrap_or_default()));
+            crate::update::successor(&to, &[]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(wrong)?;
+        }
+        return Ok(());
+    }
     // One that runs from there has to let go of its file. Any other one can go on until the new one is there.
-    if from != to && running.is_none_or(|(_, pid)| util::process_path(pid).is_some_and(|p| same(Path::new(&p), &to))) {
+    if from != to && running.is_none_or(from_there) {
         stop(&to)?;
     }
     settle(&from, &to)?;
@@ -117,9 +181,23 @@ pub fn install() -> Done {
     }
     Ok(())
 }
+/// Whoever reads what we say waits until nobody is left who could say more, and the bar stays for days.
+fn keep_to_ourselves(handles: &[HANDLE]) {
+    for h in handles.iter().filter(|h| !h.is_invalid()) {
+        let _ = unsafe { SetHandleInformation(*h, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) };
+    }
+}
+/// Whether the version beside the package is still installed. Only Windows can remove it.
+pub fn neighbour() -> bool {
+    package::inside() && !borrowed() && installed().is_file()
+}
 /// Whether the settings offer to install: this copy runs from wherever it was downloaded to.
 pub fn offered() -> bool {
-    (!borrowed() || trial().is_some()) && !same(&exe(), &installed())
+    !package::inside() && (!borrowed() || trial().is_some()) && !same(&exe(), &installed())
+}
+/// The same, and none is installed either: there is nothing that could start with Windows.
+pub fn adrift() -> bool {
+    offered() && !installed().is_file()
 }
 fn same(a: &Path, b: &Path) -> bool {
     a == b || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
@@ -141,33 +219,34 @@ pub fn settle(from: &Path, to: &Path) -> Done {
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     if from != to {
         std::fs::create_dir_all(home()).map_err(wrong)?;
-        std::fs::copy(from, to).map_err(wrong)?;
+        crate::update::place(from, to).map_err(wrong)?;
     }
     let path = to.to_string_lossy();
     apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
-    for (k, v) in [
-        ("DisplayName", NAME),
-        ("DisplayVersion", env!("CARGO_PKG_VERSION")),
-        ("Publisher", env!("CARGO_PKG_AUTHORS")),
-        ("DisplayIcon", &path),
-        ("InstallLocation", &home().to_string_lossy()),
-        ("UninstallString", &format!("\"{path}\" --uninstall")),
-    ] {
+    for (k, v) in
+        [("DisplayName", NAME), ("DisplayVersion", env!("CARGO_PKG_VERSION")), ("Publisher", env!("CARGO_PKG_AUTHORS")), ("DisplayIcon", &path), ("InstallLocation", &home().to_string_lossy())]
+    {
         util::reg_set_text(HKEY_CURRENT_USER, REMOVE, k, v)?;
+    }
+    for (k, v) in ways_out(&path) {
+        util::reg_set_text(HKEY_CURRENT_USER, REMOVE, k, &v)?;
     }
     for (k, v) in [("EstimatedSize", size), ("NoModify", 1), ("NoRepair", 1)] {
         util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, k, v)?;
     }
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, NAME).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, NAME, &format!("\"{path}\""))?;
-        }
+        leads_to(HKEY_CURRENT_USER, to)?;
         // And so does a browser with our extension.
         smooth_platform::tube::moved(from, to).map_err(wrong)?;
     }
     Ok(())
+}
+
+/// What Windows calls to remove it, and what a package manager does.
+fn ways_out(path: &str) -> [(&'static str, String); 2] {
+    [("UninstallString", format!("\"{path}\" --uninstall")), ("QuietUninstallString", format!("\"{path}\" --uninstall {QUIET}"))]
 }
 
 /// After an update: *Installed apps* in Windows should show the name and the version that are there now.
@@ -180,20 +259,30 @@ pub fn refresh() {
     let _ = util::reg_set_text(HKEY_CURRENT_USER, REMOVE, "DisplayName", NAME);
     let _ = util::reg_set_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion", env!("CARGO_PKG_VERSION"));
     let _ = util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, "EstimatedSize", size);
+    // 0.1.0 did not know the second one.
+    for (k, v) in ways_out(&to.to_string_lossy()) {
+        let _ = util::reg_set_text(HKEY_CURRENT_USER, REMOVE, k, &v);
+    }
 }
 
-/// Undo all of it. Settings and lists are deleted only when the user says so.
-pub fn uninstall() -> Done {
+/// Undo all of it. Settings and lists are deleted only when the user says so. `quiet`: nothing is asked, and `with_data` says it.
+pub fn uninstall(quiet: bool, with_data: bool) -> Done {
     if util::guest() {
         return Err(wrong(tr("This copy runs with a data folder of its own")));
     }
-    let ask = |text: &str, kind| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(NAME), kind | MB_SETFOREGROUND) };
-    if ask(tr("Remove ButterSmooth from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
+    let ask = |text: &str, kind, unasked| match quiet {
+        true => unasked,
+        false => unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(NAME), kind | MB_SETFOREGROUND) },
+    };
+    if ask(tr("Remove ButterSmooth from this computer?"), MB_YESNO | MB_ICONQUESTION, IDYES) != IDYES {
         return Ok(());
     }
     let to = installed();
     if !win::original() {
-        call(Call::Quit);
+        // What it still has to write down must not come back after it was deleted.
+        if let Some(pid) = call(Call::Quit) {
+            crate::guard::ended(pid, Duration::from_secs(10));
+        }
     }
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();
@@ -206,20 +295,20 @@ pub fn uninstall() -> Done {
     crate::moving::entries();
     crate::moving::rest();
     crate::tube::undo();
-    start_with_windows(false)?;
+    starts_no_more(HKEY_CURRENT_USER)?;
     let _ = std::fs::remove_file(shortcut());
     crate::update::clean_beside(&to);
     let _ = std::fs::remove_file(crate::guard::own_name());
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
     // A folder chosen by a variable may hold more than our files.
     let ours = std::env::var_os("SMOOTH_HOME").is_none() && util::data_dir().exists();
-    if ours && ask(tr("Delete your settings, notes and lists too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
+    if ours && ask(tr("Delete your settings, notes and lists too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2, if with_data { IDYES } else { IDNO }) == IDYES {
         crate::moving::forget_earlier_data();
         let _ = std::fs::remove_dir_all(util::data_dir());
     } else if ours {
         smooth_core::store::forget(&util::data_dir());
     }
-    ask(tr("ButterSmooth has been removed."), MB_OK | MB_ICONINFORMATION);
+    ask(tr("ButterSmooth has been removed."), MB_OK | MB_ICONINFORMATION, IDOK);
     let away = [folder("LOCALAPPDATA", "Temp"), std::env::temp_dir()];
     // The name of the guard is one more name of the same file, so it may not be deleted either while we run.
     let guard = crate::guard::own_name();
@@ -244,8 +333,9 @@ fn vanish(exe: &Path, home: &Path, to: &[PathBuf]) -> bool {
     gone
 }
 
-pub fn failed(e: &Error) {
-    if std::env::var_os("SMOOTH_TEST").is_some() {
+/// Say what went wrong, in a window if somebody is there to close it.
+pub fn failed(e: &Error, quiet: bool) {
+    if quiet || std::env::var_os("SMOOTH_TEST").is_some() {
         return eprintln!("{e}");
     }
     unsafe {
@@ -297,13 +387,41 @@ fn line_of(m: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
 }
 /// Connected, and to a copy of ButterSmooth that is still there: whoever moves or deletes it can connect again.
 pub fn claude_ready() -> bool {
-    read_settings().is_ok_and(|m| line_of(&m).is_some_and(|l| l.contains(FLAG) && copy(l).is_none_or(|p| p.is_file())))
+    read_settings().is_ok_and(|m| line_of(&m).is_some_and(|l| l.contains(FLAG) && copy(l).is_none_or(there)))
+}
+/// The name under which a package can be started is no file that anybody could open.
+fn there(p: &Path) -> bool {
+    p.is_file() || p.ends_with(r"WindowsApps\ButterSmooth.exe") && p.symlink_metadata().is_ok()
+}
+/// What Claude Code is to run. Windows lets others start a package only by that name, and somebody can switch it off.
+fn own_name() -> Result<String, String> {
+    let Some(alias) = package::alias() else { return Ok(util::short_path(&exe())) };
+    if alias.symlink_metadata().is_err() {
+        return Err(tr("Windows does not let other apps start ButterSmooth. Search for “app execution aliases” in the Windows settings, and switch ButterSmooth on there.").into());
+    }
+    Ok(match (alias.parent(), alias.file_name()) {
+        (Some(d), Some(f)) => Path::new(&util::short_path(d)).join(f).to_string_lossy().into_owned(),
+        _ => alias.to_string_lossy().into_owned(),
+    })
 }
 /// Which copy of ButterSmooth a status line runs. `None` if that is not plain to see: whoever has put a command of their own around it knows better.
 pub fn copy(line: &str) -> Option<&Path> {
     let before = line.split_once(FLAG)?.0.trim();
     let p = before.strip_prefix('"').and_then(|p| p.strip_suffix('"')).unwrap_or(before);
     (Path::new(p).is_absolute() && !p.contains('"') && p.matches(':').count() == 1).then_some(Path::new(p))
+}
+/// The status line led to the version beside the package, and somebody has said that all of it is to come here.
+pub fn claude_comes() {
+    if read_settings().is_ok_and(|m| line_of(&m).and_then(copy).is_some_and(|p| same(p, &installed()))) {
+        let _ = claude_setup();
+    }
+}
+/// The package goes, and with it what the status line runs.
+pub fn claude_goes() {
+    let ours = |l: &str| l.contains(FLAG) && copy(l).is_none_or(|p| p.ends_with(r"WindowsApps\ButterSmooth.exe"));
+    if read_settings().is_ok_and(|m| line_of(&m).is_some_and(ours)) {
+        let _ = claude_undo();
+    }
 }
 /// Lead the status line here if it runs a version of ours from before 0.1.0.
 pub fn claude_follows() {
@@ -327,6 +445,7 @@ pub fn claude_setup() -> Result<(), String> {
     if util::guest() {
         return Err(tr("This copy runs with a data folder of its own").into());
     }
+    let own = own_name()?;
     let mut m = read_settings()?;
     let p = claude_settings();
     if !p.parent().is_some_and(|d| d.is_dir()) {
@@ -344,7 +463,7 @@ pub fn claude_setup() -> Result<(), String> {
         std::fs::copy(&p, &copy).map_err(|e| e.to_string())?;
     }
     // Runs in whatever shell Claude Code uses: forward slashes work in all of them.
-    let path = util::short_path(&exe()).replace('\\', "/");
+    let path = own.replace('\\', "/");
     let path = if path.contains(' ') { format!("\"{path}\"") } else { path };
     let mut line = m.get("statusLine").and_then(|l| l.as_object()).cloned().unwrap_or_default();
     line.insert("type".into(), "command".into());
@@ -412,6 +531,9 @@ pub fn claude_line() {
 }
 
 #[cfg(test)]
+mod live;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -432,6 +554,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
     #[test]
+    fn windows_knows_how_to_remove_it_without_a_question() {
+        let [asks, quiet] = ways_out(r"C:\Users\Me & You\ButterSmooth.exe");
+        assert_eq!(asks, ("UninstallString", r#""C:\Users\Me & You\ButterSmooth.exe" --uninstall"#.into()));
+        assert_eq!(quiet, ("QuietUninstallString", r#""C:\Users\Me & You\ButterSmooth.exe" --uninstall --quiet"#.into()));
+    }
+    #[test]
+    fn the_next_bar_does_not_hold_the_output_of_the_installer() {
+        use std::os::windows::io::AsRawHandle;
+        let (_read, write) = std::io::pipe().unwrap();
+        let h = HANDLE(write.as_raw_handle());
+        let inherited = || {
+            let mut flags = 0;
+            unsafe { windows::Win32::Foundation::GetHandleInformation(h, &mut flags) }.unwrap();
+            flags & HANDLE_FLAG_INHERIT.0 != 0
+        };
+        unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }.unwrap();
+        assert!(inherited());
+        keep_to_ourselves(&[HANDLE::default(), h]);
+        assert!(!inherited());
+    }
+    #[test]
     fn startup_recognises_only_our_quoted_executable() {
         let old = r"C:\Users\Me\Downloads\ButterSmooth (1).exe";
         assert_eq!(startup_target(&format!(r#""{old}""#)), Some(Path::new(old)));
@@ -440,6 +583,17 @@ mod tests {
         assert_eq!(startup_target(r#""ButterSmooth.exe""#), None);
     }
 
+    #[test]
+    fn an_entry_that_is_gone_is_known_by_its_name() {
+        let gone = |name: &str| is_ours(&format!(r#""C:\nowhere-{}\{name}""#, std::process::id()));
+        for ours in ["ButterSmooth.exe", "buttersmooth.EXE", "ButterSmooth (1).exe", "ButterSmooth(12).exe"] {
+            assert!(gone(ours), "{ours}");
+        }
+        for not in ["Starter.exe", "ButterSmooth starter.exe", "ButterSmoother.exe", "ButterSmooth ().exe", "ButterSmooth (a).exe", "ButterSmooth.cmd"] {
+            assert!(!gone(not), "{not}");
+        }
+        assert!(!is_ours(r#""C:\nowhere\ButterSmooth.exe" --try"#) && !is_ours(r"C:\nowhere\ButterSmooth.exe"));
+    }
     #[test]
     fn knows_which_copy_a_status_line_runs() {
         assert_eq!(copy("C:/Apps/ButterSmooth.exe --claude-statusline"), Some(Path::new("C:/Apps/ButterSmooth.exe")));

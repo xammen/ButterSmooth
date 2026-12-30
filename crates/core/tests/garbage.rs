@@ -592,6 +592,27 @@ fn what_codex_says() {
 }
 
 #[test]
+fn what_the_page_with_the_music_says() {
+    use tube::{pictures, read, Said};
+    feed(
+        &[
+            r#"{"t":"play","song":{"id":"a","name":"A (Official Video)","by":[{"name":"B","id":"UCa"}],"album":{"id":"MPREb_a","name":"C"},"cover":"https://lh3.googleusercontent.com/a=w226-h226-l90-rj","lasts":200},"title":"A","by":"B","on":true,"at":1.5,"when":1798000000000,"long":200.4,"rate":1,"live":false,"next":true,"back":true,"seek":true}"#,
+            r#"{"t":"now","song":{"id":"a","name":"A"},"next":[{"id":"b","name":"B","cover":"https://i.ytimg.com/vi/b/hq720.jpg"}],"title":"A","by":"B","playing":true,"signed":true,"liked":true,"repeat":1}"#,
+            r#"{"t":"loud","v":42,"m":false}"#,
+        ],
+        |t| {
+            if let Some(Said::Play(Some(p))) = read(t.as_bytes()) {
+                let far = p.reached(1.8e12);
+                assert!(far.is_finite() && far >= 0.0 && p.at >= 0.0 && (0.1..=8.0).contains(&p.rate) && (p.lasts == 0.0 || far <= p.lasts), "{t}");
+                assert!(!p.seek || p.lasts > 0.0);
+                assert!(p.song.cover.iter().flat_map(|c| pictures(c, 544)).all(|u| tube::picture(&u)));
+            }
+        },
+    );
+    feed(&["https://lh3.googleusercontent.com/a=w226-h226-l90-rj", "https://i.ytimg.com/vi/ab-_1/hq720.jpg?sqp=1"], |u| assert!(pictures(u, 544).iter().all(|u| tube::picture(u))));
+}
+
+#[test]
 fn what_comes_back_from_the_browser() {
     use accounts::{came, public, refused, signed, tokens, Gate};
     feed(
@@ -616,4 +637,60 @@ fn what_comes_back_from_the_browser() {
         },
     );
     feed(&["eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJjIn0.AAAA"], |t| drop(signed(t, "c", "n", 0)));
+}
+
+#[test]
+fn a_server_that_talks_nonsense_about_the_sorting() {
+    use mail::{Action, Order, Place, Session};
+    // Twice as many answers as questions, numbers of nobody, and a folder that is not there.
+    let ready = |google: bool| {
+        let mut s = Session::default();
+        s.sorts = Some("me@x.fr".into());
+        let can = if google { "X-GM-EXT-1" } else { "" };
+        s.receive(
+            format!("* OK\r\nL OK\r\n* CAPABILITY IDLE MOVE {can}\r\nC OK\r\n* LIST (\\Junk) \"/\" \"Spam\"\r\n* 2 EXISTS\r\n* OK [UIDVALIDITY 7] a\r\n* OK [UIDNEXT 3] b\r\nE OK\r\nD OK\r\n")
+                .as_bytes(),
+        )
+        .unwrap();
+        s
+    };
+    // A line of numbers as long as somebody likes.
+    let many = format!("* 2 FETCH (UID 2 FLAGS () BODY[HEADER] {{14}}\r\nFrom: c@d.fr\r\n)\r\nH OK\r\n* SEARCH{}\r\nK1 OK\r\nK2 OK\r\nK3 OK\r\n", over(" 4294967295 0 -1 2"));
+    let mut s = ready(true);
+    let mut all = vec![];
+    for piece in many.as_bytes().chunks(8192) {
+        match s.receive(piece) {
+            Ok(a) => all.extend(a),
+            Err(_) => break,
+        }
+    }
+    assert!(all.iter().all(|a| !matches!(a, Action::Kinds(k) if k.len() > 2)));
+    let mut dice = Dice(2027);
+    feed(
+        &[
+            "* 1 FETCH (UID 1 FLAGS () BODY[HEADER] {29}\r\nList-Id: a\r\nPrecedence: bulk)\r\nH OK\r\n* SEARCH 1 2\r\nK1 OK\r\nK2 NO\r\n* SEARCH\r\nK3 BAD\r\n+ idling\r\n* 3 EXISTS\r\nI OK\r\n* 3 FETCH (UID 3 FLAGS () BODY[]<0> {5}\r\nTo: a)\r\nF OK\r\n",
+            "+ idling\r\nI OK\r\n* 1 EXISTS\r\n* OK [UIDVALIDITY 9] a\r\nS OK\r\n* 1 FETCH (UID 4 FLAGS () BODY[HEADER] {5}\r\nTo: a)\r\nJ OK\r\nB OK\r\nG OK\r\n* 0 EXISTS\r\nS NO\r\nM NO\r\n",
+            // How many there are, and what lies further back.
+            "* ESEARCH (TAG \"U1\") UID COUNT 4294967295\r\nU1 OK\r\n* ESEARCH (TAG \"U2\") COUNT -1\r\nU2 OK\r\n* ESEARCH\r\nU3 NO\r\nU4 OK\r\n* SEARCH 1 0 4294967295 7\r\nQ OK\r\n* 1 FETCH (UID 1 FLAGS () BODY[HEADER] {5}\r\nTo: a)\r\nH OK\r\nQ BAD\r\nH NO\r\n",
+        ],
+        |t| {
+            let mut s = ready(dice.roll(2) == 0);
+            for piece in t.as_bytes().chunks(1 + dice.roll(40)) {
+                if s.receive(piece).is_err() {
+                    break;
+                }
+                match dice.roll(12) {
+                    0 => drop(s.order(7, [Order::Junk, Order::OpenJunk(9, 4), Order::NotJunk(9, 4), Order::Open(1), Order::Move(1, Place::Junk)][dice.roll(5)])),
+                    1 => drop(s.sort_again()),
+                    2 => drop(s.more([kinds::Kind::Promotions, kinds::Kind::Social, kinds::Kind::Updates][dice.roll(3)])),
+                    _ => {}
+                }
+            }
+            s.undone();
+        },
+    );
+    // What a message says about itself, however it is written.
+    feed(&["List-Unsubscribe: <https://a.fr>\r\nPrecedence: bulk\r\nFrom: =?utf-8?Q?a?= <news@a.fr>\r\nAuto-Submitted: ", "\r\n \r\nList-Id: é <é.é>\r\nIn-Reply-To: <"], |t| {
+        smooth_core::kinds::guess(t, "me@x.fr");
+    });
 }

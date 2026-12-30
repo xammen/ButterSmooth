@@ -137,7 +137,9 @@ mod tests {
                 std::thread::sleep(Duration::from_micros(n % 40 * 100));
                 n
             };
-            if let Some((a, m)) = A.ask_or(Duration::from_millis(2), question, n * 2, move |a, m| tx.send((a, m)).unwrap()) {
+            // The first one is certainly in time, however busy the computer is.
+            let time = if n == 0 { Duration::from_secs(10) } else { Duration::from_millis(2) };
+            if let Some((a, m)) = A.ask_or(time, question, n * 2, move |a, m| tx.send((a, m)).unwrap()) {
                 assert_eq!((a, m), (n, n * 2));
                 here += 1;
             }

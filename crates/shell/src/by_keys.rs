@@ -215,12 +215,14 @@ impl App {
             VK_TAB => self.choose(if shift { -1 } else { 1 }),
             VK_RETURN | VK_SPACE => {
                 self.key_used = true;
-                let to = self.st.switch.get(self.st.selected).copied();
+                let to = self.window_chosen();
                 self.end_switch(to.is_none());
                 if let Some(h) = to {
                     wins::activate(h);
                 }
             }
+            // Nobody holds Alt here, so a letter may have been meant for somebody else.
+            VK_W => {}
             _ => self.switch_key(k),
         }
     }

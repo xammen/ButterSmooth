@@ -2,8 +2,10 @@
 use crate::image::{self, Pixels};
 use crate::Post;
 use smooth_core::lyrics::clock::{Clock, Told};
-use smooth_core::players::{length, tidy, Players};
+use smooth_core::players::{length, tidy, Pick};
+use smooth_core::sites::{song as cleaned, TUBE};
 use smooth_core::songs::{Between, Patience, Picture, Seen, Turn};
+use smooth_core::stage::{Says, Session as Heard, Stage};
 use smooth_core::thumb::trim;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -13,6 +15,8 @@ use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::*;
 use windows::Media::MediaPlaybackAutoRepeatMode as Mode;
 use windows::Storage::Streams::*;
+
+pub use smooth_core::stage::TAB;
 
 type Session = GlobalSystemMediaTransportControlsSession;
 type Manager = GlobalSystemMediaTransportControlsSessionManager;
@@ -103,7 +107,68 @@ impl PartialEq for Track {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The tab with YouTube Music, as our extension tells about it. It is a player like the others, only that nobody can press its
+/// buttons here: whoever shows it does that.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tab {
+    pub says: Says,
+    /// The number of its song.
+    pub id: String,
+    pub album: String,
+    /// Its cover. `coming`: there is one, and it is on its way.
+    pub cover: Option<Arc<Pixels>>,
+    pub coming: bool,
+    /// One that is not as fine, if there is one already.
+    pub small: Option<Arc<Pixels>>,
+    pub position: f64,
+    pub at: Instant,
+    pub duration: f64,
+    pub rate: f64,
+    pub live: bool,
+    pub can_next: bool,
+    pub can_prev: bool,
+    pub can_seek: bool,
+}
+/// So long a song waits for its cover, or a picture would change twice for one song.
+const COVER: Duration = Duration::from_millis(450);
+/// Where one song ends and the next begins it stops for a blink. That is no pause.
+const BLINK: Duration = Duration::from_millis(250);
+/// What is shown of the tab, or until when it waits. `since`: when this song was first named.
+fn tab_track(t: &Tab, last: Option<&Track>, since: Instant, now: Instant, pick: &Pick, others: Vec<Other>) -> std::result::Result<Track, Instant> {
+    let same = last.filter(|l| cleaned(&l.title, &l.artist).0 == t.says.song.0);
+    // What is there of the same song stays until the finer one can take its place.
+    let there = || same.and_then(|l| l.square.clone().or(l.cover.clone())).filter(|_| t.coming);
+    let cover = t.cover.clone().or_else(there);
+    let known = same.is_some_and(|l| l.key == TAB);
+    if cover.is_none() && t.coming && !known && now < since + COVER {
+        return Err(since + COVER);
+    }
+    Ok(Track {
+        key: TAB,
+        app: TUBE.into(),
+        title: t.says.song.0.clone(),
+        artist: t.says.song.1.clone(),
+        album: t.album.clone(),
+        cover: cover.or_else(|| t.small.clone()),
+        square: None,
+        playing: t.says.playing,
+        position: t.position,
+        duration: t.duration,
+        at: t.at,
+        rate: t.rate,
+        can_next: t.can_next,
+        can_prev: t.can_prev,
+        can_seek: t.can_seek,
+        // The page says those along with its queue.
+        repeat: None,
+        shuffle: None,
+        live: t.live,
+        chosen: pick.chosen,
+        others,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     /// Sessions came or went; look again.
     Sessions,
@@ -132,6 +197,10 @@ pub enum Cmd {
     Look,
     Players,
     Preview(u64, Button),
+    /// The tab says something else. `None`: it does not say anything any more, because it was closed, or for another reason.
+    Tab(Option<Box<Tab>>, bool),
+    /// Only places for music, or everybody.
+    Only(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -278,7 +347,7 @@ impl Song {
         let (cover, square) = match new {
             Some((c, _)) if now.cover.as_deref() == Some(&c) => (now.cover.clone(), now.square.clone()),
             Some((c, b)) => {
-                let square = (!ours && smooth_core::thumb::is_film(c.w, c.h)).then(|| square(&b)).flatten();
+                let square = (!ours && smooth_core::thumb::is_film(c.w, c.h)).then(|| square(&b, 720)).flatten();
                 (Some(Arc::new(c)), square.map(Arc::new))
             }
             None => (None, None),
@@ -369,8 +438,8 @@ fn cover(b: &[u8], bars: bool) -> Option<Pixels> {
 
 /// The square in the middle, as fine as a cover is anywhere. A cover may lie in the picture of a video that lies between
 /// bars itself.
-fn square(b: &[u8]) -> Option<Pixels> {
-    let mut p = image::decode(b, 720).ok()?;
+pub(crate) fn square(b: &[u8], most: u32) -> Option<Pixels> {
+    let mut p = image::decode(b, most).ok()?;
     for _ in 0..2 {
         match trim(p.w, p.h, &p.bgra) {
             Some(r) => p = p.crop(r),
@@ -389,7 +458,7 @@ impl Watch {
         let send = |c: Cmd| {
             let tx = tx.clone();
             move || {
-                let _ = tx.send(c);
+                let _ = tx.send(c.clone());
                 Ok(())
             }
         };
@@ -473,7 +542,12 @@ fn pause(tries: u32) -> Duration {
     Duration::from_secs(if tries < 30 { 1 } else { 30 })
 }
 
-pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Sender<Cmd> {
+/// `only`: places for music and nothing else.
+pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>, only: bool) -> Sender<Cmd> {
+    listen(post, post_players, only, true)
+}
+/// `windows`: ask it for its players. A test goes without, or it would show the music of whoever sits there.
+pub fn listen(post: Post<Option<Track>>, post_players: Post<Vec<Player>>, only: bool, windows: bool) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
     crate::util::urgent_thread("media", move || {
@@ -481,6 +555,9 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         // music until the next start.
         let mut tries = 0;
         let m = loop {
+            if !windows {
+                break None;
+            }
             let asked = Manager::RequestAsync().and_then(|ask| {
                 within(ANSWER, |to| {
                     ask.when(move |m| {
@@ -489,24 +566,31 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 })
             });
             match asked {
-                Ok(m) => break m,
+                Ok(m) => break Some(m),
                 Err(_) => std::thread::sleep(pause(tries)),
             }
             tries += 1;
         };
-        let send = own.clone();
-        let _ = m.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
-            let _ = send.send(Cmd::Sessions);
-            Ok(())
-        }));
-        let send = own.clone();
-        let _ = m.SessionsChanged(&TypedEventHandler::new(move |_, _| {
-            let _ = send.send(Cmd::Sessions);
-            Ok(())
-        }));
+        if let Some(m) = &m {
+            let send = own.clone();
+            let _ = m.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = send.send(Cmd::Sessions);
+                Ok(())
+            }));
+            let send = own.clone();
+            let _ = m.SessionsChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = send.send(Cmd::Sessions);
+                Ok(())
+            }));
+        }
         let mut watch: Option<Watch> = None;
         // Which of them is shown, and when to think about that again.
-        let (mut choice, mut pick, mut due) = (Players::default(), smooth_core::players::Pick::default(), None::<Instant>);
+        let (mut choice, mut pick, mut due) = (Stage::default(), Pick::default(), None::<Instant>);
+        choice.only(only);
+        // The tab, since when it names this song, and until when that waits for its cover.
+        let (mut tab, mut named) = (None::<Box<Tab>>, Instant::now());
+        // Since when it is silent.
+        let mut stopped = None::<Instant>;
         let mut song = Song::default();
         // A song is told in pieces. Until all of the next is there the last one stays, but only so long.
         let mut patience = Patience::default();
@@ -525,9 +609,9 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         let mut sequence = 0;
         loop {
             if cmd == Cmd::Sessions {
-                let mut all: Vec<Session> = m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
+                let mut all: Vec<Session> = m.as_ref().and_then(|m| m.GetSessions().ok()).map(|v| v.into_iter().collect()).unwrap_or_default();
                 // The one Windows would take comes first: with nothing else to go by it is that.
-                if let Ok(first) = m.GetCurrentSession() {
+                if let Some(Ok(first)) = m.as_ref().map(|m| m.GetCurrentSession()) {
                     all.sort_by_key(|s| *s != first);
                 }
                 // A stale click must never control a replacement session, so a number is never used again.
@@ -557,23 +641,31 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             }
             let name = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
             let now = Instant::now();
-            match cmd {
-                Cmd::Choose(key) => choice.choose(key),
-                Cmd::Other => {
-                    let mut keys: Vec<u64> = transports.iter().map(|t| t.key).collect();
-                    keys.sort();
-                    let next = keys.iter().find(|k| Some(**k) > pick.shown).or(keys.first());
-                    next.into_iter().for_each(|k| choice.choose(*k));
+            let mut told = false;
+            match &mut cmd {
+                Cmd::Tab(t, closed) => {
+                    let t = t.take();
+                    if tab.as_ref().map(|t| &t.id) != t.as_ref().map(|t| &t.id) {
+                        named = now;
+                    }
+                    stopped = t.as_ref().filter(|t| !t.says.playing).map(|_| stopped.unwrap_or(now));
+                    choice.tab(now, t.as_ref().map(|t| t.says.clone()), *closed);
+                    (tab, told) = (t, true);
                 }
+                Cmd::Only(on) => choice.only(*on),
+                Cmd::Choose(key) => choice.choose(*key),
+                Cmd::Other => choice.other(pick.shown),
                 Cmd::Free => choice.free(),
                 Cmd::Ours => choice.song(now),
                 _ => {}
             }
-            if matches!(cmd, Cmd::Sessions | Cmd::Players | Cmd::Choose(_) | Cmd::Other | Cmd::Free | Cmd::Ours | Cmd::Look) {
-                let seen: Vec<_> = players.iter().map(|p| smooth_core::players::Seen { key: p.key, app: &p.app, playing: p.playing, named: !p.title.is_empty() }).collect();
-                pick = choice.look(now, &seen);
+            if matches!(cmd, Cmd::Sessions | Cmd::Players | Cmd::Choose(_) | Cmd::Other | Cmd::Free | Cmd::Ours | Cmd::Look | Cmd::Tab(..) | Cmd::Only(_)) {
+                // To the letter, as the tab tells what the browser hears.
+                let names: Vec<_> = players.iter().map(|p| transports.iter().find(|t| t.key == p.key).map(|t| t.said.lock().unwrap().clone()).unwrap_or_default()).collect();
+                let list: Vec<_> = players.iter().zip(&names).map(|(p, (title, artist, _))| Heard { key: p.key, app: &p.app, title, artist, playing: p.playing }).collect();
+                pick = choice.look(now, &list);
                 due = pick.due;
-                match pick.shown.map(|k| transports.iter().find(|t| t.key == k)) {
+                match pick.shown.filter(|k| *k != TAB).map(|k| transports.iter().find(|t| t.key == k)) {
                     Some(Some(t)) if watch.as_ref().is_none_or(|w| w.session != t.session) => {
                         watch = Watch::new(t.session.clone(), &own).ok();
                         cmd = Cmd::Song;
@@ -611,7 +703,41 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 };
             }
             // The last thing it said stays until it is back or another one takes its place.
-            let away = pick.shown.is_some_and(|k| !transports.iter().any(|t| t.key == k));
+            let on_tab = pick.shown == Some(TAB);
+            let away = pick.shown.is_some_and(|k| if on_tab { tab.is_none() } else { !transports.iter().any(|t| t.key == k) });
+            let others = || {
+                pick.others
+                    .iter()
+                    .filter_map(|k| match tab.as_ref().filter(|_| *k == TAB) {
+                        Some(t) => Some(Other { key: TAB, app: TUBE.into(), title: t.says.song.0.clone(), artist: t.says.song.1.clone(), album: !t.album.is_empty(), playing: t.says.playing }),
+                        None => {
+                            players.iter().find(|p| p.key == *k).map(|p| Other { key: p.key, app: p.app.clone(), title: p.title.clone(), artist: p.artist.clone(), album: p.album, playing: p.playing })
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut bare = None::<Instant>;
+            if let Some(t) = tab.as_ref().filter(|_| on_tab) {
+                (look, patience, song) = (None, Patience::default(), Song::default());
+                between.over();
+                match tab_track(t, last.as_ref(), named, now, &pick, others()) {
+                    Err(until) => bare = Some(until),
+                    Ok(mut new) => {
+                        if let Some(until) = stopped.map(|s| s + BLINK).filter(|u| now < *u && last.as_ref().is_some_and(|l| l.key == TAB && l.playing)) {
+                            (new.playing, bare) = (true, Some(until));
+                        }
+                        shown = (TUBE.into(), new.cover.is_some());
+                        let new = Some(new);
+                        // Whoever pressed a button did not wait for the page. If nothing came of it, that has to be said as well. But
+                        // while it may only be a blink it is not known yet: "it plays" would undo the pause that was just asked for.
+                        let unsure = bare.is_some() && new.as_ref().zip(last.as_ref()).is_some_and(|(n, l)| n.same(l));
+                        if !unsure && (told || new != last) || silent {
+                            (silent, last) = (false, new.clone());
+                            post(new);
+                        }
+                    }
+                }
+            }
             let next = match &watch {
                 Some(_) if away => None,
                 Some(w) if cmd == Cmd::Song => {
@@ -653,11 +779,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     }
                 }
             }
-            if look.is_none() && !away {
-                let others = || {
-                    let all = pick.others.iter().filter_map(|k| players.iter().find(|p| p.key == *k));
-                    all.map(|p| Other { key: p.key, app: p.app.clone(), title: p.title.clone(), artist: p.artist.clone(), album: p.album, playing: p.playing }).collect()
-                };
+            if look.is_none() && !away && !on_tab {
                 let new = last.as_ref().is_none_or(|l| (&l.app, &l.title, &l.artist) != (&shown.0, &song.title, &song.artist));
                 let now = watch.as_ref().and_then(|w| read(pick.shown.unwrap_or(0), &w.session, &song, pick.chosen, others(), &mut clock, new).ok()).filter(|t| !t.title.is_empty());
                 let turn = last.as_ref().filter(|l| watch.is_some() && !smooth_core::music::is_spotify(&l.app)).and_then(|l| match &now {
@@ -674,7 +796,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     post(now);
                 }
             }
-            cmd = match alarm(look, due, away) {
+            cmd = match alarm(look, due.into_iter().chain(bare).min(), away) {
                 Some((t, then)) => match rx.recv_timeout(t.saturating_duration_since(Instant::now())) {
                     Ok(c) => c,
                     Err(RecvTimeoutError::Timeout) => then,
@@ -722,6 +844,74 @@ mod tests {
         assert_eq!(later, Ok(7));
         // Gone without a word is no reason to wait either.
         assert!(within::<u32>(Duration::from_secs(20), |_| Ok(())).is_err() && begun.elapsed() < Duration::from_secs(10));
+    }
+    fn tab(title: &str, id: &str, cover: Option<Arc<Pixels>>, coming: bool) -> Tab {
+        let song = (title.to_string(), "Ada".to_string());
+        let says = Says { heard: song.clone(), song, playing: true };
+        let (position, at) = (3.0, Instant::now());
+        Tab { says, id: id.into(), album: String::new(), cover, coming, small: None, position, at, duration: 200.0, rate: 1.0, live: false, can_next: true, can_prev: true, can_seek: true }
+    }
+    fn plain(side: u32) -> Arc<Pixels> {
+        Arc::new(Pixels { w: side, h: side, bgra: vec![255; (side * side * 4) as usize] })
+    }
+    #[test]
+    fn a_song_comes_with_its_cover_and_the_finer_one_takes_over() {
+        let (now, pick) = (Instant::now(), Pick::default());
+        let at = |ms| now + Duration::from_millis(ms);
+        let show = |t: &Tab, last: Option<&Track>, ms| tab_track(t, last, now, at(ms), &pick, vec![]);
+        let (small, large) = (plain(150), plain(544));
+        // It was seen through the browser before, with a small picture: that stays until the other one is there.
+        let mut before = show(&tab("One (Official Video)", "a", None, false), None, 0).unwrap();
+        (before.key, before.app, before.cover) = (4, "Chrome".into(), Some(small.clone()));
+        let one = show(&tab("One", "a", None, true), Some(&before), 0).unwrap();
+        assert!(Arc::ptr_eq(one.cover.as_ref().unwrap(), &small) && one.key == TAB && one.app == TUBE);
+        let fine = show(&tab("One", "a", Some(large.clone()), false), Some(&one), 90).unwrap();
+        assert!(Arc::ptr_eq(fine.cover.as_ref().unwrap(), &large));
+        // The next song waits for its own, but not for ever, and then takes a small one if there is one.
+        let next = tab("Two", "b", None, true);
+        assert_eq!(show(&next, Some(&fine), 0).unwrap_err(), at(450));
+        assert!(show(&next, Some(&fine), 450).unwrap().cover.is_none());
+        let next = Tab { small: Some(small.clone()), ..next };
+        assert!(show(&next, Some(&fine), 0).is_err());
+        assert!(Arc::ptr_eq(show(&next, Some(&fine), 450).unwrap().cover.as_ref().unwrap(), &small));
+        // One without any does not wait, and none is kept that belongs to another song.
+        assert!(show(&tab("Three", "c", None, false), Some(&fine), 0).unwrap().cover.is_none());
+    }
+    /// The thread itself, without the players of Windows.
+    #[test]
+    fn the_tab_is_a_player_of_its_own() {
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let to = listen(Arc::new(move |t| _ = tx.lock().unwrap().send(t)), Arc::new(|_| ()), true, false);
+        let soon = Duration::from_secs(5);
+        assert!(rx.recv_timeout(soon).unwrap().is_none(), "nothing plays");
+        let begun = Instant::now();
+        to.send(Cmd::Tab(Some(Box::new(tab("One", "a", None, true))), false)).unwrap();
+        to.send(Cmd::Tab(Some(Box::new(tab("One", "a", Some(plain(544)), false))), false)).unwrap();
+        let t = rx.recv_timeout(soon).unwrap().unwrap();
+        assert!(t.key == TAB && t.cover.is_some() && t.duration == 200.0, "once, and with its cover");
+        assert!(begun.elapsed() < COVER);
+        // It says the same again after a button that did nothing.
+        to.send(Cmd::Tab(Some(Box::new(tab("One", "a", t.cover.clone(), false))), false)).unwrap();
+        assert!(rx.recv_timeout(soon).unwrap().is_some_and(|n| n.same(&t)));
+        // Silent for a moment, and then for good.
+        let quiet = || {
+            let mut q = tab("One", "a", t.cover.clone(), false);
+            q.says.playing = false;
+            Cmd::Tab(Some(Box::new(q)), false)
+        };
+        to.send(quiet()).unwrap();
+        to.send(Cmd::Tab(Some(Box::new(tab("One", "a", t.cover.clone(), false))), false)).unwrap();
+        assert!(rx.recv_timeout(soon).unwrap().unwrap().playing, "it goes on");
+        assert!(rx.recv_timeout(2 * BLINK).is_err(), "and nobody hears of the blink");
+        to.send(quiet()).unwrap();
+        assert!(!rx.recv_timeout(soon).unwrap().unwrap().playing, "whoever pressed pause never hears that it plays");
+        // No buttons here, and no news either.
+        to.send(Cmd::Toggle).unwrap();
+        to.send(Cmd::Look).unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        to.send(Cmd::Tab(None, true)).unwrap();
+        assert!(rx.recv_timeout(soon).unwrap().is_none());
     }
     #[test]
     fn nobody_is_asked_for_a_song_who_has_just_gone() {
