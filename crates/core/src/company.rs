@@ -19,12 +19,11 @@ pub const PORTAL: &str = "https://discord.com/developers/applications";
 pub const REDIRECT: &str = "http://127.0.0.1/callback";
 pub const TOKEN: &str = "https://discord.com/api/oauth2/token";
 const CHOOSES: &str = "rpc.voice.write";
-/// What is asked for: to read the voice settings and hear of the voice channel, and to choose the devices. Should that not do for
-/// the list of people, because Discord does not write down which of its commands needs what, everything the pipe can do is asked
-/// for instead. And should Discord not let the app choose, reading alone is still worth it.
-pub const NARROW: &[&str] = &["rpc.voice.read", CHOOSES];
+/// What is asked for: `rpc` is what Discord grants to a personal app without special approval, covering the voice channel, the
+/// settings and choosing the devices. Discord restricts the narrower `rpc.voice.*` scopes to approved apps (`invalid_scope` on a
+/// personal app). Should `rpc` alone ever not be enough for the list of people, the voice scopes are asked alongside it.
+pub const RPC: &[&str] = &["rpc"];
 pub const BROAD: &[&str] = &["rpc", "rpc.voice.read", CHOOSES];
-pub const READING: &[&str] = &["rpc.voice.read"];
 /// Is it enough to choose the devices?
 fn chooses<'a>(mut scopes: impl Iterator<Item = &'a str>) -> bool {
     scopes.any(|s| s == CHOOSES || s == "rpc")
@@ -635,8 +634,8 @@ mod tests {
     #[test]
     fn asks_as_it_is_written_down() {
         let said = |a: Ask| -> Value { serde_json::from_slice(&a.frame(7)[8..]).unwrap() };
-        let v = said(Ask::Allow { client: "1", scopes: NARROW, challenge: &[1, 2, 3], state: "s" });
-        assert_eq!((v["cmd"].as_str(), v["args"]["scopes"][0].as_str(), v["args"]["code_challenge"].as_str()), (Some("AUTHORIZE"), Some("rpc.voice.read"), Some("AQID")));
+        let v = said(Ask::Allow { client: "1", scopes: RPC, challenge: &[1, 2, 3], state: "s" });
+        assert_eq!((v["cmd"].as_str(), v["args"]["scopes"][0].as_str(), v["args"]["code_challenge"].as_str()), (Some("AUTHORIZE"), Some("rpc"), Some("AQID")));
         // One field, and nothing beside it.
         assert_eq!(said(Ask::Take(true, "b"))["args"], json!({ "input": { "device_id": "b" } }));
         assert_eq!(said(Ask::Take(false, "default")), json!({ "cmd": "SET_VOICE_SETTINGS", "args": { "output": { "device_id": "default" } }, "nonce": "7" }));

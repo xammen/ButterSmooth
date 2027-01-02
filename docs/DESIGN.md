@@ -320,9 +320,11 @@ device changes or the panel is open.
 
 - No secret: AUTHORIZE with a PKCE challenge, and the exchange as a “Public Client”. The switch for that is tried at once by renewing the key, or it
   would only fail after a week. Discord lets the makers and testers of an app use this pipe, nobody else, so there is no app of ours for everybody.
-- It asks for `rpc.voice.read` and `rpc.voice.write`, and for `rpc` only if the list is refused without it. If Discord does not know the app as one that
-  may write, it asks for reading alone. A key from before may only read; everything goes on with it, and the right to choose is asked for in one step
-  (`Guide::more`) when somebody wants to choose a device. Once Discord has said no, nobody is led there again until the bar starts anew.
+- It asks for `rpc`, which Discord grants to an app the user made themselves and which covers reading the call and choosing devices; the narrower
+  `rpc.voice.read` and `rpc.voice.write` scopes require Discord's own approval and fail with `invalid_scope` on personal apps. Should `rpc` alone not
+  be enough for the list of people, the voice scopes are asked alongside it. A key from before may only read; everything goes on with it, and the right
+  to choose is asked for in one step (`Guide::more`) when somebody wants to choose a device. Once Discord has said no, nobody is led there again until
+  the bar starts anew.
 - **It sets one thing: the device, when somebody chooses one.** Then the arrows open Discord's own list, and Windows is left alone. Discord's documentation:
   one app at a time can change the voice settings, they are locked for other apps meanwhile, and *“Settings reset to what they were before being changed
   after the controlling app disconnects.”* Everything about it follows from that:
