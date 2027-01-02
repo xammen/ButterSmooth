@@ -390,7 +390,7 @@ impl App {
         // Its line hangs on the pointer, without the cross.
         let (st, monitor) = (&self.st, self.st.monitor);
         let drawn = self.gfx.offscreen(px(w), px(h), scale, |p| {
-            let mut ui = Ui::new(p, st, Ctx { docked: false, apps: 0, monitor, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true });
+            let mut ui = Ui::new(p, st, Ctx { docked: false, apps: 0, monitor, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false });
             views::arrivals::held(&mut ui, id);
             ui.out = Default::default();
         });

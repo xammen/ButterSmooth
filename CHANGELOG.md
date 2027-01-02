@@ -5,10 +5,120 @@ written for those who use ButterSmooth: what they will notice, in plain words.
 
 The short part comes first, in English and folded away in French, with the same scenes in both. `<!-- scene: themes -->` at the end
 of a line shows the program's own panel beside it; the words it knows are clock,
-screens, themes, clips, call, calendar, spaces, mails, alt-tab, volume and tips. Whatever
+screens, themes, clips, call, calendar, spaces, mails, alt-tab, volume, tips, toolbox, drawing, pinned and dictation. Whatever
 is under "Everything in detail" is for readers of this page only, so that is where every change goes first.
 
 What was there before, when this was still Smooth by fursonek, is in [docs/HISTORY-OF-SMOOTH.md](docs/HISTORY-OF-SMOOTH.md).
+
+## 0.3.0 · 2027-01-02
+
+<!-- lead: toolbox -->
+### A toolbox in the bar
+One click, and the tools come out beside the button. Drag over what you want to take, and the picture waits in the corner: edit it, copy it or save it.
+
+### New
+- To have the toolbox, right-click the bar, arrange the widgets and add “Tools”.
+- **Screenshots.** An area, a window or the whole screen. It is copied at once, so you can paste it right away. The ones you take with Win+Shift+S wait in the corner as well.
+- **Draw on it.** Click the picture, and the tools come out below it: pen, highlighter, arrows, shapes and text. You can still move all of it. What you blur can't be brought back once you keep the picture. <!-- scene: drawing -->
+- **Keep it on the screen.** Pin it, or put it anywhere, on any screen. It stays there while you work, and you can have several. <!-- scene: pinned -->
+- **Save it, or don't.** If you do nothing, it is saved by itself after ten seconds. With “Copy and delete” you can paste it, and there is no file in your folder.
+- **Read a text.** Drag over any text you see, even in a picture or a video, and it is copied. All of it happens on your PC.
+- **Pick a colour.** Its code is copied.
+- **Say it instead of typing it.** Click the microphone among the tools of the bar, speak, then click “Write”: the text goes where you were typing. Everything stays on your PC. <!-- scene: dictation -->
+- **Sign in from a mail.** When a mail is there to sign you in or confirm your address, a small button opens its link in one click and shows where it leads.
+- Each tool can have a key of its own. None has one until you choose it.
+- **Win+Shift+S, if you like.** With a switch in Settings → Bar these keys open the bar’s own tool instead of the one of Windows. It is off until you turn it on.
+
+### Fixed
+- The bar could close and start again by itself while a player changed song, or was paused or started. The mistake is in Windows’ own media code, so 0.2 and Smooth have it too. ButterSmooth now steps around it.
+- “Movie tonight at 8:30” is in the evening, and “Dentist wed at 3pm” is on Wednesday.
+- Type an address like “lemonde.fr” in Start, and the site opens.
+- A click on a message of Discord can lead to its chat, not only to the window.
+- The icons you pin from the notification area stay after a restart.
+- Win+Shift+S saves its file again while ButterSmooth runs.
+- Some mails, often the ones with a link to sign in, opened as an empty sheet. Their words are there now.
+- The bars next to the song move again while YouTube Music plays in a tab.
+- A message that arrives while the PC is locked is shown when you are back. Several come as one line that opens the list.
+
+<details lang="fr"><summary>En français</summary>
+
+<!-- lead: toolbox -->
+### Une boîte à outils dans la barre
+Un clic, et les outils sortent à côté du bouton. Glissez sur ce que vous voulez capturer, et l’image vous attend dans le coin : vous pouvez l’éditer, la copier ou l’enregistrer.
+
+### Nouveau
+- Pour avoir la boîte à outils, faites un clic droit sur la barre, arrangez les widgets et ajoutez « Outils ».
+- **Les captures d’écran.** Une zone, une fenêtre ou tout l’écran. La capture est copiée tout de suite, vous pouvez donc la coller aussitôt. Celles que vous faites avec Win+Maj+S vous attendent aussi dans le coin.
+- **Dessinez dessus.** Cliquez sur l’image, les outils sortent en dessous : stylo, surligneur, flèches, formes et texte. Vous pouvez encore tout déplacer. Ce que vous floutez ne peut plus être retrouvé une fois l’image gardée. <!-- scene: drawing -->
+- **Gardez-la à l’écran.** Épinglez-la, ou posez-la où vous voulez, sur n’importe quel écran. Elle y reste pendant que vous travaillez, et vous pouvez en garder plusieurs. <!-- scene: pinned -->
+- **Enregistrez-la, ou pas.** Si vous n’y touchez pas, elle s’enregistre toute seule après dix secondes. Avec « Copier et supprimer », vous pouvez la coller, et il n’y a pas de fichier dans votre dossier.
+- **Lire un texte.** Glissez sur un texte que vous voyez, même dans une image ou une vidéo, et il est copié. Tout se passe sur votre PC.
+- **Prendre une couleur.** Son code est copié.
+- **Dites-le au lieu de l’écrire.** Cliquez sur le micro parmi les outils de la barre, parlez, puis cliquez sur « Écrire » : le texte arrive là où vous étiez en train d’écrire. Tout reste sur votre PC. <!-- scene: dictation -->
+- **Connectez-vous depuis un mail.** Quand un mail sert à vous connecter ou à confirmer votre adresse, un petit bouton ouvre son lien en un clic et vous montre où il mène.
+- Chaque outil peut avoir son raccourci. Il n’y en a aucun tant que vous n’en choisissez pas.
+- **Win+Maj+S, si vous voulez.** Avec un réglage dans Réglages → Barre, ce raccourci ouvre l’outil de la barre à la place de celui de Windows. Il est désactivé tant que vous n’y touchez pas.
+
+### Corrigé
+- La barre pouvait se fermer et redémarrer toute seule quand un lecteur changeait de chanson, ou passait en pause ou en lecture. L’erreur est dans le code de Windows qui gère les lecteurs, la 0.2 et Smooth l’ont donc aussi. ButterSmooth la contourne maintenant.
+- « Film ce soir à 8h30 » arrive bien le soir, et « Écrire à mon frère » ne tombe plus un lundi.
+- Tapez une adresse comme « lemonde.fr » dans Démarrer, et le site s’ouvre.
+- Un clic sur un message de Discord peut mener à la conversation, et plus seulement à la fenêtre.
+- Les icônes que vous épinglez depuis la zone de notification restent après un redémarrage.
+- Win+Maj+S enregistre de nouveau son fichier quand ButterSmooth est ouvert.
+- Certains mails, souvent ceux qui contiennent un lien de connexion, s’ouvraient vides. Leur texte s’affiche maintenant.
+- Les petites barres à côté de la chanson bougent de nouveau quand YouTube Music joue dans un onglet.
+- Un message qui arrive pendant que le PC est verrouillé s’affiche à votre retour. S’il y en a plusieurs, une seule ligne ouvre la liste.
+
+</details>
+
+<details><summary>Everything in detail</summary>
+
+- The toolbox is off for everybody until it is added. The bar opens to the right of the button, and at the right end of the screen to its left; the button stays under your pointer. Click it again, click elsewhere or press Esc to close it.
+- While you choose, the bar shows the tools of the screenshot: area or window, whole screen, text, colour, cancel. Click a window to take it alone, even if another one covers it. Enter takes the window you were in. The bar and its panels are only in the picture if you take the whole screen.
+- The screens get dark the moment you start a screenshot, also while the PC is busy, and stand still as soon as their picture is there. What you get is the screen as it was, without the bar and without the dark.
+- Win+Shift+S can open the bar’s tool: Settings → Bar. While a game runs, or if the bar’s tool can’t open, you get the one of Windows. With the tools on your bar, “Screenshot” in Start, in Quick settings and in the menu of the bar opens the bar’s tool as well.
+- A new screenshot has three buttons: “Edit it”, “Copy and delete” and “Save”. If nobody touches it for ten seconds it is saved and leaves; the pointer on it stops that. Its cross means that you do not want it: there is no file, and it is still in the list of Win+V. A second one stands above the first.
+- “Copy and delete” deletes nothing before the picture is in the clipboard. If another program keeps that to itself, everything stays and the bar tells you.
+- Settings → Bar has the folder and a switch for saving by itself. Without it only the button saves. Without a choice it is the Screenshots folder of Windows, wherever you moved it. A picture you have not saved yet is also saved when ButterSmooth or Windows ends, if the switch is on.
+- Screenshots taken with Windows open the same way, in their full size, and before they are packed for the list, so a large one is not late. If Windows has saved the same picture already, ButterSmooth does not save it again. “Copy and delete” puts the file of Windows into the Recycle Bin, and so does keeping a blur, but only if every pixel is the same and it was made at that moment. The Snipping Tool may still hold a copy in a folder of its own, which ButterSmooth never touches. Settings → Notifications can switch this off.
+- The Snipping Tool gave up saving its file when ButterSmooth read the clipboard too early. It is given the time it needs now. Thanks to Pistoine, who found it for Smooth.
+- Screenshots stay out of the clipboard history of Windows and are not sent to your other devices, because you may still want to hide something on them. Win+V of ButterSmooth has them. The version you keep after touching up takes its place in the clipboard, in the list of Win+V and in the folder. If the first one cannot be removed from the folder, the bar tells you.
+- The tools stay right below the picture, also when you crop it, and a large picture leaves room for them. On a narrow screen they take two lines. The bar stays as it is: if you open something from it, your drawing waits on the picture.
+- If you go to another window or lock the PC while you draw, the picture goes back to where it was, with a dot on it, and your marks are there again when you click it. If you close it, you find it for an hour in the list of Win+V: “Go on drawing”.
+- Everything you draw can be taken again with the arrow at the left: move it, pull it larger, bend an arrow by its middle, give it another colour or size, or delete it. Undo and redo go through all of it. A straight stroke of the highlighter becomes straight and settles on the line of text.
+- To write, click where the words should begin. Enter begins a new line, and Esc or a click elsewhere ends the text. Click on a text to go on with it. While you write, letters are only letters.
+- Esc goes one step back at a time: first it lets go of what you are drawing or have selected, and only then it leaves the picture as it was. Enter keeps it.
+- Ctrl+Z and Ctrl+Y undo and redo, Delete removes what is selected, and Shift makes lines straight and shapes even. All of it works by mouse as well.
+- A blur can be moved and resized until you keep the picture, but it always hides what is under it, whatever you draw on top.
+- A blur looks like text made into squares, but the text is made up and what is under it is never even looked at, so nothing of what was there is in the result. A letter that the side of a blur cuts through goes as a whole. A folder that is synced to a cloud may still hold the first version there.
+- A picture on the screen can be thrown, and made larger or smaller with the wheel or its corner. Its cross or a middle click closes it, a click lets you draw on it. Pinned or moved it stays until you close it, and has one more button: “Paste into…”. Click it, then click the text field, or pull it there; Esc ends it. It stays out of the way of games and full-screen videos, and shows up in later screenshots like any window.
+- What you drew and did not keep is forgotten when you delete the picture from the list of Win+V.
+- "Copy the text" copies what can be read on it and lets you go on drawing.
+- Reading uses the text recognition of Windows. If your language is not there, the bar says so.
+- When you choose a key, the settings say what you give up with it, or that another program has it already.
+- Some windows do not allow pictures, such as films and some banks. A game in exclusive full screen cannot be taken either. In both cases the bar tells you.
+- Dictation, in the toolbox of the bar. The bar itself becomes the dictation: a wave that follows your voice, the words as they come, a cross and “Write”.
+- It understands twelve languages: the nine of ButterSmooth, and Czech, Slovak and Ukrainian. The first click says how large the files for yours are (34 to 39 MB) and fetches nothing before you say yes. The language can be changed, and the files deleted, in *Settings → General*.
+- The microphone opens only after a click, or with a key you have chosen in *Settings → Shortcuts*. There is none at the start. The same key writes the text. It closes with “Write”, with the cross, with Escape, when you go to another app, when the PC is locked, goes to sleep or somebody else signs in, and after 25 seconds without a word.
+- The text arrives in one block, however long it is, and what you have copied stays as it is. It never goes into a field for a password, nor into another window than the one you came from. If the cursor is in another field by then, or ButterSmooth can't tell, it asks before it writes. If it can't be written there, it stays on the bar with a button to copy it, and that copy is kept out of the clipboard history of Windows.
+- If the microphone is unplugged, what you have said until then is still there.
+- Adding an appointment understands this evening in every language, so an hour from 5 to 11 is in the evening then. What you pick up “at 10:30 for tonight” stays in the morning. A short name of a day only counts beside words of its own language.
+- Start opens the sites of about sixty more countries. Names of files such as “rapport.pdf” or “index.html.fr” are still files.
+- A notification can no longer open addresses of Windows that do more than show something, such as `search-ms:` and `ms-msdt:`. A click then brings the program that sent it to the front.
+- A click on a notification of a program made with Electron, such as Discord, tells the program which one it was, and the program goes there.
+- Restart no longer has Windows reopen your programs if you have that switched off in the sign-in options of Windows.
+- Programs you start from the bar get the environment variables as they are now, and not as they were when the bar was started.
+- An update never runs the command line tool of GitHub any more. It only comes from the public page of the releases.
+- Some programs give their icon in the notification area another number at every start. Their pins are kept now, also those you already have.
+- No empty icon is left on the bar after a file dialog, and a maximised Windows Terminal leaves no gap for the hidden taskbar.
+- Calendars with a small “z” behind their times are at the right hour, and those saved as Unicode text (UTF-16) can be read.
+- The mistake in Windows’ media code is met by whoever asks what a player does at the very moment it changes. ButterSmooth now asks only while Windows tells it about the change, and once for a player that was already there.
+- If Windows ends ButterSmooth, `crash.txt` now says where that happened: the names of the files of Windows it was in, and nothing out of the memory. Only you can send it.
+- Most of these fixes were first made for Smooth, by fursonek and the people who help there. Thank you!
+- Telling on your return what came while the PC was locked is an idea of Kanggod9 (Smooth). Thank you!
+
+</details>
 
 ## 0.2.0 · 2026-12-30
 

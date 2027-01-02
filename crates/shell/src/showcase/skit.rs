@@ -2,7 +2,7 @@
 //! Scenes in which more than one thing has its part: a panel and the bar, a pointer, windows. Each follows a short list of what is due
 //! when, and once that is through nothing is asked for any more. With animations off all of it is done at once, and one sees how it ends.
 use super::props::*;
-use super::*;
+use super::{tool, *};
 use crate::views::{inbox, layouts, overview};
 use smooth_compose::parts::{Frame, Hum};
 use smooth_core::config::Face;
@@ -34,8 +34,10 @@ enum Beat {
     Menu,
     Point,
     Face,
+    Tool(tool::Beat),
 }
 enum Cast {
+    Tool(Box<tool::Tool>),
     Mails { panel: Box<Surface>, strip: Strip, user: String, sorts: Vec<(u32, Kind)>, away: Vec<smooth_core::letter::Head>, birds: Vec<(u32, Layer)> },
     Tabs(Box<Tabs>),
     Volume { strip: Strip, hand: Thing, mouse: Mouse, hum: Hum, _veil: Layer },
@@ -90,7 +92,7 @@ fn script(sight: Sight) -> Vec<(u64, Beat)> {
             v
         }
         Sight::Tips => vec![(1300, Beat::Tip), (3000, Beat::Comes), (3830, Beat::Menu), (4500, Beat::Point), (5350, Beat::Face)],
-        _ => vec![],
+        s => tool::script(s).into_iter().map(|(t, b)| (t, Beat::Tool(b))).collect(),
     };
     v.sort_by_key(|b| b.0);
     v
@@ -117,6 +119,7 @@ fn frame(st: &mut State, cx: &Cx, sight: Sight, room: Rect) -> (f32, (f32, f32))
             st.switch.insert(1, one);
             fits(&[all, less], room)
         }
+        s if s.tools() => return tool::frame(cx, s, room),
         // The clock beside the calendar, as on any screen that is not a very small one.
         _ => {
             let (w, h) = crate::views::size(st, &cx.gfx.shared, Ctx { w: LARGE.0, h: LARGE.1, ..cx.ctx }, &What::Home);
@@ -175,7 +178,7 @@ pub fn made(st: &State, sight: Sight, sign: impl Fn(Pane) -> Option<std::rc::Rc<
             s.closing.lifted = true;
         }
         Sight::Tips => s.cfg.home.face = Face::Dial,
-        _ => {}
+        _ => tool::made(&mut s, sight),
     }
     s
 }
@@ -225,6 +228,11 @@ impl Skit {
                 all.InsertAtTop(&d.root)?;
                 Cast::Tabs(Box::new(Tabs::new(cx, &d, &slide.visual, outside, signs)?))
             }
+            s if s.tools() => {
+                off = (0.0, 0.0);
+                all.InsertAtTop(&d.root)?;
+                Cast::Tool(Box::new(tool::Tool::new(cx, &mut d, &slide.visual, s)?))
+            }
             _ => {
                 let size = d.size(cx, &What::Home);
                 let at = rect(((d.ctx.w - size.0) / 2.0).round(), ((d.ctx.h - size.1) / 2.0).round(), size.0, size.1);
@@ -258,6 +266,7 @@ impl Skit {
             Cast::Mails { panel, strip, .. } => [panel.tick(now), strip.tick(now)],
             Cast::Volume { strip, .. } => [strip.tick(now), None],
             Cast::Tabs(t) => [t.panel.tick(now), None],
+            Cast::Tool(t) => [t.tick(now), None],
             Cast::Tips { panel, menu, .. } => [panel.tick(now), menu.as_mut().and_then(|m| m.tick(now))],
         };
         self.old.iter().map(|o| o.1).chain(more.into_iter().flatten()).min()
@@ -302,6 +311,7 @@ impl Skit {
                 sings(strip, hum)
             }
             Cast::Tabs(t) => t.lay(cx, d, None),
+            Cast::Tool(t) => t.paint(cx, d, news),
             Cast::Tips { panel, .. } => {
                 let r = panel.rect;
                 full(panel, &d.cx(cx), &What::Home, r, news, on)
@@ -387,6 +397,8 @@ impl Skit {
                 full(panel, &d.cx(cx), &What::Mail, r, topic::NOTES | topic::LISTS | topic::VIEW, on)?;
                 strip.refresh(cx, d, topic::PILL, cx.motion.room())
             }
+
+            (Cast::Tool(t), Beat::Tool(b)) => t.beat(cx, d, b, still),
 
             (Cast::Tabs(t), Beat::Comes) => {
                 let to = t.target(d, 1).unwrap_or_default();
@@ -599,7 +611,7 @@ mod tests {
     /// Each scene is through before the next one comes, with time to look at how it ends.
     #[test]
     fn there_is_time_for_all_of_it() {
-        for s in [Sight::Mails, Sight::Tabs, Sight::Volume, Sight::Tips] {
+        for s in [Sight::Mails, Sight::Tabs, Sight::Volume, Sight::Tips, Sight::Shot, Sight::Sketch, Sight::Pinned, Sight::Dictation] {
             let last = script(s).last().unwrap().0;
             assert!(last + 900 < s.stays().as_millis() as u64, "{s:?}: {last}");
         }

@@ -413,6 +413,11 @@ Nothing polls: `Pick::due` says when to look again, and it is empty as soon as n
 icon beside the left zone of the wide music (`Zone::Other`) and in the menu. A click there changes only what is shown and controlled; both go on
 playing, and "Pause ..." in the menu is a line of its own. The compact and the normal size have only the menu, since the wheel is the volume.
 
+**What a player says is only read inside of its own events** (`platform/media/kept.rs`). `Windows.Media.MediaControl.dll` frees what `GetPlaybackInfo` and
+`GetTimelineProperties` hand out while another thread may be asking for it, and then Windows ends the program with 0xC0000374. The events of one player come one after the other, and
+nothing is replaced while one of them runs. So the values are copied there, and everybody else reads the copy. Only a player that was there before us is asked once. `media/race.rs` puts a
+made-up player behind the real session of that file, in a process of its own; asked in the old way it ended in a fraction of a second.
+
 **YouTube Music is a player of its own** (`core/stage.rs`, `platform/media.rs`, `shell/tube.rs`). A browser has one session for all that is in it, and Chromium
 gives it to the page that began last (`ActiveMediaSessionController`, `AudioFocusManager`). So a video on another site took the title, the picture, the line and
 the buttons away from the music, and "pause" paused the video. From 1.2 on the extension says `play` for its tab: song, whether it plays, where it is and what can
@@ -850,7 +855,7 @@ confirm. Left and right choose, Enter goes on, one can go back, and Escape or "S
 before Windows has said that nothing plays, so it never comes and goes with the start of the program. `some_music_is_put_on` films it.
 
 To see all of this on a real desktop beside the copy one uses, `SMOOTH_GUEST=1` together with a new `SMOOTH_HOME` makes it a guest: nothing is written to the registry, secrets
-are only kept as long as it runs, those that are there are neither found nor deleted, and nothing is read of what other programs know about their accounts (`util::guest`).
+are only kept as long as it runs, those that are there are neither found nor deleted, and nothing is read of what other programs know about their accounts (`util::guest`). It neither reads nor changes the clipboard, and its screenshots are of a made-up screen.
 
 **A download is asked first whether to install it** (`Moment::Install`, only when none is installed: `install::adrift`). That is the clear way, "Just try it" the quiet one. The installed
 copy goes on at the same step, which `tour.json` tells it. Whoever only tries it is asked once more, three days later, in the place of the music (`Ask::Install`): `general.install_asks`
@@ -955,6 +960,52 @@ from the Store sits in a frame of somebody else, and a console says it belongs t
 - A window of a program that runs as administrator cannot be told to change. That is said, with the keys that do it.
 - How an input method writes (あ or A) has to be asked of the other window. That waits 100 ms at most, and only happens for languages that have such a thing.
 - Two input methods of one language, such as Pinyin and Wubi, have the same number for all programs but themselves, so they are one line in the list.
+
+## Dictation
+
+The bar turns into it (`Guise`), so there is no window above it and the keyboard stays where it is. It is one of the tools of the toolbox.
+
+- **Nothing of it exists before the click.** The microphone, the engine, its threads and the timers are made by the click on the microphone, or by the key somebody has chosen for it. The microphone closes with “Write”, the cross,
+  Escape, a locked session, one that goes to another screen or another person or ends, sleep, a dark screen, a game, another program in front, 12 seconds in which nothing was said at all, 25 after the last word, or 15 minutes. The
+  engine is kept for 60 seconds, for whoever goes on dictating, and then its memory is given back.
+- **The thread that has the microphone keeps the time itself** (`dictate::listen`). Whether the engine is stuck or the bar does not answer, the limits hold. It asks whether anybody still wants it before it opens the microphone, and
+  again right before that begins to hear. Quitting and making way for an update close it before anything else.
+- **At most thirty seconds wait for the engine.** A computer that is further behind stops listening and says so, and what was heard until then is still turned into text.
+- **Three threads while it listens.** One takes the sound from Windows (`platform/mic.rs`, WASAPI, the default microphone, made into 16 kHz), one lets the engine think
+  (`platform/dictate.rs`), and ours draws. The sound goes from one to the next in memory and is nowhere else. No text is written into a log or a file.
+- **What the engine says** comes as three kinds of words: those that will not change, those that take the place of others, and those it is not sure of (`core/dictation.rs`).
+  `core/dictation/letters.rs` compares the new text with the old one, first by words and then by letters. If a word is close enough, only the wrong letters melt and the right ones glide.
+- **A letter is a picture of its own** (`compose/letters.rs`), with a sharp one and a few blurred ones that are painted once and used again. Its way, its brightness and its blur are movements of the
+  compositor, so nothing is painted while they run. Only a change of the text costs us something.
+- **The wave** (`compose/voice.rs`) is given the loudness of the voice, and the compositor moves its bars.
+- **The words of computers.** The engine gets 25 English words that people say in every language, with a push of 2.0. With 3.0 it found two more of 26, but also heard one nobody had said.
+- **The text comes in one block** (`platform/landing.rs`). A plain field of Windows takes it directly (`EM_REPLACESEL`, one step to undo). Everywhere else the clipboard is lent for a moment (`clipboard/lend.rs`): the text is only
+  promised there, with the marks that keep it out of every history, so Windows asks us for it when the program it is meant for pastes. Another program with a window that asks before that gets nothing. A reader without a window, or one that comes
+  after the program has taken the text, can see it for that moment, as with anything that is copied. What was there before is back 0.4 seconds later, unless somebody has copied something new since. If it could not be put back whole (cells of
+  Excel, files that are still in an attachment, handles only their program knows, more than 128 MB) or its program does not answer, the clipboard is left alone and the text is typed.
+- **Keys that wait in a program that hangs** must not find what was copied before. So the text is only typed after a second without an answer if the window has certainly gone through its keys: it answers at once, five times in a row.
+  A window of a browser, or of a program made like one, answers while the page in it hangs, so it never counts as certain. If it isn’t certain after four seconds, nothing is typed, the text stays on the bar with a button to copy it, and the
+  promise stays for up to 30 seconds: keys that arrive late get the text. For that long, whoever pastes elsewhere gets nothing, unless they copy something new. What remains: a program that wakes up later than that, or after ours has ended,
+  pastes what is there then; one that answers while it waits for something else looks as if it were done; and if ours is killed in this time, what was copied before is lost.
+- **What was copied is owed.** Everything is made anew before the clipboard is emptied, and if Windows refuses, it is tried again with pauses for as long as nobody has copied something else. The promise lasts a second if no keys follow. At the end of
+  the program it goes back first; after the bar is gone the program waits up to eight seconds for it, four if another copy follows, and within the five seconds of Windows when that shuts down.
+- **Between the last look and the keys** the focus can still move to another field of the same program, even one for a password: Windows has no way to look and paste in one step.
+- **Terminals and what is written.** Terminals have keys of their own for it. What comes back is marked as old news, so no history has it twice. The field is asked first: a password, a window of an administrator or a window that is gone get nothing, and the text
+  stays on the bar with a button to copy it. If another window is in front by then, the one the dictation began in is brought back first. The engine makes no paragraphs, and Enter would send a message in a chat, so
+  a new line is a space.
+- **The field is remembered, not only the window** (`landing::Target::remember`, `core::dictation::Place`). At the click the field says which one it is: its number in UI Automation, its name, the title of the window and the address of the
+  page. All of that is compared before the text is typed, and once more right before the keys, with nothing in between that waits. Only an answer within 150 ms of the click, with the same title and the same field twice, counts as the field of the click; what
+  comes later may be of somewhere else. What could not be read is not the same as what is not there, and equals nothing. If anything is different, or nobody can tell, nothing is typed, the bar says so, and a second click writes
+  where the cursor is then. A page that throws its field away and makes the same one anew looks exactly like another conversation, so it costs that click too. In a chat that shows nothing of whom one writes to in any of the four, and
+  keeps the field, a change is not noticed.
+- **One text, one way.** While it is written, another click or key press begins nothing. The cross calls it back until the moment the keys are sent. If Windows takes only a part of it, only the rest stays on the bar.
+- **Nobody listens where nobody can see it.** Whatever takes the bar from a dictation ends it (`App::turn_into`), and other tools wait until it is done.
+- **The text goes when it is done.** Once it is typed, copied or dropped, nothing of ours keeps it, not even the sizes of texts that were measured to draw it. “Copied” is only said once
+  the clipboard has it, and Windows is asked not to keep it in its history, which may send it to other computers.
+- **Escape is ours only while the bar listens.** Then the hook of the keys keeps it; at any other time it is not even looked at.
+- **The files of the engine** (`shell/dictation/fetch.rs`) have one address, one size and one SHA-256 each, packed and unpacked, all in the program. They come over a line that can break: what is there stays, and
+  the next time goes on from there. They get their name only when they are whole and right. Their sum is looked at again each time the engine comes from the disk; if it is another one, the bar offers to fetch them again.
+- **The engine itself** is in `vendor/tinyasr`, not a letter changed. Its page says which revision, and how to check that.
 
 ## Leaving the computer
 
@@ -1160,14 +1211,142 @@ for the oldest, and none if there is nothing to forget.
 **Who uses the camera** is asked of the camera system itself (`privacy::Eyes`). The list Windows keeps in the registry can hold an entry for days that was never closed, and the
 icon stayed with it. The list is only used where the camera system does not answer.
 
-A picture counts as a screenshot if it comes from a program that takes them, or right after the keys for one. It then flies from
-the pointer to its place beside the clock. While the editor of the Snipping Tool is in front, each stroke copies the picture again;
+A picture counts as a screenshot if it comes from a program that takes them, or right after the keys for one. It then floats like one
+of our own (see *What becomes of a new one*). The Snipping Tool gives up saving its file if somebody opens the clipboard while it is still working on it, so nothing of ours
+does before the number of the clipboard has rested for 0.3 s, 2 s at most (`clipboard::settle`; a dictation and a gift wait for that in `left_alone`). Only a login code does not wait. While the editor of the Snipping Tool is in front, each stroke copies the picture again;
 only the last version is worth keeping, so it replaces the one before.
 
 Windows runs a drag in a loop of its own until the button is let go. That loop has a thread for itself (`shell/take.rs`), which borrows the state of the
 mouse from ours, or the bar would stand still for as long. Only copying is offered, so no program can take the file out of the list.
 The picture on the pointer is ours: Windows draws one only over programs that ask for it, and none on the way there. It leans back from the way it
-goes, and a screenshot that nobody took flies back into the bar.
+goes.
+
+## The toolbox
+
+One button in the bar (`shell/toolbox.rs`, `views/toolbox.rs`), and `Tool::ALL` is what is in it, in that order. A tool is there when it works. The next one goes to the end of that
+list, with a sign, a name and what `use_tool` does; the width of the bar, the order for the keyboard and the row in the settings follow from the list.
+
+**What is before the button does not move.** The layout is made without the tools first (`layout.rs`), and then only what lies behind the button gives way. In the right zone there is no room behind it, so
+the tools come out before the button, and that stays as well. `toolbox_film.rs` compares every picture of the film with the first one: beside the button not one byte may differ.
+
+**The bar turns into a tool** and back (`State::guise`, `Slot::Guise`, `App::turn_into`). A guise is a page like any other with a glass of its own; the widgets go while it comes. It knows nothing about screenshots: a new face is
+one more `Guise` and what it draws.
+
+**The tools for drawing are the one guise that is not in the bar** (`Guise::is_below`). They are the same page in the same slot, so the keys, the names for screen readers and the clicks are those of any guise, but they lie right below the picture on a plate that is always dark (`Ctx::night`), and the bar stays a bar.
+`lies` in `shoot.rs` places the picture and the tools as one thing, with room below for what a tool is called; `State::shoot.lies` says how much of the picture can be seen, and `layout::below` follows that. Where the tools would have to be closer together than `CLOSE` they take two lines.
+Whatever opens from the bar or with a key puts the picture away first, with all that was drawn (`App::drawing_waits`), and nothing opens by itself under the pointer. A menu, the music or the volume leave it alone.
+
+### A screenshot
+
+`shell/shoot.rs` is the order of things, `shoot/sheet.rs` one window over each screen, `compose/curtain.rs` what lies on it, `platform/screen.rs` takes the picture and `core/capture.rs` does all that is only arithmetic.
+
+The screens are taken first and shown after, each by a thread of its own, so what is under the pointer is what was there at the click. Our windows are left out with `WDA_EXCLUDEFROMCAPTURE` for that moment, and the
+strip of the bar is taken once more for whoever wants all of the screen. One that forbids pictures, and a game in exclusive full screen, are said in words: black is no answer.
+
+**A window alone has nothing of another one on it.** Where nothing lies over it the photograph of the screen has it. Everywhere else its program is asked to draw it (`screen::alone`), and a click waits for that. If there is no answer after 300 ms the bar says so and
+nothing is taken. Small helpers and layers that let clicks through count as covers too, though nobody can choose them (`Pane::small`). The windows are listed before the photograph and once more after it, and only what lies free and in the same place both times is cut from it (`capture::seen_whole`). A program that hangs keeps its thread and one bitmap, so there is only ever one of those (`screen::Turn`).
+The text is read as soon as the screen stands still and somebody is choosing a text, so it is there when the button is let go.
+
+**What was hidden is not in the picture any more.** A cover looks like text that was made into squares, but the text is made up. `capture::rests_of` and then `capture::cover_some` are the only way in, and everything in `capture/squares.rs` sees the picture through `Eye`, which has no pixel for a place under any cover or beyond the crop.
+What is seen around a cover says what colour the page is, where its lines lie, how tall and how dark they are; the letters come from a number that belongs to the cover (`Cover::seed`). Where nobody has written anything nothing is made up, and on a photo the edges run into each other. A letter that is cut by the side of a cover goes as a whole. Its rest is found first and all by itself (`rests_of`), and from then on it is as hidden as what is under the cover, for every cover there is.
+The highlighter takes its brightness from what is covered already and from nothing that is cut off (`Light`), and is painted again if any of that changes within its reach (`Light::reach`). It does not go along covered lines either. Where the lines that can be seen lie was read from the picture before anything was covered, though, so what is hidden may have moved one of those by a hair (`read_drawn`).
+The letters and the squares lie still on the picture while a cover is moved over them, and nothing depends on how it got there: what is seen on the screen, after a step back or in the file is the same. Tests put noise and plain colours under covers of all kinds, move them, pull them larger, take that back, draw over them with everything there is, and compare every byte. `sketch/hidden.rs` makes up what somebody does and pictures for it, as long as one lets it.
+The cover is baked in when it is kept, and what is kept in memory for the next time is the baked one.
+
+Every copy of a screenshot, touched up or not, carries the marks that keep it out of the history of Windows, out of its cloud and out of other lists (`clipboard::write_picture`, `write_shot`): nothing could be taken back from there if somebody covers something later. Our own list gets it directly and can clean it. When a touched-up one is kept, it takes the place of the one before.
+
+- **In the file** (`shoot/file.rs`): only in one that is ours, by its number on the disk and every byte in it, and never through a link, nor if it has a second name or the disk cannot say which file it is. The new one is written whole beside it, the old one steps aside, the new one gets its name, and only then the old one is marked to go, overwritten with zeros and
+  deleted. Until it has its name the new one is marked to go when it is closed, so a full disk or a killed program leaves no half of a file. If the original cannot be removed, or cannot get its name back, it is not lost sight of: the bar says so, and keeping the picture once more tries again where it is now (`Filed::left`).
+- **In the list** (`Stash::banish`): one that was kept becomes the covered one where it is. One that was deleted a moment ago cannot be brought back. That holds with the list switched off, and when the covered one could not be stored. Its file goes, or is written down to go later if another program has it open.
+- Each version has a number (`Trail`), and what is heard of an older one changes nothing any more.
+
+What a cloud has fetched meanwhile, or an SSD keeps in cells nobody can address, is out of reach. So is the original if the program or the computer stops after it has stepped aside and before it is marked to go: then it stays there with a `~` in its name. It may be all there is of the picture, so nobody deletes it later.
+
+**What is seen is what is kept.** Everything that gives the picture away first puts down what the hand is still drawing (`lift_pen`). Lines of text that are found while the hand is down count from the next stroke on, so a cover never becomes another one than was seen.
+A text read from the picture is only copied if the picture is still the same since, down to every letter and every step of the hand, and was not put away (`drop_text`, called from `show_drawn`).
+
+#### What becomes of a new one
+
+It floats at once (`shoot/floats.rs`): it glides to the corner of its screen above the bar, and says in a row of buttons what can be done with it. Those that nobody has moved stand over one another there, the newest at the bottom (`floats_park`). **It is no file yet.** In the clipboard and our list it is.
+
+- **Nobody touches it**: after 10 s it is saved and goes. There is one timer for all of them (`float_clock`, `Due::Leaves`), and none while one is pinned, under the pointer, drawn on, or could not be saved.
+- **Pinned or carried** it stays; both are the same state, so the pin always says what is so. Its buttons come with the pointer then.
+- **Its cross** means that nobody wants it: no file is made.
+- **Copy and delete** (`Fate::Goes`): the version that is seen goes into the clipboard, and only once it is there its file goes. Its entry of the list is the one that copy makes.
+- **The program or Windows ends**: `save_shots` begins with all that is no file yet before anything else ends, and `shots_saved` waits for that for a while, never for ever.
+
+**A screenshot of Windows** comes with all its pixels from the thread that reads the clipboard (`App::snipped`). Windows saves some of them itself (`shoot/theirs.rs`): one counts as that picture only if it is a PNG in the chosen folder, was made between 10 s before and 5 s after, and every pixel is the same. Then ours is not written, and *Copy and delete* or a cover that is kept puts
+it into the Recycle Bin. With two that look the same nobody knows which one was meant, so both stay. The folder of the Snipping Tool's own package is never touched, so a copy may be left there.
+
+#### Carrying it over the screens
+
+It stays wherever it is let go, on any screen, and is only ever moved by that. **A program gets it by "Paste into…" and in no other way**: pulled there, or with a click on the button and another on the field. Between those two clicks nothing is held down, so a thread asks Windows where the pointer is and whether a button is down (`giving::Stroll`), without a hook and only for that long; a game ends it. Only a text
+field takes it: the field under the pointer is asked for on a thread of its own (`platform/giving.rs`), it gets a line around it, and letting go puts the picture into the clipboard and presses Ctrl+V there. Nobody drops a file on a page by accident.
+Only an answer about the very place it was let go counts, to this time and no earlier one. It is waited for up to 0.4 s, and no answer is no field. The keys are pressed only if that field certainly has the keyboard, its window is in front, nobody holds a key down, and the clipboard still has the number it got with our picture, asked in this order, as the first may take long
+(`giving::Sure`). Between that last question and the program reading the clipboard another one could still change it; Windows has nothing against that.
+
+**One place says what follows from where it is.** `float_follows` is where everything ends that moved a picture, changed its size or let go of it: on which screens it is seen (`float_reaches`, also with every move of its corner), where it takes clicks (`float_clicks`, never beyond what is seen), what it lies on and in how many pixels.
+Nobody else sets the region of its window. What goes with the pointer is made before anything is changed, and a window that could not be made is tried again every second.
+
+**What is covered stays covered.** Which copies there are of a picture (`Trail`) is known for as long as anybody can still take it up, floating or waiting, and not only for the last one (`look_at_trails`). Each picture has a token for how it looks (`Taken::look`) that goes with it wherever it is, and that ends when something else is kept on it. Pixels, copies, gifts and copies from the list that were begun with one that has ended are dropped; the clipboard is open when that is asked, so what takes their place comes after them.
+A picture whose new pixels cannot be painted is not seen until they are (`Float::blank`).
+
+**One window for each screen, and none of them moves.** Each is as large as its screen, clicks go through it, and it is there only while a picture touches that screen; all of them while one is in the hand. In each hangs the same picture (`compose/float.rs`), so it goes from one
+screen to the next without a jump, each at its own rate. What takes the clicks is a small window that is never painted, with the shape of the picture and, under the pointer, of its buttons. None of them ever has the keyboard, so Escape is only listened for while something is in the hand.
+In the hand it lies over the bar. At rest it lies under it, and it slides off if that would hide it.
+
+**Its size is in units.** On a screen with other units it grows or shrinks around the hand. Its pixels are made smaller on a thread (`afloat::smaller`), to exactly as many as are shown; until then the compositor stretches the ones before.
+
+**At rest there is nothing but what is seen**: no timer, no painting, the shown pixels and the packed picture. The buttons, the deeper shadow, the windows of the other screens and the unpacked pixels go once it has arrived (`floats_rest`). `what_they_cost` measures all that.
+The windows and shadows for the other screens are made from the press on, one at a time (`float_ready`), so neither the first move nor a border costs a picture.
+
+**Out of the way.** On a screen with something full screen it is hidden, at once for a game, and it takes no clicks there. If a screen goes, it comes to the nearest one left; if one changes, it is in the same place of it. It is a window like others on a later screenshot, but no window that can be chosen, and it covers none.
+
+**What is drawn is not lost by closing it.** With marks nobody has kept it becomes a draft in our list; if it is not in that list, it stays and says why. There can be several drafts, and one goes
+with its entry of the list, though not while that can still be brought back.
+
+A click opens the editor on the screen it is on, and so does its button.
+
+They end with the program: after a restart or an update they are not there again, but in the folder and the list as always.
+
+#### Drawing on it
+
+`core/sketch.rs` has all of it and knows no window: `Sketch` is a list of things, `History` the sketches before and after, `Desk` what the hand is at. `shoot/drawing.rs` brings the pointer, the keys and the letters to it, and `shapes/ink.rs` makes outlines from what a hand does.
+
+**One painter for the screen and the file.** `Board` fills outlines with the share of each pixel they cover (`shapes/fill.rs`). The screen gets the parts that are new, and what is kept is made once more from the picture itself (`Desk::kept`), so nothing the screen showed for a moment is in it. A test holds both together byte by byte.
+Always in this order, whatever was drawn first: the picture, the covers, the highlighter, and then all else in the order it came. So a cover never hides a drawing, and the highlighter only ever sees what is covered already.
+
+**It follows the hand.** While a line is drawn every message of the mouse counts, each with its time (`win::steps`), but there is one picture for each beat of the compositor (`App::ask_beat`). A long line is cut into pieces, and only the last ones are painted again. When nothing moves nothing is painted.
+A surface that is begun several times in one picture waits about 3 ms for the graphics card each time. So the parts go into a copy on the card first, and the surface is begun once (`Layer::patch`). Of a cover only one pixel for each square goes there, and the card makes them as large as they are (`Mosaic`). In memory the pixels of a cover are only painted when something is drawn on it or somebody asks for all of them (`Board::owed`).
+`how_fast_it_follows_the_hand` measures it on a made-up 4K screen; large covers are what costs most there, and that is mostly looking at what is around them.
+
+**Nothing leaves that was not shown.** If an upload fails or there are no letters to be had, `Drawn::behind` says since when. It is tried again with every beat, all of the picture and not only what was new, and until it works nothing is kept or copied. After two seconds, or if somebody wants the picture before that and one more try fails, or if the graphics device was lost, it goes back to the bar as a draft and that is said (`App::give_up_shots`).
+A text on its way into the clipboard is called back by whatever takes its place (`App::copies`).
+
+**Bounds.** A stroke that is made larger or smaller is always worked out from what the hand drew, with 20,000 places at most. 200 steps can be taken back, fewer if they hold more than 64 MB. Words that would take more room than any picture has are not taken.
+
+**Words** are typed into a field like any other (`Field::Caption`), so accents, input methods and the emoji panel come by the same way. The letters are painted by the same code as those of the bar, with a thin edge that is dark around yellow and white and white around the rest: it hardly shows where it is not needed. As long as somebody writes no letter is a shortcut.
+A line that was read on the picture only pulls the highlighter. A cover is a plain rectangle whose edges can be moved.
+
+**Escape goes back one step**: what is in the hand or being written, then what is selected, and only then all of it. Somebody who has just drawn something has it selected, so one key too many does not cost the drawing.
+
+**A small screen** has room for all of it: in the bar buttons and colours move closer together (`guise::snug`), below a picture they take two lines, nothing goes into a menu. A test goes through every language.
+
+**Nothing takes the place of a choice.** `App::tell` waits while somebody chooses or draws, or another tool has the bar. `look_at_shots` runs after each turn: a screen that still stands still though nobody chooses or draws is let go. Whoever locks the computer, sends it to sleep, leaves the session or
+goes to another window while they draw loses nothing: the picture goes back to the bar as it was last kept, the marks wait with it, a dot on it says so, and a click brings both back. After five minutes it leaves the bar, and for the rest of an hour "Go on drawing" on the picture in our list does the same (only if it is in that list: with the list off the marks go with it). Nothing is copied or saved by that, because nobody has said that it is finished.
+
+What was read is known until the bar has said it, and then not any more, with the sizes of its letters (`Shared::forget_texts`). That something is copied is said when it is.
+
+The picture flies as several sizes on top of each other, each half as large, which take over from one another: a large picture that the compositor makes tiny by itself flickers. Everything of the screens is given back when the sheets have faded;
+what stays is one packed picture, for as long as it is in the bar. `a_picture_leaves_nothing_behind` measures that.
+
+**It leaves by itself** (`App::wind`, `App::shelved`): 25 s after a capture nobody touched, 6 s after "Keep", five minutes with marks that wait or an original that is still in the folder. The pointer on it or its editor stops the clock, and leaving it begins a shorter one. A cross on it and the wheel button send it away at once. The file, the clipboard and the list stay as they are.
+It does not go before it is known what became of the original, and it comes back when that has to be told.
+
+**Keys** are `RegisterHotKey`, one for each tool that has one, and none otherwise. The hook has nothing to do with them. While one is being chosen all are given back, or the one that is taken could not be pressed.
+
+**Trying it.** A test, a check (`SMOOTH_TEST`), a guest and a program on a stage (`util::tries_out`) get a made-up screen, a clipboard that is a list in memory and a folder among their own data. The name of the test program does not matter. A test on a window station of its own has the clipboard of that. `toolbox_live.rs` goes through all of it, `shoot_film.rs` writes a film and the pictures of every state.
+A program under test does not listen to the notifications of the PC either (`Run::reads_notes`).
 
 ## Login codes
 
@@ -1202,6 +1381,16 @@ A real push exists only in the Gmail API (`users.watch` with Pub/Sub). It needs 
 
 **Copied by itself** (`alerts.copy_codes`, off). Only a fresh code, never while the PC is locked. What is in the clipboard is read into the list before it is replaced, so it is one step away.
 A code that was sent earlier but arrives later does not replace a newer one. The chip says "Copied" and leaves after 12 s, as nobody has to do anything with it any more.
+
+**Links for one click** (`core/pass.rs`). "Sign in now" and "Confirm my address" get a button where a code would stand, for as long, by the same switch, and a click opens the browser.
+- The subject or the words of the mail have to speak of it, and the words of the link as well. What is about orders, offers, appointments, invitations, new sign-ins, threats or passwords has none, and neither has a
+  mail that can be unsubscribed from, that is long, or that has two such links. A link to sign in also needs a word about how long it is good, or that nobody has to have asked for it. In a mail with a code the code goes first.
+- A link for a new password never has a button. It is what phishing imitates most, and nobody is in a hurry for it.
+- Only `https`, a house with a plain name, and something in the link nobody can guess. It belongs to the sender, by their address or the name they go by, or to one of the few that carry mails for others (`CARRIERS`).
+  Such a one is shown as it is, `…ct.sendgrid.net`, and not hidden: we do not know where it goes on to. Every other house gets no button. If the server of the mailbox says `dmarc=fail` there is none either.
+- Who wrote and where it leads are always there, in every size. A long name of a house loses its beginning, as its end says whose it is.
+- Nothing ever goes there by itself, as most are good once. After the click it leaves like a code that was copied, and that mail offers nothing any more. Notifications offer none: they do not say where their words lead.
+- The link is in no act, no `Debug`, no log, no file and no clipboard. What was offered is remembered as a number with a salt. While somebody records the screen it is not there at all, since the browser would show it whole.
 
 **The clock.** With an empty `start.log` in the data folder, each code leaves a line there: when the server had it, how much later it was heard of here, by which way, and when it was painted. A second line with
 "the same" tells how late the other way was: "IDLE" is the line that listens, "NOOP" and "STATUS" are the questions. The first number is by two clocks and in full seconds. Only times and the way are written.
@@ -2017,6 +2206,12 @@ Windows, nothing is changed by us, and nothing has to be given back when ButterS
 
 **The list** (`shell/notes.rs`, `views/notes.rs`). Two or more of one app stand together under its name, three of them at first; an app with one looks as it always did.
 Muting is by app: nothing of it is shown beside the clock or counted, but all of it is still in the list. The way back stands at the foot of the panel, beside the clock and under Ctrl+Z, and later in the settings.
+
+**While the PC is locked** (`shell/missed.rs`) nothing of a program is put beside the clock; only the numbers of what would have been are kept. About a second after unlocking,
+once the bar can be seen, one is shown as always and several as one line that opens the list. What has left the list by then, was seen in it or is of a muted app does not count; in a quiet time,
+a game or full screen nothing is said, then or later. A login code keeps its own rules and is never counted. A bar that starts behind the
+lock screen asks Windows once whether it is there (`win::locked_now`).
+
 The menu of one opens with a right click, the menu key or Shift+F10; Delete dismisses.
 
 `cargo run -p smooth-platform --example sending` sends one from a sender of its own, clicks it and cleans up. `--example resting` measures what reading costs while nothing comes.
@@ -2257,6 +2452,8 @@ could be taken out of it, no server, and nothing that is sent behind anybody's b
 **After a crash.** The hook writes `crash.txt` for every panic, also of a thread the program does without. Only an `ended:` in its last line makes it the end of
 the program: `main` adds it, or the guard, which also notes when Windows ended it. Twenty seconds after the next start it is asked about in the place of the music, once and
 never again for the same place in the same version (`report.json`), which is written down before the question comes. Nobody is asked in a game, over a film, or when they are away.
+A broken heap or a bad address is no panic. `platform/fall.rs` writes down the places the thread was in, as `ntdll.dll+0x1a2b`: a file of Windows or the program itself by its name, any
+other as `other`, and nothing out of the memory. It asks for no memory and for no lock, as another thread may hold them and never let go.
 
 ## Files
 
@@ -2272,6 +2469,7 @@ In `%LOCALAPPDATA%\ButterSmooth` (or the folder in `SMOOTH_HOME`):
 | `windows-settings.json` | the settings of Windows and their words. Windows takes seconds to list them, so they are read again only when its list or language changes |
 | `stash` | the pictures that were copied, each with a small one for the list: encrypted for this account |
 | `lent` | copies of them that another program was given by dragging, drawing or showing in the folder. They go after a day |
+| `dictation` | the files for dictation, there only if somebody said yes to them; the settings can delete them. Never a sound and never a text |
 | `emoji.json`, `emoji` | the emojis used last and the skin tone, and pictures of all of them, 4 MB for each scale of a screen. The folder can be deleted at any time |
 | `resume.bin`, `spaces.bin` | what was open and where, and the workspaces: encrypted for this account |
 | `chat` | the conversations with the assistants and their pictures: encrypted for this account; `models.json` says which models there were, `account` is the sign-in to ChatGPT |
@@ -2285,7 +2483,7 @@ In `%LOCALAPPDATA%\ButterSmooth` (or the folder in `SMOOTH_HOME`):
 | `timer.json`, `awake.json` | there only during an update: the timer that was running, and how long the screen is still kept on |
 | `update.json` | which version ran last, and which one you have been told about |
 | `claude.json` | the last plan limits Claude Code reported |
-| `crash.txt` | the last panic, if there was one; a report of a bug takes its place and its kind from it, and only you can send that |
+| `crash.txt` | the last panic, or where the program was when Windows ended it; a report of a bug takes its place and its kind from it, and only you can send that |
 | `report.json` | which crashes you were already asked about |
 
 Every file is written next to the old one and then swapped in, so a power cut leaves either the old or the new version.
@@ -2338,7 +2536,7 @@ for that one file, and AES-256-GCM the rest: 2.5 ms. With the small picture besi
 
 - `ButterSmooth --try` starts beside the taskbar and takes no keys.
 - `ButterSmooth --render <view> out.png [light] [pl] [scale=1.5] [wall=picture.jpg] [icons=22]` paints one view with made-up data and no window: `bar`, `home`,
-  `month`, `notes`, `start`, `day-folder` (also `card`, `name`, `onto`, `into`, `gap`, `offer`, after `many`; `day-plain-folder` in the plain Start), `search`, `clips`, `clips-pictures`, `secrets` (made-up passwords; also `at2`, `pointing`, `closer`, `seen`, `search`, `menu`), `clips-many` (also `picked`, `deleted`, `search`, `pictures`, `pointing`, `closer`, `at30`, `w960-h1600`), `clips-widget`, `emojis` (also `new`, `search`, `nothing`, `tone`; for `scale=1.5`), `switch` (also `switch-15` with that many windows, `islands`, `hidden`, `small`, `far`, `at7`), `shot`, `quick`, `awake-quick`, `awake-stay-quick`, `awake-bar`, `wifi`, `sound`, `level` (also `quiet`, `silent`), `dock-some-loud`, `dock-some-loads`, `menu-jumps` (also `top`), `trumpet-panel` (also `outputs`, `route`, `back`, `rest`, `save`, `taken`, `first`, `many`, `fifteen`, `full`, `one`, `same`, `long`, `ask`, `presets`, `quiet`, `silent`, `muted`, `starting`, `away`, `none`, joined with `-`), `trumpet-sound` (also `mixer`, `menu`, `output`, `silent`, `settings`, `search:mode`; and all of them as `trumpet-away-…` and `trumpet-none-…`), `weather`, `switcher`, `switcher-fast-25`, `settings-look`, `widget-ai`, `limits-usual` (also `critical`, `many`, `one`, `pace`, `out`, `stale`, `lost`, `long`, `renewed`, `loading`, `empty`), `widgets-limits.critical-ai.wide`, `windows-one`, `windows-three-0` (with the pointer on the first place), `windows-minimised`, `windows-odd`, `windows-many`, `clock-timer`, `clock-join`, `dock-timer-code`, `dock-small-message`, `centre-count`, `centre-timer-code`, `music-50`, `music-100-paused`, `music-100-dock`, `update`, `updating`, `settings-mail`, `mail`, `mail-address`, `mail-to-gmail`, `mail-orange-wrong`, `mail-google-connecting`, `mail-proton-2`, `mail-check`, `mail-inbox` (also `one`, `unread`, `trouble`, `undo`, `failed`, `empty`, `waiting`, `codes`, `taken`, `asking`, `silent`, `lost`, `widget`, `offer`), `mailbar` (also `compact`, `wide`, `islands`, `read`, `many`, `long`, `offline`, `refused`, `connecting`, `none`, `code`, `copied`, `watched`, and several of them), `mail-letter` (also `code`, `lies`, `loading`), `spotify-queue`, `spotify-search-loading`, `spotify-search-albums`, `spotify-search-recent-blank`, `spotify-album-discs`, `spotify-artist`, `spotify-list-closed`, `spotify-menu`, `spotify-queue-offline`, `connect-3`, `connect-denied`, `resume-offer` (also `many`, `crash`, `hint`, `words`, `back`, `opening`, `done`, `failed`, `stopped`), `spaces` (also `name`, `change`, `gone`, `empty`, `widget`, `search`), `widgets-music.wide-memory-film-second` (also `live`, `start`, `listed`)…
+  `month`, `notes`, `start`, `day-folder` (also `card`, `name`, `onto`, `into`, `gap`, `offer`, after `many`; `day-plain-folder` in the plain Start), `search`, `clips`, `clips-pictures`, `secrets` (made-up passwords; also `at2`, `pointing`, `closer`, `seen`, `search`, `menu`), `clips-many` (also `picked`, `deleted`, `search`, `pictures`, `pointing`, `closer`, `at30`, `w960-h1600`), `clips-widget`, `emojis` (also `new`, `search`, `nothing`, `tone`; for `scale=1.5`), `centre` (Alt+Tab in the middle of the screen, also `centre-8`, `centre-8-at1`; `windows=<folder>` gives its windows pictures, from files such as `1 5 Title.png`), `switch` (also `switch-15` with that many windows, `islands`, `hidden`, `small`, `far`, `at7`), `shot`, `quick`, `awake-quick`, `awake-stay-quick`, `awake-bar`, `wifi`, `sound`, `level` (also `quiet`, `silent`), `dock-some-loud`, `dock-some-loads`, `menu-jumps` (also `top`), `trumpet-panel` (also `outputs`, `route`, `back`, `rest`, `save`, `taken`, `first`, `many`, `fifteen`, `full`, `one`, `same`, `long`, `ask`, `presets`, `quiet`, `silent`, `muted`, `starting`, `away`, `none`, joined with `-`), `trumpet-sound` (also `mixer`, `menu`, `output`, `silent`, `settings`, `search:mode`; and all of them as `trumpet-away-…` and `trumpet-none-…`), `weather`, `switcher`, `switcher-fast-25`, `settings-look`, `widget-ai`, `limits-usual` (also `critical`, `many`, `one`, `pace`, `out`, `stale`, `lost`, `long`, `renewed`, `loading`, `empty`), `widgets-limits.critical-ai.wide`, `windows-one`, `windows-three-0` (with the pointer on the first place), `windows-minimised`, `windows-odd`, `windows-many`, `clock-timer`, `clock-join`, `dock-timer-code`, `dock-small-message`, `centre-count`, `centre-timer-code`, `music-50`, `music-100-paused`, `music-100-dock`, `update`, `updating`, `settings-mail`, `mail`, `mail-address`, `mail-to-gmail`, `mail-orange-wrong`, `mail-google-connecting`, `mail-proton-2`, `mail-check`, `mail-inbox` (also `one`, `unread`, `trouble`, `undo`, `failed`, `empty`, `waiting`, `codes`, `taken`, `asking`, `silent`, `lost`, `widget`, `offer`), `mailbar` (also `compact`, `wide`, `islands`, `read`, `many`, `long`, `offline`, `refused`, `connecting`, `none`, `code`, `copied`, `watched`, and several of them), `mail-letter` (also `code`, `lies`, `loading`), `spotify-queue`, `spotify-search-loading`, `spotify-search-albums`, `spotify-search-recent-blank`, `spotify-album-discs`, `spotify-artist`, `spotify-list-closed`, `spotify-menu`, `spotify-queue-offline`, `connect-3`, `connect-denied`, `resume-offer` (also `many`, `crash`, `hint`, `words`, `back`, `opening`, `done`, `failed`, `stopped`), `spaces` (also `name`, `change`, `gone`, `empty`, `widget`, `search`), `widgets-music.wide-memory-film-second` (also `live`, `start`, `listed`)…
 - The icons and wallpapers of Windows in what `--render` paints, and in the films of the clipboard and of how the bar comes, are stand-ins drawn by `shell/stand.rs`,
   so that the pictures can be shown to anybody. `real` has the true ones. With `layers` it is the other way round: there `made-up` asks for the stand-ins.
 - `node docs/pictures.mjs <ButterSmooth.exe> <empty folder>` paints the pictures of the bar and of some panels in `docs/` again.

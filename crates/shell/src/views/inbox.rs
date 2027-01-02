@@ -1250,6 +1250,55 @@ impl Key<'_> {
     }
 }
 
+/// The one link a mail in the list was sent for: its button, and the house it leads to below.
+struct Door {
+    label: &'static str,
+    house: String,
+    /// Of the button, and of both.
+    w: f32,
+    all: f32,
+    worth: Worth,
+    opened: bool,
+}
+fn door(ui: &Ui, user: &str, h: &Head, now: i64) -> Option<Door> {
+    let st = ui.st;
+    if !st.cfg.alerts.codes || h.kind == Sort::Junk || st.watched() {
+        return None;
+    }
+    let worth = smooth_core::codes::worth(h.at, now);
+    let taken = st.post.taken_way.as_ref().filter(|t| t.0 == user && t.1 == h.uid).map(|t| t.2);
+    let pass = st.post.way(user, h.uid).filter(|_| worth != Worth::Nothing);
+    let deed = taken.or(pass.map(|p| p.deed))?;
+    let wide = |s: &str, size: f32, weight: u16| ui.p.measure(s, size, weight).ceil();
+    let w = wide(tr(deed.word()), 13.0, 600).max(wide(tr("Opened"), 13.0, 600)) + 42.0;
+    let house = pass.map_or(String::new(), |p| p.short(24));
+    let all = w.max(wide(&house, 11.5, 400) + 1.0);
+    Some(Door { label: if taken.is_some() { tr("Opened") } else { tr(deed.word()) }, house, w, all, worth, opened: taken.is_some() })
+}
+impl Door {
+    fn show(&self, ui: &mut Ui, at: Rect, user: &str, h: &Head) {
+        let c = ui.c;
+        let (ground, ink) = match self.worth {
+            _ if self.opened => (c.track, c.good),
+            Worth::Now => (c.primary, c.on_primary),
+            _ => (c.track, c.text),
+        };
+        let b = rect(at.right() - self.w, at.cy() - 21.0, self.w, KEY);
+        ui.plate(("way", user, h.uid), b, soft(KEY), ground);
+        ui.part(("way", user, h.uid), b, |ui| {
+            let mut q = b.inset(11.0, 0.0);
+            ui.p.icon(if self.opened { g::CHECK } else { g::WINDOW }, q.cut_right(13.0), 12.0, ink);
+            q.cut_right(7.0);
+            ui.text(self.label, q, 13.0, 600, ink);
+        });
+        let r = rect(at.x, b.bottom() + 1.0, at.w, 16.0);
+        ui.part(("house", user, h.uid), r, |ui| ui.right(&self.house, r, 11.5, 400, c.dim));
+        if !self.opened {
+            ui.spot(b, self.label, soft(KEY), Act::Post(Post::Lead(user.into(), h.uid))).detail = format!("{}, {} {}", h.name, tr("Leads to"), self.house);
+        }
+    }
+}
+
 pub fn body(ui: &mut Ui) {
     if sheet(ui.st) == Sheet::Letter {
         return letter_body(ui);
@@ -1298,11 +1347,16 @@ pub fn body(ui: &mut Ui) {
                 q.cut_right(12.0);
                 (k, b)
             });
+            let way = door(ui, user, h, now).filter(|_| key.is_none()).map(|d| {
+                let b = q.cut_right(d.all);
+                q.cut_right(12.0);
+                (d, b)
+            });
             let (one, two) = (rect(q.x, q.cy() - 19.0, q.w, 20.0), rect(q.x, q.cy() + 1.0, q.w, 18.0));
             let w = ui.p.measure(&time, 12.0, 400).ceil();
             ui.right(&time, one, 12.0, 400, if h.seen { c.faint } else { c.dim });
             let (colour, of) = named(user);
-            let long = ui.p.measure(of, 12.0, 400).ceil().min(if key.is_some() { 64.0 } else { 88.0 });
+            let long = ui.p.measure(of, 12.0, 400).ceil().min(if key.is_some() || way.is_some() { 64.0 } else { 88.0 });
             let mark = if several { long + 26.0 } else { 0.0 };
             if several {
                 stamp(ui, colour, two.right() - long - 10.0, two.cy() + 0.5);
@@ -1314,6 +1368,9 @@ pub fn body(ui: &mut Ui) {
             // A part of the row, or its old words would be gone at once below the new picture of that.
             if let Some((k, b)) = key {
                 k.show(ui, b, user, h);
+            }
+            if let Some((d, b)) = way {
+                d.show(ui, b, user, h);
             }
             ui.end();
         }
@@ -1428,6 +1485,29 @@ fn letter(ui: &mut Ui, mut a: Rect) {
                 ui.spot(b, tr("Copy the code"), soft(32.0), Act::Post(Post::Copy(code.clone())));
                 top.cut_top(12.0);
             }
+            if let Some(p) = l.pass.as_ref().filter(|_| !open.junk && st.cfg.alerts.codes) {
+                let r = top.cut_top(48.0);
+                ui.plate("code", r, inner(CARD, 4.0), c.well);
+                let done = open.copied || st.post.was_led(&open.user, open.uid);
+                let word = tr(p.deed.word());
+                let label = if open.copied { tr("Opened") } else { word };
+                // As wide before as after.
+                let w = ui.p.measure(word, 12.5, 600).max(ui.p.measure(tr("Opened"), 12.5, 600)).ceil() + 28.0;
+                let b = rect(r.right() - w - 8.0, r.cy() - 16.0, w, 32.0);
+                ui.part("code", rect(r.x, r.y, r.w - w - 12.0, r.h), |ui| {
+                    ui.p.icon(g::LINK, rect(r.x + 16.0, r.y, 14.0, r.h), 13.0, c.dim);
+                    ui.text(&p.short(34), rect(r.x + 38.0, r.y, r.w - w - 62.0, r.h), 14.0, 600, c.text);
+                });
+                ui.plate("copy", b, soft(32.0), if done { c.track } else { c.primary });
+                let ink = match (open.copied, done) {
+                    (true, _) => c.good,
+                    (_, true) => c.text,
+                    _ => c.on_primary,
+                };
+                ui.part("copy", b, |ui| ui.center(label, b, 12.5, 600, ink));
+                ui.spot(b, word, soft(32.0), Act::Post(Post::Follow)).detail = format!("{} {}", tr("Leads to"), p.house());
+                top.cut_top(12.0);
+            }
             let view = rect(a.x, top.y, a.w, a.bottom() - top.y);
             let h = lines(ui, l, rect(0.0, 0.0, view.w, 1e5), true);
             ui.out.body = Some((view, h));
@@ -1517,7 +1597,9 @@ fn lines(ui: &mut Ui, l: &Letter, a: Rect, dry: bool) -> f32 {
                 let r = a.cut_top(h + if same { 0.0 } else { 17.0 });
                 if !dry {
                     if !dead {
-                        ui.spot(r.inset(-8.0, -4.0), name, 9.0, Act::Url(to.clone())).detail = if lies { format!("{} {house}", tr("Leads to")) } else { house.into() };
+                        // The one it was sent for is the same here as on the button above, and then used.
+                        let act = if l.pass.as_ref().is_some_and(|p| p.to() == to) { Act::Post(Post::Follow) } else { Act::Url(to.clone()) };
+                        ui.spot(r.inset(-8.0, -4.0), name, 9.0, act).detail = if lies { format!("{} {house}", tr("Leads to")) } else { house.into() };
                     }
                     ui.part(("block", i), r, |ui| {
                         ui.p.icon(if lies { g::SHIELD } else { g::LINK }, rect(r.x, r.y + 1.0, 14.0, 17.0), 13.0, if lies { c.bad } else { c.dim });
@@ -1599,7 +1681,7 @@ mod tests {
         let (lost, _) = tabs(&state("mail-boxes-lost"), &gfx.shared, room);
         // And neither does choosing one.
         let mut st = state("mail-boxes");
-        let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: false };
+        let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: false, night: false };
         let was = size(&st, &gfx.shared, ctx);
         (st.post.only, st.post.unread) = (Some("camille@icloud.com".into()), true);
         assert!(st.post.shown().is_empty() && size(&st, &gfx.shared, ctx) == was);

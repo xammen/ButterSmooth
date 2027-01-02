@@ -60,9 +60,28 @@ fn is_a_test(exe: &std::path::Path) -> bool {
     let name = exe.file_stem().unwrap_or_default().to_string_lossy();
     name.rsplit_once('-').is_some_and(|(_, n)| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()))
 }
+/// Whether this is a test, of whichever crate.
+pub fn tests() -> bool {
+    of_a_test().is_some() || TRIED.load(std::sync::atomic::Ordering::Relaxed)
+}
+static TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Said by a test itself: its program may have got another name than Cargo gives it.
+pub fn this_is_a_test() {
+    TRIED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+/// Whether this only tries something out, beside somebody who is at work: a test, a check (`SMOOTH_TEST`), a guest, or a program on a
+/// stage. What it copies and saves is nobody's then.
+pub fn tries_out() -> bool {
+    static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    tests() || guest() || crate::stage::on() || *CHECK.get_or_init(|| std::env::var_os("SMOOTH_TEST").is_some())
+}
 /// Whether somebody has said where the data are, or this is a test: then the folder has no name of ours.
 pub fn chosen() -> bool {
     std::env::var_os("SMOOTH_HOME").is_some() || of_a_test().is_some()
+}
+/// Whether this only is a test, of whatever crate, or a copy that was started for one with `SMOOTH_TEST`.
+pub fn testing() -> bool {
+    of_a_test().is_some() || std::env::var_os("SMOOTH_TEST").is_some()
 }
 /// `%LOCALAPPDATA%\ButterSmooth`, or `SMOOTH_HOME` for tests and portable use. A package has a folder of its own.
 pub fn data_dir() -> PathBuf {
@@ -360,15 +379,6 @@ pub fn of_windows(name: &str) -> Option<PathBuf> {
     let windows = PathBuf::from(String::from_utf16_lossy(b.get(..n).filter(|b| !b.is_empty())?));
     ["System32", "", r"System32\WindowsPowerShell\v1.0"].iter().map(|d| windows.join(d).join(name)).find(|p| p.is_file())
 }
-/// A program that somebody has installed, by the `PATH` alone: never from our own folder, nor from one that depends on where we are.
-pub fn on_path(name: &str) -> Option<PathBuf> {
-    let own = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    find_on(&std::env::var_os("PATH")?, &own, name)
-}
-fn find_on(path: &std::ffi::OsStr, own: &std::path::Path, name: &str) -> Option<PathBuf> {
-    let same = |d: &std::path::Path| std::fs::canonicalize(d).ok().zip(std::fs::canonicalize(own).ok()).is_some_and(|(a, b)| a == b);
-    std::env::split_paths(path).filter(|d| d.is_absolute() && !same(d)).map(|d| d.join(name)).find(|p| p.is_file())
-}
 pub fn run(target: &str, args: &str, admin: bool) -> bool {
     step_up();
     let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -477,15 +487,23 @@ pub fn last_in_line() {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     }
 }
+/// One that somebody waits for with their hand on the mouse. It goes before what other programs do, and that from its first step: on a
+/// busy PC it may wait longer for its turn than it then works. Only for a moment of work, as it holds them up.
+pub fn eager_thread(name: &str, f: impl FnOnce() + Send + 'static) {
+    if let Some(t) = spawn(name, f) {
+        let _ = unsafe { SetThreadPriority(HANDLE(std::os::windows::io::AsRawHandle::as_raw_handle(&t)), THREAD_PRIORITY_HIGHEST) };
+    }
+}
 /// One the bar itself waits for.
 pub fn urgent_thread(name: &str, f: impl FnOnce() + Send + 'static) {
+    spawn(name, f);
+}
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Option<std::thread::JoinHandle<()>> {
     let r = std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         f();
     });
-    if let Err(e) = r {
-        eprintln!("cannot start a thread: {e}");
-    }
+    r.inspect_err(|e| eprintln!("cannot start a thread: {e}")).ok()
 }
 
 /// How much of a screen is kept free above and below.
@@ -566,6 +584,19 @@ impl Digest {
 impl Drop for Digest {
     fn drop(&mut self) {
         unsafe { _ = windows::Win32::Security::Cryptography::BCryptDestroyHash(self.0) }
+    }
+}
+/// SHA-256 of a file, piece by piece. `None`: it cannot be read.
+pub fn sha256_of(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let (mut f, mut sum) = (std::fs::File::open(path).ok()?, Digest::new()?);
+    let mut b = vec![0; 1 << 18];
+    loop {
+        match f.read(&mut b).ok()? {
+            0 => return Some(sum.done()),
+            n if !sum.add(&b[..n]) => return None,
+            _ => {}
+        }
     }
 }
 /// Bytes nobody can guess, from Windows.
@@ -675,20 +706,6 @@ mod tests {
         for other in ["ms-settings:display", "https://a.b/c.exe", r"C:\Windows\explorer.exe", r"..\cmd.exe", "nothing of this name.exe", "cmd", ""] {
             assert_eq!(super::of_windows(other), None, "{other}");
         }
-    }
-    #[test]
-    fn nothing_is_started_from_our_own_folder_by_its_name() {
-        let base = std::env::temp_dir().join(format!("buttersmooth-path-{}", std::process::id()));
-        let (own, theirs) = (base.join("own"), base.join("theirs"));
-        for d in [&own, &theirs] {
-            std::fs::create_dir_all(d).unwrap();
-            std::fs::write(d.join("gh.exe"), "").unwrap();
-        }
-        let path = std::env::join_paths([std::path::Path::new("."), &own, &own.join("..").join("own"), &theirs]).unwrap();
-        assert_eq!(super::find_on(&path, &own, "gh.exe"), Some(theirs.join("gh.exe")));
-        let path = std::env::join_paths([&own]).unwrap();
-        assert_eq!(super::find_on(&path, &own, "gh.exe"), None);
-        let _ = std::fs::remove_dir_all(base);
     }
     #[test]
     fn a_test_has_a_folder_of_its_own() {

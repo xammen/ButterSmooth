@@ -158,6 +158,13 @@ fn function(name: &str) -> Option<String> {
     let name = name.rsplit_once("::h").filter(|(_, h)| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit())).map_or(name, |x| x.0);
     Some(name.chars().take(110).collect())
 }
+/// `ntdll.dll+0x1a2b`: a part of the program or of Windows, and how far in. `fall.rs` gives no name to any other file.
+fn spot(s: &str) -> Option<String> {
+    let Some((name, at)) = s.split_once("+0x") else { return (s == "nowhere").then(|| s.into()) };
+    let plain = (1..60).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    let hex = (1..=8).contains(&at.len()) && at.bytes().all(|b| b.is_ascii_hexdigit());
+    (plain && hex).then(|| s.into())
+}
 /// What went wrong, in words that are written here. A message can have anything in it: a path, a title, what somebody typed.
 fn kind(message: &str) -> String {
     let said = message.lines().next().unwrap_or("");
@@ -222,6 +229,8 @@ pub struct Crash {
     /// The program ended with it. Otherwise only a part of it did.
     pub ended: Option<String>,
 }
+/// Above the places a thread was in when Windows ended the program.
+pub const STOPPED: &str = "stopped at";
 /// The line that is written last, once the program really ends.
 const ENDED: &str = "ended: ";
 pub fn ended(how: &str) -> String {
@@ -245,7 +254,12 @@ impl Crash {
         let panic = text.lines().enumerate().find_map(|(i, l)| Some((i, l.strip_prefix("panicked at ")?)));
         let Some((at, line)) = panic else {
             let place = ended.clone()?;
-            return Some(Crash { version, place, kind: "stopped by windows".into(), frames: vec![], ended });
+            // `fall.rs` has written down where it was. What Windows does to tell of a broken heap is always the same.
+            let mut frames: Vec<String> = text.lines().skip_while(|l| *l != STOPPED).skip(1).map_while(|l| spot(l.trim().split_once(": ")?.1)).collect();
+            let own = frames.iter().take_while(|f| f.starts_with("ntdll.dll+")).count();
+            frames.drain(..own.saturating_sub(1));
+            frames.truncate(FRAMES);
+            return Some(Crash { version, place, kind: "stopped by windows".into(), frames, ended });
         };
         let message = text.lines().nth(at + 1).unwrap_or("");
         let mut frames: Vec<String> = vec![];
@@ -646,6 +660,20 @@ mod tests {
         assert!(Facts::default().text(Some(&c)).contains("ended with: 0xC0000409"));
         let whole = format!("{left}{}", ended("panic"));
         assert_eq!(stopped(0xC000_0005, Some(&whole)), whole);
+    }
+    #[test]
+    fn windows_leaves_the_places_it_was_in() {
+        let left = "ButterSmooth 0.3.0\nstopped at\n  00: ntdll.dll+0x1\n  01: ntdll.dll+0x2f\n  02: Windows.Media.MediaControl.dll+0x1b463\n  03: other+0x7\n  04: ButterSmooth.exe+0xabc\n";
+        let c = Crash::read(&stopped(0xC000_0374, Some(left))).unwrap();
+        assert_eq!(c.frames, ["ntdll.dll+0x2f", "Windows.Media.MediaControl.dll+0x1b463", "other+0x7", "ButterSmooth.exe+0xabc"]);
+        assert_eq!((c.title().as_str(), c.version.as_deref()), ("crash: 0xC0000374", Some("0.3.0")));
+        let t = Facts::default().text(Some(&c));
+        assert!(t.contains("- Windows.Media.MediaControl.dll+0x1b463"), "{t}");
+        // Whatever else is there is not ours, and nothing after it is read.
+        for odd in [r"C:\Users\Zorglub\a.dll+0x1", "Zorglub's taxes+0x1", "a.dll+0xZorglub", "a.dll", ""] {
+            let c = Crash::read(&stopped(0xC000_0005, Some(&format!("ButterSmooth 0.3.0\nstopped at\n  00: {odd}\n  01: b.dll+0x1\n")))).unwrap();
+            assert!(c.frames.is_empty(), "{odd}: {:?}", c.frames);
+        }
     }
     fn field(address: &str, name: &str) -> Option<String> {
         let v = address.split(['?', '&']).find_map(|p| p.strip_prefix(&format!("{name}=")))?;

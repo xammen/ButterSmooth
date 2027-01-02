@@ -3,6 +3,7 @@
 //! The inbox is opened for reading only. Nothing in it can change before somebody has asked for that with a click.
 use crate::kinds::{self, Kind, Sorting};
 use crate::letter::{self, Head, Letter};
+use crate::pass::Pass;
 use crate::{config::Mailbox, mime};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
@@ -158,7 +159,7 @@ pub enum Place {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Order {
     Open(u32),
-    /// See whether there is a login code in it. That leaves it as it is, unread too.
+    /// See whether there is a login code in it, or the one link it was sent for. That leaves it as it is, unread too.
     Glance(u32),
     Seen(u32, bool),
     Move(u32, Place),
@@ -184,8 +185,10 @@ pub enum Action {
     Connected,
     /// A code in a message that has just come.
     Code(u32, String),
-    /// What looking for a code has found.
-    Glanced(u32, Option<String>),
+    /// A message that has just come was sent for one link, and has no code in it.
+    Pass(u32, Pass),
+    /// What looking for a code has found, and for such a link.
+    Glanced(u32, Option<String>, Option<Pass>),
     /// Whether there is somewhere to put what is archived, and what is deleted, and a folder with spam.
     Places(bool, bool, bool),
     /// The last messages, and the series their numbers belong to.
@@ -1199,7 +1202,8 @@ impl Session {
                 }
                 (Phase::Away(_), Order::OpenJunk(series, wanted)) if uid == wanted => {
                     self.phase = Phase::Away(Order::OpenJunk(series, 0));
-                    actions.push(Action::JunkLetter(uid, Letter::read(&blob)));
+                    // Nothing in there gets a button.
+                    actions.push(Action::JunkLetter(uid, Letter { pass: None, ..Letter::read(&blob) }));
                 }
                 _ => {}
             }
@@ -1340,7 +1344,8 @@ impl Session {
             }
             (Phase::Glance(wanted), Some(blob)) if wanted == uid => {
                 self.phase = Phase::Glance(0);
-                actions.push(Action::Glanced(uid, mime::code(&blob)));
+                let l = Letter::read_to(&blob, mime::LIMIT);
+                actions.push(Action::Glanced(uid, l.code, l.pass));
             }
             (Phase::List | Phase::Older, Some(blob)) if !deleted => {
                 let head = self.head(uid, at(), seen, &blob, false);
@@ -1355,8 +1360,10 @@ impl Session {
                 if !deleted && self.is_sorted() {
                     self.fresh.push(uid);
                 }
-                if let Some(code) = mime::code(&blob).filter(|c| Some(c) != told.as_ref()) {
-                    actions.push(Action::Code(uid, code));
+                match mime::code(&blob) {
+                    Some(code) if Some(&code) != told.as_ref() => actions.push(Action::Code(uid, code)),
+                    None if told.is_none() && !deleted => actions.extend(Letter::read_to(&blob, mime::LIMIT).pass.map(|p| Action::Pass(uid, p))),
+                    _ => {}
                 }
             }
             (_, None) if flags.is_some() => actions.push(if deleted { Action::Gone(uid) } else { Action::Seen(uid, seen) }),
@@ -1795,13 +1802,13 @@ mod tests {
         // Somebody opens one meanwhile, and that comes first.
         assert!(s.order(7, Order::Open(12)).is_empty());
         let code = message(170, 80, "", "BODY[]<0>", "Subject: Hello\r\n\r\nYour login code is 482 913.");
-        assert_eq!(s.receive(code.as_bytes()).unwrap(), [Glanced(80, Some("482913".into()))]);
+        assert_eq!(s.receive(code.as_bytes()).unwrap(), [Glanced(80, Some("482913".into()), None)]);
         assert_eq!(s.receive(b"B OK\r\n").unwrap(), [say("B UID FETCH 12 (UID BODY.PEEK[]<0.262144>)")]);
         assert_eq!(s.receive(b"B OK\r\n").unwrap(), [Failed(Order::Open(12)), look(79)]);
         // Something new is told before the others are looked at.
         s.receive(b"* 171 EXISTS\r\n").unwrap();
         let none = message(169, 79, "", "BODY[]<0>", "Subject: Your order\r\n\r\nOrder 482913, call 01 44 55 66 77.");
-        assert_eq!(s.receive(format!("{none}B OK\r\n").as_bytes()).unwrap(), [Glanced(79, None), Send(NEW.into())]);
+        assert_eq!(s.receive(format!("{none}B OK\r\n").as_bytes()).unwrap(), [Glanced(79, None, None), Send(NEW.into())]);
         assert_eq!(s.receive(b"F OK\r\n").unwrap(), [look(78)]);
         // It is gone. Nothing has been marked, and the inbox was never opened for changes.
         assert_eq!(s.receive(b"B OK\r\n").unwrap(), [Failed(Order::Glance(78)), say("I IDLE")]);

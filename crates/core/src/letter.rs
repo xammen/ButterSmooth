@@ -5,6 +5,7 @@ use crate::date::Date;
 use crate::kinds::Kind;
 use crate::mime;
 pub use crate::mime::READER;
+use crate::pass::{self, Pass};
 
 /// How much of a message is fetched for reading. The text comes before what is attached.
 pub const LIMIT: usize = 256 * 1024;
@@ -31,7 +32,7 @@ pub struct Head {
     pub waits: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Block {
     Title(String),
     Text(String),
@@ -44,10 +45,28 @@ pub enum Block {
     },
 }
 
+/// A link may be as good as a password, so only its house is ever written out.
+impl std::fmt::Debug for Block {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let (name, s) = match self {
+            Block::Title(s) => ("Title", s.as_str()),
+            Block::Text(s) => ("Text", s.as_str()),
+            Block::Item(s) => ("Item", s.as_str()),
+            Block::Quote(s) => ("Quote", s.as_str()),
+            Block::Link { to, .. } => ("Link", host(to)),
+        };
+        // In plain mails it stands in the words, too.
+        let words: Vec<&str> = s.split(' ').map(|w| if w.contains("://") { "(link)" } else { w }).collect();
+        write!(f, "{name}({:?})", words.join(" "))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Letter {
     pub blocks: Vec<Block>,
     pub code: Option<String>,
+    /// The one link it was sent for, if it was. With a code there is none: that is what somebody waits for.
+    pub pass: Option<Pass>,
     /// The names of what is attached.
     pub files: Vec<String>,
     /// There is more of it than was fetched or can be shown.
@@ -177,6 +196,8 @@ struct Page {
     quote: usize,
     cut: bool,
     known: Vec<String>,
+    /// Every link outside of what others wrote before, also the same one twice: how many blocks stand before it, its words, and where it leads.
+    all: Vec<(usize, String, String)>,
 }
 impl Page {
     fn say(&mut self, s: &str) {
@@ -228,6 +249,10 @@ impl Page {
             });
         }
         for (text, to) in links {
+            if self.quote == 0 && self.all.len() < BLOCKS {
+                let before = self.blocks.iter().rposition(|b| !matches!(b, Block::Link { .. })).map_or(0, |i| i + 1);
+                self.all.push((before, shorten(&text, 200), to.clone()));
+            }
             // The picture, the headline and the button of one article all lead there.
             if self.known.len() > BLOCKS {
                 self.cut = true;
@@ -304,16 +329,71 @@ fn close(s: &str) -> Option<usize> {
 fn hidden(tag: &str) -> bool {
     let Some(style) = attribute(tag, "style") else { return false };
     let style: String = style.to_ascii_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
-    style.split(';').any(|s| matches!(s.trim_end_matches("!important"), "display:none" | "visibility:hidden" | "font-size:0" | "font-size:0px" | "opacity:0" | "max-height:0" | "max-height:0px"))
+    style.split(';').any(|s| matches!(s.trim_end_matches("!important"), "display:none" | "visibility:hidden" | "opacity:0" | "max-height:0" | "max-height:0px"))
+}
+/// Whether the letters in it have no size, if it says so. That is not the end of it: many pages take the size away from a frame, so that no
+/// gaps are left between its columns, and give it back to the words inside.
+fn sizeless(name: &str, tag: &str) -> Option<bool> {
+    if name == "font" && attribute(tag, "size").is_some() {
+        return Some(false);
+    }
+    let style = attribute(tag, "style")?.to_ascii_lowercase();
+    let size = style.split(';').rev().find_map(|s| s.split_once(':').filter(|s| s.0.trim() == "font-size"))?.1;
+    let size = size.trim().trim_end_matches("!important").trim_end();
+    let unit = size.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let number = &size[..size.len() - unit.len()];
+    match number.parse::<f32>() {
+        Ok(0.0) => Some(true),
+        // A share of what is around it.
+        Ok(_) if matches!(unit.trim(), "em" | "%" | "ex" | "ch") => None,
+        Err(_) if matches!(size, "inherit" | "unset" | "smaller" | "larger" | "") => None,
+        _ => Some(false),
+    }
+}
+/// What is open, and whether its letters have no size.
+#[derive(Default)]
+struct Nest(Vec<(String, bool)>);
+impl Nest {
+    const DEEPEST: usize = 500;
+    fn sizeless(&self) -> bool {
+        self.0.last().is_some_and(|x| x.1)
+    }
+    fn open(&mut self, name: &str, tag: &str) {
+        // These end by themselves where the next one begins.
+        let (ends, within): (&[&str], &[&str]) = match name {
+            "td" | "th" => (&["td", "th"], &["table"]),
+            "tr" => (&["tr"], &["table"]),
+            "li" => (&["li"], &["ul", "ol"]),
+            "p" => (&["p"], &["table", "td", "div"]),
+            _ => (&[], &[]),
+        };
+        if !ends.is_empty() {
+            let last = self.0.iter().rposition(|x| ends.contains(&x.0.as_str()) || within.contains(&x.0.as_str()));
+            if let Some(at) = last.filter(|at| ends.contains(&self.0[*at].0.as_str())) {
+                self.0.truncate(at);
+            }
+        }
+        if self.0.len() < Self::DEEPEST {
+            let sizeless = sizeless(name, tag).unwrap_or(self.sizeless());
+            self.0.push((name.into(), sizeless));
+        }
+    }
+    fn shut(&mut self, name: &str) {
+        if let Some(at) = self.0.iter().rposition(|x| x.0 == name) {
+            self.0.truncate(at);
+        }
+    }
 }
 const ALONE: [&str; 9] = ["br", "img", "hr", "meta", "link", "input", "wbr", "col", "area"];
 
-fn page(mut rest: &str, out: &mut Page) {
+/// `all`: what the page hides as well.
+fn page(mut rest: &str, all: bool, out: &mut Page) {
+    let mut nest = Nest::default();
     // How deep in something that is not shown: its name, and how many of the same name are open.
     let mut under: Option<(String, usize)> = None;
     while !rest.is_empty() {
         let at = rest.find('<').unwrap_or(rest.len());
-        if under.is_none() {
+        if under.is_none() && (all || !nest.sizeless()) {
             out.say(&plain(&rest[..at]));
         }
         let Some(tail) = rest.get(at + 1..) else { break };
@@ -325,7 +405,7 @@ fn page(mut rest: &str, out: &mut Page) {
             continue;
         }
         if !rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) {
-            if under.is_none() {
+            if under.is_none() && (all || !nest.sizeless()) {
                 out.say("<");
             }
             continue;
@@ -344,15 +424,20 @@ fn page(mut rest: &str, out: &mut Page) {
             }
             continue;
         }
-        if !off && matches!(name.as_str(), "style" | "script" | "head" | "title" | "template" | "svg" | "select") {
+        if !off && !(all && name == "head") && matches!(name.as_str(), "style" | "script" | "head" | "title" | "template" | "svg" | "select") {
             let end = format!("</{name}");
             let Some(pos) = rest.as_bytes().windows(end.len()).position(|w| w.eq_ignore_ascii_case(end.as_bytes())) else { break };
             rest = &rest[pos..];
             continue;
         }
-        if !off && !ALONE.contains(&name.as_str()) && !tag.ends_with('/') && hidden(tag) {
-            under = Some((name, 1));
-            continue;
+        if off {
+            nest.shut(&name);
+        } else if !ALONE.contains(&name.as_str()) && !tag.ends_with('/') {
+            if !all && hidden(tag) {
+                under = Some((name, 1));
+                continue;
+            }
+            nest.open(&name, tag);
         }
         match name.as_str() {
             "a" if off => out.shut(),
@@ -433,9 +518,10 @@ fn lines(text: &str, out: &mut Page) {
 }
 
 /// The parts that can be read, and what is attached.
-fn gather(bytes: &[u8], depth: usize, letter: &mut Letter, pages: &mut Vec<(bool, String)>) {
+/// `cut`: the end of it is missing. Comes back true if that is so for one of the parts to read.
+fn gather(bytes: &[u8], depth: usize, cut: bool, letter: &mut Letter, pages: &mut Vec<(bool, String)>) -> bool {
     if depth > 6 || bytes.is_empty() {
-        return;
+        return false;
     }
     let (headers, body) = mime::headers(bytes);
     let header = |name: &str| mime::header(&headers, name);
@@ -443,21 +529,25 @@ fn gather(bytes: &[u8], depth: usize, letter: &mut Letter, pages: &mut Vec<(bool
     let kind = mime::kind(content);
     let name = [mime::file_name(place, "filename"), mime::file_name(content, "name")].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
     let attached = place.to_ascii_lowercase().starts_with("attachment");
+    let mut torn = false;
     let text = matches!(kind.as_str(), "" | "text/plain" | "text/html");
     if kind.starts_with("multipart/") && !attached {
         let from = pages.len();
-        for (inner, _) in mime::parts(body, mime::parameter(content, "boundary")) {
-            gather(inner, depth + 1, letter, pages);
+        for (inner, ends) in mime::parts(body, mime::parameter(content, "boundary")) {
+            torn |= gather(inner, depth + 1, cut && !ends, letter, pages);
         }
         // The same thing said several times: the page says most, if there is anything in it.
         if kind == "multipart/alternative" && pages.len() > from + 1 {
-            let best = (from..pages.len()).rev().find(|i| pages[*i].0 && has_words(&pages[*i].1)).unwrap_or(from);
+            let best = (from..pages.len()).rev().find(|i| pages[*i].0 && has_words(&pages[*i].1));
+            // Some send words that are empty beside a page that only seems to be.
+            let best = best.or_else(|| (from..pages.len()).find(|i| !pages[*i].0 && !clean(&pages[*i].1).is_empty())).unwrap_or(pages.len() - 1);
             let best = pages.swap_remove(best);
             pages.truncate(from);
             pages.push(best);
         }
     } else if text && !attached && !(name.len() > 1 && kind != "text/html" && depth > 0 && !pages.is_empty()) {
         let decoded = mime::decode(body, &header("content-transfer-encoding").to_ascii_lowercase());
+        torn = cut;
         pages.push((kind == "text/html", mime::text(&decoded, mime::parameter(content, "charset")).into_owned()));
     } else if attached || !name.is_empty() && !header("content-id").contains('<') {
         if letter.files.len() < FILES {
@@ -466,31 +556,61 @@ fn gather(bytes: &[u8], depth: usize, letter: &mut Letter, pages: &mut Vec<(bool
             letter.cut = true;
         }
     }
+    torn
 }
 fn has_words(html: &str) -> bool {
     let mut p = Page::default();
-    page(html, &mut p);
+    page(html, false, &mut p);
     !p.blocks.is_empty()
 }
 
 impl Letter {
     pub fn read(bytes: &[u8]) -> Letter {
-        let mut letter = Letter { code: mime::code(bytes), cut: bytes.len() >= LIMIT, ..Default::default() };
+        Self::read_to(bytes, LIMIT)
+    }
+    /// The same when no more than `limit` of it was fetched.
+    pub fn read_to(bytes: &[u8], limit: usize) -> Letter {
+        let mut letter = Letter { code: mime::code(bytes), cut: bytes.len() >= limit, ..Default::default() };
         let mut pages = vec![];
-        gather(bytes, 0, &mut letter, &mut pages);
+        let torn = gather(bytes, 0, letter.cut, &mut letter, &mut pages);
         let mut out = Page::default();
-        for (html, text) in pages {
-            if html {
-                page(&text, &mut out);
+        for (html, text) in &pages {
+            if *html {
+                page(text, false, &mut out);
             } else {
-                lines(&text, &mut out);
+                lines(text, &mut out);
             }
             (out.title, out.item, out.quote) = (false, false, 0);
         }
+        // Rather what was meant to be hidden than a sheet with nothing on it.
+        if out.blocks.is_empty() {
+            for (_, text) in pages.iter().filter(|p| p.0) {
+                out = Page::default();
+                page(text, true, &mut out);
+                if !out.blocks.is_empty() {
+                    break;
+                }
+            }
+        }
         letter.cut |= out.cut;
         letter.blocks = out.blocks;
+        // What is missing may have a second link in it.
+        if letter.code.is_none() && !torn && !out.cut && !out.all.is_empty() {
+            let (headers, _) = mime::headers(bytes);
+            let (name, address) = sender(mime::header(&headers, "from"));
+            let subject = brief(&mime::subject(mime::header(&headers, "subject")), 300);
+            if !forged(&headers) {
+                letter.pass = pass::find(&pass::Mail { subject: &subject, name: &name, address: &address, blocks: &letter.blocks, links: &out.all });
+            }
+        }
         letter
     }
+}
+
+/// The server of the mailbox has found that it does not come from whom it says.
+fn forged(headers: &str) -> bool {
+    let fails = |v: &str| v.to_ascii_lowercase().split(|c: char| c == ';' || c.is_whitespace()).any(|w| w == "dmarc=fail");
+    headers.lines().filter_map(|l| l.split_once(':')).any(|(k, v)| k.eq_ignore_ascii_case("authentication-results") && fails(v))
 }
 
 #[cfg(test)]
@@ -545,6 +665,22 @@ mod tests {
         assert_eq!(html("<div style=\"display: none; max-height:0\">Vite<div>encore</div></div><span style='font-size:0px'>x</span><p>A&zwnj;&#847;b 1 < 2</p>"), [Text("Ab 1 < 2".into())]);
         assert_eq!(html("<!-- > --><style>p{}</style><p title=\"a>b\">Oui</p>"), [Text("Oui".into())]);
         assert!(html("<img src=\"https://x.fr/spy.gif\" alt=\"Logo\">").is_empty());
+    }
+    #[test]
+    fn a_frame_without_size_hides_no_words() {
+        // The way a mail for signing in is often built.
+        let mail = "<!doctype html><html><head><title></title><style>p{margin:0}</style></head><body style=\"word-spacing:normal\"><div style=\"display:none;font-size:1px\">Vite</div><div><!--[if mso]><table><tr><td><![endif]--><table role=\"presentation\"><tbody><tr><td style=\"direction:ltr;font-size:0px;padding:20px 0\"><div style=\"font-size:0px;display:inline-block\"><table><tbody><tr><td align=\"left\" style=\"font-size:0px;padding:10px 25px\"><div style=\"font-family:Inter;font-size:24px\">Hey! Welcome back!</div></td></tr><tr><td style=\"font-size:0px\"><div style=\"font-size:16px\">You can <b>safely</b> ignore it.</div>&nbsp;x</td></tr><tr><td style=\"font-size:0px\"><table><tr><td><a href=\"https://x.fr/in\" style=\"font-size: 15px !important\">Sign in now</a></td></tr></table></td></tr></tbody></table></div></td></tr></tbody></table></div></body></html>";
+        let want = [Text("Hey! Welcome back!".into()), Text("You can safely ignore it.".into()), link("Sign in now", "https://x.fr/in")];
+        assert_eq!(html(mail), want);
+        // Beside it words that are empty.
+        let both = format!("Content-Type: multipart/alternative; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\n \r\n--B\r\nContent-Type: text/html\r\n\r\n{mail}\r\n--B--\r\n");
+        assert_eq!(Letter::read(both.as_bytes()).blocks, want);
+        // A share of nothing is nothing, and a cell nobody has closed ends where the next one begins.
+        assert_eq!(html("<div style='font-size:0'><p style='font-size:2em'>a</p></div><p>b</p>"), [Text("b".into())]);
+        assert_eq!(html("<table><tr><td style='font-size:0'>a<td>b</table>"), [Text("b".into())]);
+        // Nothing else is there: then what is hidden, and a head without an end.
+        assert_eq!(html("<div style='display:none'>Votre colis est là"), [Text("Votre colis est là".into())]);
+        assert_eq!(html("<head><body><p>Oui</p>"), [Text("Oui".into())]);
     }
     #[test]
     fn links_are_kept_with_where_they_lead() {

@@ -597,7 +597,7 @@ pub fn ago(st: &State, utc: i64) -> String {
 mod tests {
     use super::*;
     fn ctx(w: f32, h: f32) -> Ctx {
-        Ctx { docked: false, apps: 0, monitor: 1, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true }
+        Ctx { docked: false, apps: 0, monitor: 1, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false }
     }
     fn demo() -> State {
         crate::render::demo(true, None, None)

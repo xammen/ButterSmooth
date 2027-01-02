@@ -104,7 +104,7 @@ pub fn show(st: &mut State, name: &str) {
         let subject = if french { "Votre code de connexion" } else { "Your login code" };
         let head = Head { uid: 120, name: "Maison Verte".into(), address: "compte@maisonverte.example".into(), subject: subject.into(), at: now - 120, kind: Kind::Promotions, ..Default::default() };
         st.post.hear(boxes[0], Action::New(head));
-        st.post.found(boxes[0], 120, Some("482913".into()));
+        st.post.found(boxes[0], 120, Some("482913".into()), None);
     }
     if !has("letter") {
         return;

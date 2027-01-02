@@ -44,6 +44,21 @@ fn ends_with(say: Say, of: Of, low: &[String]) -> usize {
     say.iter().flat_map(|w| of(w)).filter_map(|p| fits(p)).max().unwrap_or(0)
 }
 
+/// Words for the evening of today, from this one on: "tonight", "ce soir", "heute Abend", and how many they are. Not where they only
+/// belong to something else, as in "le dîner de ce soir", and not next to tomorrow: "Pack tonight, leave tomorrow at 8:30".
+fn evening(say: Say, low: &[String], at: usize) -> Option<usize> {
+    let n = phrase(say, |w| &w.tonight, low, at)?;
+    let tomorrow = |i: usize| phrase(say, |w| &w.tomorrow, low, i).or_else(|| phrase(say, |w| &w.after_tomorrow, low, i)).is_some();
+    (ends_with(say, |w| &w.from, &low[..at]) == 0 && !(0..low.len()).any(tomorrow)).then_some(n)
+}
+/// Whether a time from `at` to `end` is one of this evening. Said before it always, said behind it not after a word like "for":
+/// "Pick up the cake at 10:30 for tonight".
+fn of_evening(say: Say, low: &[String], at: usize, end: usize) -> (bool, bool) {
+    let apart: [Of; 4] = [|w| &w.aims, |w| &w.joiners, |w| &w.during, |w| &w.to];
+    let behind = |i: usize| evening(say, low, i).is_some() && apart.iter().all(|of| ends_with(say, *of, &low[..i]) == 0);
+    ((0..at).any(|i| evening(say, low, i).is_some()), (end..low.len()).any(behind))
+}
+
 /// `15:30`, `3pm`, `15h30`, `下午3点半`.
 #[derive(Clone, Copy)]
 struct Time {
@@ -104,8 +119,9 @@ fn minutes(say: Say, m: &str) -> Option<i64> {
     ((1..=2).contains(&n) && (n == 2 && m.len() == 2 || has(say, |w| &w.minutes, &m[n..]))).then(|| m[..n].parse().ok())?
 }
 
-/// A time that begins at this word: minutes after midnight, how many words it takes, and whether it could be a price.
-fn time_at(say: Say, low: &[String], at: usize) -> Option<(i64, usize, bool)> {
+/// A time that begins at this word: minutes after midnight, how many words it takes, and whether it could be a price. `ends`: it is
+/// the end of something.
+fn time_at(say: Say, low: &[String], at: usize, ends: bool) -> Option<(i64, usize, bool)> {
     // "à midi"
     let named: [(Of, i64); 2] = [(|w| &w.noon, 12 * 60), (|w| &w.midnight, 0)];
     if let Some(t) = named.into_iter().find_map(|(of, m)| Some((m, phrase(say, of, low, at)?, false))) {
@@ -140,6 +156,17 @@ fn time_at(say: Say, low: &[String], at: usize) -> Option<(i64, usize, bool)> {
     t.pm = t.pm.or(before.or(after).map(|h| h.0));
     t.dotted &= t.pm.is_none();
     (t.sure || t.pm.is_some()).then_some(())?;
+    if t.pm.is_none() {
+        let (before, behind) = of_evening(say, low, at, i);
+        match t.h {
+            5..=11 if before || behind => t.pm = Some(true),
+            // "ce soir 21h-12h" ends at midnight.
+            12 if before && ends => t.h = 0,
+            // Neither noon nor last night can be meant, and the day after is not ours to guess.
+            0..=4 | 12 if before && !ends => return None,
+            _ => {}
+        }
+    }
     Some((t.minutes()?, i - at, t.dotted))
 }
 
@@ -160,7 +187,7 @@ fn split_range(say: Say, tok: &str) -> Option<[String; 3]> {
 /// Where it ends, if that is said from this word on.
 fn end_at(say: Say, low: &[String], at: usize) -> Option<(i64, usize)> {
     let n = if matches!(low.get(at)?.as_str(), "-" | "–" | "—") { 1 } else { phrase(say, |w| &w.to, low, at)? };
-    let (m, k, _) = time_at(say, low, at + n)?;
+    let (m, k, _) = time_at(say, low, at + n, true)?;
     Some((m, n + k))
 }
 /// "pendant 1h30": how long it takes, in minutes.
@@ -218,14 +245,19 @@ fn date_at(say: Say, low: &[String], at: usize, today: Date) -> Option<(Date, us
     Some(((today.y..today.y + 9).filter_map(real).find(|x| *x >= today)?, n))
 }
 
-/// A short form is a day after a joiner ("on sat", "w pt"), or when it is not the first word and nothing but a time follows
-/// it ("Dentist sat 3pm"). Never right after "the".
+/// A short form is a day after a joiner of its own language ("on sat", "w pt", but not "à mon frère"), or when it is not the first word
+/// and nothing but a time follows it ("Dentist sat 3pm", "Dentist sat at 3pm"). Never right after "the", or after "with": that is a name.
 fn means_day(say: Say, low: &[String], at: usize, n: usize) -> bool {
-    if ends_with(say, |w| &w.joiners, &low[..at]) > 0 {
+    if say.iter().any(|w| w.short.contains(&low[at].as_str()) && ends_with(&[*w], |w| &w.joiners, &low[..at]) > 0) {
         return true;
     }
     let rest = at + n;
-    at > 0 && low[at - 1] != "the" && (rest == low.len() || time_at(say, low, rest).is_some_and(|t| rest + t.1 == low.len()))
+    let word = phrase(say, |w| &w.at, low, rest).unwrap_or(0);
+    // "so um 15 Uhr" is about three o'clock, not on Sunday.
+    if at == 0 || ["the", "with", "mit", "con", "com", "avec"].contains(&low[at - 1].as_str()) || word > 0 && low[at] == "so" {
+        return false;
+    }
+    rest == low.len() || time_at(say, low, rest + word, false).is_some_and(|t| rest + word + t.1 == low.len())
 }
 /// A day that begins at this word, and how many words it takes.
 fn day_at(say: Say, low: &[String], at: usize, today: Date) -> Option<(Date, usize)> {
@@ -234,6 +266,7 @@ fn day_at(say: Say, low: &[String], at: usize, today: Date) -> Option<(Date, usi
     }
     let near: [(Of, i64); 3] = [(|w| &w.today, 0), (|w| &w.tomorrow, 1), (|w| &w.after_tomorrow, 2)];
     let near = near.into_iter().filter_map(|(of, days)| Some((today.add(days), phrase(say, of, low, at)?)));
+    let near = near.chain(evening(say, low, at).map(|n| (today, n)));
     let days: [Of; 7] = [|w| &w.days[0], |w| &w.days[1], |w| &w.days[2], |w| &w.days[3], |w| &w.days[4], |w| &w.days[5], |w| &w.days[6]];
     let named = days.into_iter().enumerate().filter_map(|(wd, of)| {
         let n = phrase(say, of, low, at)?;
@@ -300,7 +333,7 @@ fn apart(w: &'static Words, part: &str) -> String {
                 }
             }
         }
-        let days = [&w.today, &w.tomorrow, &w.after_tomorrow].into_iter().chain(&w.days).flatten();
+        let days = [&w.today, &w.tonight, &w.tomorrow, &w.after_tomorrow].into_iter().chain(&w.days).flatten();
         let day = days.filter(|d| rest.starts_with(**d)).map(|d| d.len()).max();
         let time = || {
             let from = half(rest).unwrap_or(0);
@@ -394,7 +427,7 @@ fn read(say: Say, text: &str, today: Date, page: Date) -> Option<Entry> {
         }
         if long.is_none() {
             // Only of something that has a beginning: "Walk the dog for 2 hours" is a thing to do.
-            let begins = |from: usize| (from..low.len()).any(|j| time_at(say, &low, j).is_some_and(|t| !t.2));
+            let begins = |from: usize| (from..low.len()).any(|j| time_at(say, &low, j, false).is_some_and(|t| !t.2));
             if let Some((l, n)) = lasts(say, &low, i).filter(|l| minutes.is_some() || begins(i + l.1)) {
                 long = Some(l);
                 i += n;
@@ -402,7 +435,7 @@ fn read(say: Say, text: &str, today: Date, page: Date) -> Option<Entry> {
             }
         }
         if minutes.is_none() {
-            if let Some((m, n, dotted)) = time_at(say, &low, i) {
+            if let Some((m, n, dotted)) = time_at(say, &low, i, false) {
                 if dotted && !beside_day && ends_with(say, |w| &w.at, &low[..i]) == 0 {
                     maybe = Some((words.len(), m));
                     words.push(i);
@@ -433,6 +466,11 @@ fn read(say: Say, text: &str, today: Date, page: Date) -> Option<Entry> {
                     words.pop();
                 }
                 drop_joiner(&mut words);
+                if evening(say, &low, i).is_some() {
+                    // "Réserver une table pour ce soir"
+                    let last: Vec<String> = words.iter().map(|i| low[*i].clone()).collect();
+                    words.truncate(words.len() - ends_with(say, |w| &w.aims, &last));
+                }
                 i += n;
                 continue;
             }
@@ -688,6 +726,117 @@ mod tests {
             (got != (*title, *ahead, *time)).then(|| format!("{code}: {text} -> {got:?}"))
         });
         assert_eq!(wrong.collect::<Vec<_>>(), Vec::<String>::new());
+    }
+    /// Those of them that are read as something else on a Thursday: language, text, title, days ahead, minutes.
+    fn misread(all: &[(&str, &str, &str, i64, Option<i64>)]) -> Vec<String> {
+        let t = Date::new(2026, 12, 24);
+        let read = |(code, text, title, ahead, time): &(&str, &str, &str, i64, Option<i64>)| {
+            let e = read(&say(&["en", code]), text, t, t).unwrap_or_else(|| panic!("{text}"));
+            let got = (e.title.as_str(), e.day.days() - t.days(), e.minutes);
+            (got != (*title, *ahead, *time)).then(|| format!("{code}: {text} -> {got:?}"))
+        };
+        all.iter().filter_map(read).collect()
+    }
+    /// "mon" is Monday in English, which is always understood, and "à" stands before a day in French. Together they are no day.
+    #[test]
+    fn a_word_of_one_language_is_no_day_of_another() {
+        let all = [
+            ("fr", "Écrire à mon frère à 15h", "Écrire à mon frère", 0, Some(900)),
+            ("fr", "Téléphoner à mon frère", "Téléphoner à mon frère", 0, None),
+            ("fr", "Passer à mon bureau demain à 15h", "Passer à mon bureau", 1, Some(900)),
+            ("fr", "Demander à mon père vendredi 18h", "Demander à mon père", 1, Some(1080)),
+            ("en", "Dentist on mon", "Dentist", 4, None),
+            ("en", "Lunch on sat with Ann", "Lunch with Ann", 2, None),
+            ("de", "Essen am Sa mit Ann", "Essen mit Ann", 2, None),
+            ("it", "Cena per ven con Ada", "Cena con Ada", 1, None),
+            ("pt", "Jantar na sexta com Ana", "Jantar com Ana", 1, None),
+            ("pl", "Kino w pt z Anną", "Kino z Anną", 1, None),
+            ("ru", "Кино в пт с Анной", "Кино с Анной", 1, None),
+            ("es", "Cena el vie con Ana", "Cena con Ana", 1, None),
+        ];
+        assert_eq!(misread(&all), Vec::<String>::new());
+    }
+    #[test]
+    fn this_evening_is_in_the_evening() {
+        let all = [
+            ("en", "Movie tonight at 8:30", "Movie", 0, Some(1230)),
+            ("en", "Tonight at 8:30 movie", "movie", 0, Some(1230)),
+            ("en", "Movie at 8:30 tonight", "Movie", 0, Some(1230)),
+            ("en", "Movie this evening at 8.30", "Movie", 0, Some(1230)),
+            ("en", "Tonight dinner with Ann at 7:15", "dinner with Ann", 0, Some(1155)),
+            ("en", "Movie tonight 20:30", "Movie", 0, Some(1230)),
+            ("en", "Movie tonight 8pm", "Movie", 0, Some(1200)),
+            ("fr", "Film ce soir à 8h30", "Film", 0, Some(1230)),
+            ("fr", "Film ce soir 8h30", "Film", 0, Some(1230)),
+            ("fr", "Ce soir à 8 h 30 film", "film", 0, Some(1230)),
+            ("fr", "Film à 8h30 avec Luc ce soir", "Film avec Luc", 0, Some(1230)),
+            ("fr", "Dîner ce soir à 20h", "Dîner", 0, Some(1200)),
+            ("fr", "Réserver une table pour ce soir à 8h30", "Réserver une table", 0, Some(1230)),
+            ("de", "Film heute Abend um 8:30", "Film", 0, Some(1230)),
+            ("de", "Heute Abend um 8 Uhr Film", "Film", 0, Some(1200)),
+            ("de", "Tisch für heute Abend 8:30", "Tisch", 0, Some(1230)),
+            ("es", "Película esta noche a las 8:30", "Película", 0, Some(1230)),
+            ("es", "Cena para esta noche 21:00", "Cena", 0, Some(1260)),
+            ("it", "Film stasera alle 8:30", "Film", 0, Some(1230)),
+            ("it", "Film questa sera alle ore 8:30", "Film", 0, Some(1230)),
+            ("pl", "Film dziś wieczorem o 8:30", "Film", 0, Some(1230)),
+            ("pl", "Dzisiaj wieczorem 20:30 film", "film", 0, Some(1230)),
+            ("pt", "Filme hoje à noite às 8:30", "Filme", 0, Some(1230)),
+            ("pt", "Filme esta noite às 8h30", "Filme", 0, Some(1230)),
+            ("ru", "Фильм сегодня вечером в 8:30", "Фильм", 0, Some(1230)),
+            ("zh-cn", "今晚8点半看电影", "看电影", 0, Some(1230)),
+            ("zh-cn", "今天晚上8点看电影", "看电影", 0, Some(1200)),
+        ];
+        assert_eq!(misread(&all), Vec::<String>::new());
+    }
+    #[test]
+    fn not_everything_about_this_evening_is_in_the_evening() {
+        let all = [
+            ("en", "Movie today at 8:30", "Movie", 0, Some(510)),
+            ("en", "Finish tonight, not at 8:30 am", "Finish not", 0, Some(510)),
+            ("en", "Pick up the cake at 10:30 for tonight", "Pick up the cake", 0, Some(630)),
+            ("en", "Pack tonight, leave tomorrow at 8:30", "Pack tonight, leave", 1, Some(510)),
+            ("fr", "Film aujourd'hui à 8h30", "Film", 0, Some(510)),
+            ("fr", "Film demain à 8h30", "Film", 1, Some(510)),
+            ("fr", "Acheter le gâteau à 10h pour ce soir", "Acheter le gâteau", 0, Some(600)),
+            ("fr", "Préparer le dîner de ce soir", "Préparer le dîner de ce soir", 0, None),
+            ("fr", "Acheter ce livre à 10h", "Acheter ce livre", 0, Some(600)),
+            ("fr", "Un soir à 8h30", "Un soir", 0, Some(510)),
+            ("de", "Kuchen um 10 Uhr für heute Abend holen", "Kuchen holen", 0, Some(600)),
+            ("de", "Zahnarzt heute um 8:30", "Zahnarzt", 0, Some(510)),
+            ("es", "Comprar pan a las 9:30 para esta noche", "Comprar pan", 0, Some(570)),
+            ("it", "Ritirare la torta alle 10:30 per stasera", "Ritirare la torta", 0, Some(630)),
+            ("pt", "Buscar o bolo às 10h para hoje à noite", "Buscar o bolo", 0, Some(600)),
+            ("pl", "Odebrać tort o 10:30 na dziś wieczorem", "Odebrać tort", 0, Some(630)),
+            ("ru", "Врач сегодня в 8:30", "Врач", 0, Some(510)),
+            ("zh-cn", "今天8点半开会", "开会", 0, Some(510)),
+            // Midnight is not noon. Better no time than a wrong one.
+            ("zh-cn", "今晚12点看球", "12点 看球", 0, None),
+        ];
+        assert_eq!(misread(&all), Vec::<String>::new());
+        assert_eq!(whole(&["en", "fr"], "Film ce soir de 8h30 à 11h"), ("Film".into(), 0, Some(1230), Some(1380), Repeat::default()));
+        assert_eq!(whole(&["en", "fr"], "Film ce soir 9h-12h"), ("Film".into(), 0, Some(1260), Some(1440), Repeat::default()));
+    }
+    #[test]
+    fn a_short_day_before_the_word_of_its_time() {
+        let all = [
+            ("en", "Dentist wed at 3pm", "Dentist", 6, Some(900)),
+            ("en", "Dentist fri @ 3:30 pm", "Dentist", 1, Some(930)),
+            ("de", "Zahnarzt Mo um 15 Uhr", "Zahnarzt", 4, Some(900)),
+            ("es", "Dentista vie a las 15:30", "Dentista", 1, Some(930)),
+            ("it", "Dentista ven alle 15:30", "Dentista", 1, Some(930)),
+            ("pt", "Reunião segunda às 15h", "Reunião", 4, Some(900)),
+            ("pl", "Dentysta pt o 15:30", "Dentysta", 1, Some(930)),
+            ("ru", "Врач пт в 15:30", "Врач", 1, Some(930)),
+            // Ordinary words.
+            ("en", "They sat at 5 tables", "They sat at 5 tables", 0, None),
+            ("en", "Watch the sun at 5pm", "Watch the sun", 0, Some(1020)),
+            ("de", "Anruf so um 15 Uhr", "Anruf so", 0, Some(900)),
+            ("de", "Anruf so gegen 15 Uhr", "Anruf so", 0, Some(900)),
+            ("de", "Treffen mit Mo um 15 Uhr", "Treffen mit Mo", 0, Some(900)),
+            ("it", "Pranzo con Dom alle 13:00", "Pranzo con Dom", 0, Some(780)),
+        ];
+        assert_eq!(misread(&all), Vec::<String>::new());
     }
     #[test]
     fn german_russian_and_chinese() {

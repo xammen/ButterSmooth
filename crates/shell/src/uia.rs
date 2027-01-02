@@ -91,6 +91,7 @@ fn surface_no(s: Slot) -> usize {
         Slot::Pop => 3,
         Slot::Centre => 6 + Island::ALL.len(),
         Slot::Table => 8 + Island::ALL.len(),
+        Slot::Guise => 9 + Island::ALL.len(),
         Slot::Arrival(n) => ARRIVALS + n as usize,
         Slot::Bar(Island::Parcel) => 7 + Island::ALL.len(),
         Slot::Bar(i) => 4 + Island::ALL.iter().chain(&[Island::Start]).position(|x| *x == i).unwrap_or(Island::ALL.len() + 1),
@@ -113,6 +114,7 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
         n if n == 6 + Island::ALL.len() => Slot::Centre,
         n if n == 7 + Island::ALL.len() => Slot::Bar(Island::Parcel),
         n if n == 8 + Island::ALL.len() => Slot::Table,
+        n if n == 9 + Island::ALL.len() => Slot::Guise,
         n if (ARRIVALS..=ARRIVALS + smooth_core::arrivals::NUMBERS as usize).contains(&n) => Slot::Arrival((n - ARRIVALS) as u16),
         n => Slot::Bar(*Island::ALL.get(n.checked_sub(4)?)?),
     };
@@ -126,8 +128,8 @@ pub fn publish(a: &App) {
         let mut out = Snap { window: a.screens.is_own(s.input).then(|| a.st.app_name(crate::state::SETTINGS)), origin: (s.m.x, s.m.y), ..Default::default() };
         // The windows of Alt+Tab are there twice, and one of them is enough to hear about.
         let windows = if s.surface(Slot::Centre).is_some() { Slot::Centre } else { Slot::Sheet };
-        let bar = s.bar.iter().map(|b| Slot::Bar(b.0)).chain(s.arrival_slots()).filter(|_| s.heard());
-        let slots = [Slot::Menu, windows, Slot::Pop, Slot::Table].into_iter().chain(bar);
+        let bar = s.bar.iter().map(|b| Slot::Bar(b.0)).chain(s.arrival_slots()).filter(|_| s.heard() && !s.is_turned());
+        let slots = [Slot::Menu, Slot::Guise, windows, Slot::Pop, Slot::Table].into_iter().chain(bar);
         for slot in slots {
             let Some(f) = s.surface(slot).filter(|_| !matches!(slot, Slot::Bar(i) if !s.shows(i))) else { continue };
             let group = surface_no(slot) << 20 | GROUP;

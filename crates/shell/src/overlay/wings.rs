@@ -76,7 +76,7 @@ impl Overlay {
         self.main = main;
         for (zone, r) in &to {
             let found = self.wings.iter().position(|w| w.zone == *zone);
-            let seen = !self.ctx.docked;
+            let seen = !self.ctx.docked && st.turned(self.m.id).is_none();
             let n = match found {
                 Some(n) => {
                     let w = &self.wings[n];

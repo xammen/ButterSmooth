@@ -1,7 +1,8 @@
 //! Reading and writing the clipboard. Anything a password manager marks as secret is ignored.
 use crate::image::Pixels;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
-use std::sync::OnceLock;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -12,6 +13,11 @@ use windows::Win32::System::Ole::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+windows_core::link!("user32.dll" "system" fn GetProcessWindowStation() -> HANDLE);
+windows_core::link!("user32.dll" "system" fn GetUserObjectInformationW(o: HANDLE, what: i32, to: *mut [u32; 3], size: u32, needed: *mut u32) -> BOOL);
+
+pub mod lend;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Clip {
     Text(String),
@@ -21,12 +27,33 @@ pub enum Clip {
     Png(Vec<u8>),
 }
 
+/// Whether the clipboard belongs to somebody this program has nothing to do with: it only tries something out, and is where they work.
+/// A test may have a window station of its own, which nobody sees, and that has a clipboard of its own.
+fn aside() -> bool {
+    #[cfg(test)]
+    if AWAY.load(Relaxed) {
+        return false;
+    }
+    /// Whether it is inherited, nothing, and what it is like.
+    const FLAGS: i32 = 1;
+    const VISIBLE: u32 = 1;
+    let mut f = [0u32; 3];
+    crate::util::tries_out() && (!unsafe { GetUserObjectInformationW(GetProcessWindowStation(), FLAGS, &mut f, size_of_val(&f) as u32, std::ptr::null_mut()) }.as_bool() || f[2] & VISIBLE != 0)
+}
+
+/// For a test that waits until nobody is there, and compares what they have copied before and after.
+#[cfg(test)]
+pub static AWAY: AtomicBool = AtomicBool::new(false);
+
 struct Open;
 impl Open {
     fn new(owner: isize) -> Option<Open> {
         Open::within(owner, 8)
     }
     fn within(owner: isize, tries: u32) -> Option<Open> {
+        if aside() {
+            return None;
+        }
         // Another program may be holding it for a moment.
         for _ in 0..tries {
             if unsafe { OpenClipboard(Some(crate::util::hwnd(owner))) }.is_ok() {
@@ -53,6 +80,42 @@ pub fn owner() -> isize {
 pub fn owner_program() -> Option<String> {
     let h = unsafe { GetClipboardOwner() }.ok()?;
     crate::util::process_path(crate::wins::pid(h))
+}
+/// The Snipping Tool gives up saving its file when somebody opens the clipboard while it is still working on it. So this waits until
+/// nothing has changed there for a moment, without opening it, for two seconds at most. `rest` waits for that long, and says whether to go
+/// on. Whoever else can wait does so meanwhile: see `left_alone`.
+pub fn settle(rest: impl FnMut(Duration) -> bool) {
+    struct Over;
+    impl Drop for Over {
+        fn drop(&mut self) {
+            *BUSY.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            BUSY.1.notify_all();
+        }
+    }
+    *BUSY.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    let _over = Over;
+    settled(|| unsafe { GetClipboardSequenceNumber() }, rest);
+}
+const STEP: Duration = Duration::from_millis(50);
+fn settled(sequence: impl Fn() -> u32, mut rest: impl FnMut(Duration) -> bool) {
+    let (mut last, mut still) = (sequence(), 0);
+    for _ in 0..40 {
+        if !rest(STEP) {
+            return;
+        }
+        let now = sequence();
+        still = if now == last { still + 1 } else { 0 };
+        last = now;
+        if still == 6 {
+            return;
+        }
+    }
+}
+static BUSY: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+/// Another program is still working on what it has copied: wait until it is done. Not for the thread with the windows.
+pub(crate) fn left_alone() {
+    let busy = BUSY.0.lock().unwrap_or_else(|e| e.into_inner());
+    drop(BUSY.1.wait_timeout_while(busy, STEP * 42, |b| *b));
 }
 /// Ask to be told, through `WM_CLIPBOARDUPDATE`, when the clipboard changes.
 pub fn watch(h: isize) {
@@ -136,7 +199,7 @@ pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
         if sequence != 0 && sequence == *last {
             return None;
         }
-        if secret() {
+        if secret() || has(RegisterClipboardFormatW(LISTED)) {
             return None;
         }
         let clip = read_open()?;
@@ -272,15 +335,24 @@ fn as_dib(p: &Pixels) -> Vec<u8> {
     }
     b
 }
+fn block(data: &[u8]) -> Option<HGLOBAL> {
+    unsafe {
+        // Windows gives none of no size, and some mark something by being there and empty.
+        let g = GlobalAlloc(GMEM_MOVEABLE, data.len().max(1)).ok()?;
+        let p = GlobalLock(g) as *mut u8;
+        if p.is_null() {
+            let _ = GlobalFree(Some(g));
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+        let _ = GlobalUnlock(g);
+        Some(g)
+    }
+}
 fn put(format: u32, data: &[u8]) -> bool {
     unsafe {
-        let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, data.len()) else { return false };
-        let p = GlobalLock(g) as *mut u8;
-        let taken = !p.is_null() && {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
-            let _ = GlobalUnlock(g);
-            SetClipboardData(format, Some(HANDLE(g.0))).is_ok()
-        };
+        let Some(g) = block(data) else { return false };
+        let taken = SetClipboardData(format, Some(HANDLE(g.0))).is_ok();
         // Only what Windows has taken is its own to free.
         if !taken {
             let _ = GlobalFree(Some(g));
@@ -331,33 +403,147 @@ pub fn write(owner: isize, c: Clip) -> Writing {
 pub fn write_secret(owner: isize, t: &str) -> Writing {
     begin(owner, Clip::Text(t.into()), true)
 }
+/// The same for a screenshot that our own list has.
+pub fn write_shot(owner: isize, png: Vec<u8>, wanted: Arc<AtomicBool>) -> Writing {
+    begin_if(owner, Clip::Png(png), true, wanted)
+}
+/// A screenshot, at once, and like `write_secret` in nobody's history: what is covered on it later could not be taken back from there.
+/// It says under which number it is in there, or 0. If it is not `wanted` any more when its turn comes it does not get there: that is asked
+/// with the clipboard open, so what takes its place always comes after it. Not for a thread with windows.
+pub fn write_picture(owner: isize, p: &Pixels, wanted: impl Fn() -> bool) -> u32 {
+    write_with(owner, p, None, wanted)
+}
+/// The same with its PNG, both at once, so nothing of somebody else gets in between.
+pub fn write_whole(owner: isize, p: &Pixels, png: &[u8], wanted: impl Fn() -> bool) -> u32 {
+    write_with(owner, p, Some(png), wanted)
+}
+/// Under which number the clipboard is now. Whoever puts something in there changes it.
+pub fn number() -> u32 {
+    if aside() {
+        return NUMBER.load(Relaxed);
+    }
+    unsafe { GetClipboardSequenceNumber() }
+}
+fn write_with(owner: isize, p: &Pixels, png: Option<&[u8]>, wanted: impl Fn() -> bool) -> u32 {
+    if aside() {
+        std::thread::sleep(Duration::from_millis(SLOW.load(Relaxed)));
+        if !wanted() {
+            return 0;
+        }
+        return pretend(Kept::Picture(p.clone(), true));
+    }
+    let data = as_dib(p);
+    let Some(_open) = Open::within(owner, 100).filter(|_| wanted()) else { return 0 };
+    unsafe {
+        let _ = EmptyClipboard();
+        if !mark() || !put(CF_DIB.0 as u32, &data) || !png.is_none_or(|b| put(RegisterClipboardFormatW(PNG), b)) {
+            return 0;
+        }
+        put(RegisterClipboardFormatW(LISTED), &[1]);
+        GetClipboardSequenceNumber()
+    }
+}
+/// The same picture as a PNG beside it, unless something else is in there by now: that takes longer to make, and nobody waits for it.
+/// Under which number both are there then, or 0.
+pub fn add_png(owner: isize, number: u32, png: &[u8]) -> u32 {
+    if aside() {
+        return number;
+    }
+    let Some(_open) = Open::within(owner, 100) else { return 0 };
+    unsafe {
+        if number != 0 && GetClipboardSequenceNumber() == number && put(RegisterClipboardFormatW(PNG), png) {
+            GetClipboardSequenceNumber()
+        } else {
+            0
+        }
+    }
+}
+/// A text that was read from the screen. Like any other it stays in the history of whoever keeps one. If it is not `wanted` any more when
+/// its turn comes it does not get there.
+pub fn write_text(owner: isize, t: String, wanted: Arc<AtomicBool>) -> Writing {
+    begin_if(owner, Clip::Text(t), false, wanted)
+}
+/// What a test, a guest or a stage has copied. The real clipboard belongs to somebody who is at work, on whichever desktop this is.
+#[derive(Clone, Debug)]
+pub enum Kept {
+    Text(String),
+    /// Nobody was to keep it.
+    Secret(String),
+    Picture(Pixels, bool),
+    Other(Clip),
+}
+pub static KEPT: Mutex<Vec<Kept>> = Mutex::new(vec![]);
+/// For a test: another program keeps the pretended one to itself.
+pub static REFUSES: AtomicBool = AtomicBool::new(false);
+/// And here it has the pretended one open for so many milliseconds.
+pub static SLOW: AtomicU64 = AtomicU64::new(0);
+static NUMBER: AtomicU32 = AtomicU32::new(0);
+/// Under which number it is there, or 0.
+fn pretend(k: Kept) -> u32 {
+    if REFUSES.load(Relaxed) {
+        return 0;
+    }
+    let mut all = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if !crate::util::tests() {
+        // Nobody asks a guest for all of them.
+        all.clear();
+    }
+    all.push(k);
+    NUMBER.fetch_add(1, Relaxed) + 1
+}
+/// Beside a picture of ours: our own list has it already.
+const LISTED: PCWSTR = w!("ButterSmoothListed");
+const MARKS: [PCWSTR; 3] = [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")];
+/// Ask everybody not to keep what is put in now. Better not copied than kept where nobody expects it.
+fn mark() -> bool {
+    MARKS.into_iter().all(|name| put(unsafe { RegisterClipboardFormatW(name) }, &0u32.to_le_bytes()))
+}
 fn begin(owner: isize, c: Clip, secret: bool) -> Writing {
-    type Job = (isize, Clip, bool, Sender<bool>);
+    begin_if(owner, c, secret, Arc::new(AtomicBool::new(true)))
+}
+fn begin_if(owner: isize, c: Clip, secret: bool, wanted: Arc<AtomicBool>) -> Writing {
+    if aside() {
+        let (tx, rx) = channel();
+        let kept = match c {
+            Clip::Text(t) if secret => Kept::Secret(t),
+            Clip::Text(t) => Kept::Text(t),
+            Clip::Png(b) if secret => crate::image::decode(&b, 0).map_or(Kept::Other(Clip::Png(b)), |p| Kept::Picture(p, true)),
+            c => Kept::Other(c),
+        };
+        let write = move || _ = tx.send(wanted.load(Relaxed) && 0 != pretend(kept));
+        match SLOW.load(Relaxed) {
+            0 => write(),
+            ms => crate::util::thread("copy", move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                write();
+            }),
+        }
+        return Writing(rx);
+    }
+    type Job = (isize, Clip, bool, Arc<AtomicBool>, Sender<bool>);
     static WRITER: OnceLock<Sender<Job>> = OnceLock::new();
     let writer = WRITER.get_or_init(|| {
         let (tx, rx) = channel::<Job>();
         crate::util::urgent_thread("copy", move || {
-            for (owner, c, secret, done) in rx {
-                let _ = done.send(write_as(owner, &c, secret));
+            for (owner, c, secret, wanted, done) in rx {
+                let _ = done.send(write_as(owner, &c, secret, &wanted));
             }
         });
         tx
     });
     let (tx, rx) = channel();
-    let _ = writer.send((owner, c, secret, tx));
+    let _ = writer.send((owner, c, secret, wanted, tx));
     Writing(rx)
 }
-fn write_as(owner: isize, c: &Clip, secret: bool) -> bool {
+fn write_as(owner: isize, c: &Clip, secret: bool, wanted: &AtomicBool) -> bool {
     unsafe {
         let Some(_open) = Open::new(owner) else { return false };
+        if !wanted.load(Relaxed) {
+            return false;
+        }
         let _ = EmptyClipboard();
-        if secret {
-            for name in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")] {
-                // Better not copied than kept where nobody expects it.
-                if !put(RegisterClipboardFormatW(name), &0u32.to_le_bytes()) {
-                    return false;
-                }
-            }
+        if secret && !mark() {
+            return false;
         }
         match c {
             Clip::Text(t) => put(CF_UNICODETEXT.0 as u32, &t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>()),
@@ -382,6 +568,39 @@ fn write_as(owner: isize, c: &Clip, secret: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn it_waits_until_the_clipboard_is_left_alone() {
+        let rests = |changes: &dyn Fn(u32) -> u32, most: u32| {
+            let n = std::cell::Cell::new(0);
+            settled(
+                || changes(n.get()),
+                |_| {
+                    n.set(n.get() + 1);
+                    n.get() < most
+                },
+            );
+            n.get()
+        };
+        assert_eq!(rests(&|_| 7, 99), 6, "nobody is at it");
+        assert_eq!(rests(&|n| n.min(4), 99), 10, "from the last change on");
+        assert_eq!(rests(&|n| n, 99), 40, "not for ever");
+        assert_eq!(rests(&|n| n, 3), 3, "something else is more urgent");
+        // Whoever else of ours wants it waits for that, and no longer.
+        left_alone();
+        let (says, begun) = channel();
+        let one = std::thread::spawn(move || {
+            settle(|_| {
+                let _ = says.send(());
+                std::thread::sleep(Duration::from_millis(120));
+                false
+            });
+        });
+        begun.recv().unwrap();
+        let since = Instant::now();
+        left_alone();
+        assert!(since.elapsed() > Duration::from_millis(80) && since.elapsed() < Duration::from_millis(1500), "{:?}", since.elapsed());
+        one.join().unwrap();
+    }
     /// The clipboard is not open here, so nothing gets there.
     #[test]
     fn what_windows_does_not_take_is_given_back() {

@@ -42,7 +42,7 @@ use smooth_compose::progress::Progress;
 use smooth_compose::talk;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Painter, Shape};
 use smooth_core::centre::Thing;
-use smooth_core::color::Color;
+use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Edge, Island, StartMotion};
 use smooth_core::flow::stand;
 use smooth_core::layout::carried;
@@ -66,6 +66,16 @@ pub struct Cx<'a> {
     pub lens: &'a Lens,
     /// When all that moves together sets out.
     pub now: Instant,
+}
+impl Cx<'_> {
+    /// The colours of what lies there.
+    pub fn pal(&self) -> Palette {
+        if self.ctx.night {
+            self.st.night()
+        } else {
+            self.st.pal
+        }
+    }
 }
 
 /// Paint `l`, unless exactly that is on it already, or on another screen. `told`: what the rehearsal of it has returned.
@@ -287,7 +297,7 @@ impl Body {
         let hover = Ground::new(cx)?;
         scroller.Children()?.InsertBelow(&hover.visual, &flow.over)?;
         let thumb = c.CreateSpriteVisual()?;
-        thumb.SetBrush(&c.CreateColorBrushWithColor(smooth_compose::glass::ui_color(cx.st.pal.faint))?)?;
+        thumb.SetBrush(&c.CreateColorBrushWithColor(smooth_compose::glass::ui_color(cx.pal().faint))?)?;
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
@@ -715,7 +725,7 @@ impl Body {
         match self.out.ring {
             Some((r, q)) => {
                 if self.ring.is_none() {
-                    let f = Frame::new(cx.gfx, (2.0 * k).round(), cx.st.pal.chosen)?;
+                    let f = Frame::new(cx.gfx, (2.0 * k).round(), cx.pal().chosen)?;
                     kids.InsertAtTop(&f.visual)?;
                     self.ring = Some(f);
                 }
@@ -840,7 +850,7 @@ fn caret(
     let same = std::mem::replace(typing, cx.st.field) == cx.st.field;
     let was = slot.as_ref().filter(|_| same).map(|c| c.visual.Offset()).transpose()?;
     if slot.is_none() {
-        *slot = Some(Caret::new(cx.gfx, cx.st.pal.accent)?);
+        *slot = Some(Caret::new(cx.gfx, cx.pal().accent)?);
         kids.InsertAtTop(&slot.as_ref().unwrap().visual)?;
     }
     let c = slot.as_ref().unwrap();
@@ -872,7 +882,7 @@ struct Ground {
 impl Ground {
     fn new(cx: &Cx) -> Result<Ground> {
         let visual = cx.gfx.compositor.CreateContainerVisual()?;
-        let make = || Frame::new(cx.gfx, 0.0, cx.st.pal.glow);
+        let make = || Frame::new(cx.gfx, 0.0, cx.pal().glow);
         let all = [make()?, make()?, make()?];
         for f in &all {
             visual.Children()?.InsertAtTop(&f.visual)?;
@@ -961,7 +971,7 @@ impl Live {
         }
         // What fills glides slower than what moves: a report every quarter of a second is one long movement.
         let on = if new { cx.motion.follow() } else { cx.motion.pour() };
-        self.line.as_ref().unwrap().show(&crate::progress::look(&cx.st.pal, *load), was / r.w, on, time)
+        self.line.as_ref().unwrap().show(&crate::progress::look(&cx.pal(), *load), was / r.w, on, time)
     }
 }
 /// On its way out of the row: where the middle of it goes, half its width, and until when it can be seen.
@@ -1097,9 +1107,9 @@ impl Hidden {
         visual.SetOffset(Vector3 { X: a.x, Y: a.y, Z: 0.0 })?;
         visual.SetSize(Vector2 { X: a.w, Y: a.h })?;
         visual.SetOpacity(0.0)?;
-        let disc = Frame::new(cx.gfx, 0.0, cx.st.pal.track)?;
+        let disc = Frame::new(cx.gfx, 0.0, cx.pal().track)?;
         let glyph = cx.gfx.layer()?;
-        let (col, much) = self.is.look.paint(&cx.st.pal);
+        let (col, much) = self.is.look.paint(&cx.pal());
         glyph.paint(self.r.w, self.r.h, k, |p| p.icon(self.is.glyph, p.area(), CROSS, col))?;
         glyph.visual.SetOpacity(much)?;
         if let Some(v) = edges {
@@ -1891,7 +1901,7 @@ impl Page {
         match self.out.ring {
             Some((r, q)) => {
                 if self.ring.is_none() {
-                    let f = Frame::new(cx.gfx, (2.0 * k).round(), cx.st.pal.chosen)?;
+                    let f = Frame::new(cx.gfx, (2.0 * k).round(), cx.pal().chosen)?;
                     self.root.Children()?.InsertAtTop(&f.visual)?;
                     self.ring = Some(f);
                 }
@@ -1914,7 +1924,7 @@ impl Page {
             return Ok(());
         };
         if self.mark.is_none() {
-            let f = Frame::new(cx.gfx, 0.0, cx.st.pal.chosen)?;
+            let f = Frame::new(cx.gfx, 0.0, cx.pal().chosen)?;
             self.root.Children()?.InsertAtBottom(&f.visual)?;
             self.mark = Some(f);
         }
@@ -2017,7 +2027,7 @@ impl Page {
         if over.is_some() {
             return Ok(());
         }
-        b.show(&i.way, i.surge, i.known, i.held, cx.st.pal.dark, !cx.motion.reduced, cx.now, cx.motion.content_in())?;
+        b.show(&i.way, i.surge, i.known, i.held, cx.pal().dark, !cx.motion.reduced, cx.now, cx.motion.content_in())?;
         if i.over {
             *over = Some(cx.now);
             b.end()?;
@@ -2110,7 +2120,7 @@ impl Page {
             match &s.draw {
                 Drawn::Dot(..) => {
                     if live.dot.is_none() {
-                        let f = Frame::new(cx.gfx, 0.0, cx.st.pal.faint)?;
+                        let f = Frame::new(cx.gfx, 0.0, cx.pal().faint)?;
                         live.slide.visual.Children()?.InsertAtTop(&f.visual)?;
                         kids.InsertAtBottom(&live.slide.visual)?;
                         live.dot = Some(f);
@@ -2182,7 +2192,7 @@ impl Page {
                     } else if fresh || changed || l.stale() {
                         l.paint(s.r.w, s.r.h, k * more as f32, |p| {
                             let a = p.area();
-                            draw_sprite(p, &cx.st.pal, s, a)
+                            draw_sprite(p, &cx.pal(), s, a)
                         })?;
                         l.stretch()?;
                         l.visual.SetSize(Vector2 { X: r.w, Y: r.h })?;
@@ -2248,7 +2258,7 @@ impl Page {
         let of = |id: &str| tasks.iter().find(|t| t.id == id);
         for s in &mut self.out.sprites {
             let Some(t) = s.key.strip_prefix("dot:").and_then(of) else { continue };
-            let now = views::bar::dot(cx.st, &cx.st.pal, t, s.r.cx(), s.r.y);
+            let now = views::bar::dot(cx.st, &cx.pal(), t, s.r.cx(), s.r.y);
             let Some(live) = self.sprites.get_mut(&s.key).filter(|l| l.sprite.draw != now.draw) else { continue };
             live.dot(cx, &now, false, &mut self.gone)?;
             (live.sprite, *s) = (now.clone(), now);
@@ -2489,7 +2499,7 @@ impl Page {
         }
         let time = cx.motion.bloom();
         let Some(((x, y), (r, q))) = at.zip(self.spot(p).and_then(Spot::lit)).filter(|_| !time.is_zero()) else { return Ok(()) };
-        let c = cx.st.pal.glow;
+        let c = cx.pal().glow;
         let light = c.alpha((c.a * 3.2).min(0.5));
         // Above what is painted, below what moves.
         let (host, above, x, y): (_, Visual, _, _) = match (p, &self.body) {
@@ -2703,7 +2713,7 @@ impl Page {
         match who.and_then(|i| self.out.spots[i].lit()) {
             Some((r, q)) => {
                 if self.open.is_none() {
-                    let f = Frame::new(cx.gfx, 0.0, cx.st.pal.glow)?;
+                    let f = Frame::new(cx.gfx, 0.0, cx.pal().glow)?;
                     self.root.Children()?.InsertAbove(&f.visual, &self.ground_on()?)?;
                     self.open = Some(f);
                 }
@@ -2816,7 +2826,7 @@ impl Page {
         }
         let Some((p, r, q)) = p.and_then(|p| self.spot(p).map(|s| (p, s.ground.unwrap_or(s.r), s.glow.or_else(|| dial::corner(&self.out, s)).unwrap_or(10.0)))) else { return Ok(()) };
         let k = cx.scale;
-        let make = || Frame::new(cx.gfx, (2.0 * k).round(), cx.st.pal.text);
+        let make = || Frame::new(cx.gfx, (2.0 * k).round(), cx.pal().text);
         match p {
             Place::Chrome(_) => {
                 if self.focus.is_none() {
@@ -2972,7 +2982,7 @@ impl Surface {
         if matches!(what, What::Menu(_)) {
             glass.over()?;
         }
-        glass.style(style, &cx.st.pal, Duration::ZERO)?;
+        glass.style(style, &cx.pal(), Duration::ZERO)?;
         glass.set_anchor(anchor.0, anchor.1)?;
         let mut s = Box::new(Surface {
             what: what.clone(),
@@ -3004,7 +3014,7 @@ impl Surface {
         }
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
-        Shape { rect: px(r, cx.scale), radius: views::radius(&cx.st.pal, &self.what, r.h) * cx.scale }
+        Shape { rect: px(r, cx.scale), radius: views::radius(&cx.pal(), &self.what, r.h) * cx.scale }
     }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
@@ -3072,7 +3082,7 @@ impl Surface {
             let mut fill = || -> Result<()> {
                 // The selection frame crosses over from the old page.
                 if let Some(at) = ring {
-                    let f = Frame::new(cx.gfx, (2.0 * cx.scale).round(), cx.st.pal.chosen)?;
+                    let f = Frame::new(cx.gfx, (2.0 * cx.scale).round(), cx.pal().chosen)?;
                     f.go(at, 12.0 * cx.scale, None, Duration::ZERO)?;
                     next.root.Children()?.InsertAtTop(&f.visual)?;
                     next.size = px(r, cx.scale);
@@ -3213,7 +3223,7 @@ impl Surface {
         if first {
             let (c, r) = (&cx.gfx.compositor, views::bar::line(self.rect.h));
             let (host, line) = (c.CreateContainerVisual()?, c.CreateSpriteVisual()?);
-            line.SetBrush(&c.CreateColorBrushWithColor(smooth_compose::glass::ui_color(cx.st.pal.line))?)?;
+            line.SetBrush(&c.CreateColorBrushWithColor(smooth_compose::glass::ui_color(cx.pal().line))?)?;
             let r = px(r, cx.scale);
             line.SetOffset(Vector3 { X: r.x, Y: r.y, Z: 0.0 })?;
             line.SetSize(Vector2 { X: r.w.max(1.0), Y: r.h })?;
@@ -3266,7 +3276,7 @@ impl Surface {
                 fade(v, None, 1.0, Duration::ZERO, Duration::ZERO)?;
             }
         }
-        self.glass.style(style, &cx.st.pal, time)?;
+        self.glass.style(style, &cx.pal(), time)?;
         for (p, _) in self.old.drain(..) {
             p.remove(&self.glass);
         }
@@ -3438,7 +3448,7 @@ mod tests {
         let gfx = Gfx::new().unwrap();
         let mut st = crate::render::demo(true, None, None);
         crate::render::desk(&mut st);
-        let ctx = Ctx { docked: false, apps: 9, monitor: 1, w: 2560.0, h: 1380.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+        let ctx = Ctx { docked: false, apps: 9, monitor: 1, w: 2560.0, h: 1380.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         for k in [1.0f32, 1.25] {
             let (w, h) = (620.0f32, 480.0f32);
             let px = ((w * k) as u32, (h * k) as u32);

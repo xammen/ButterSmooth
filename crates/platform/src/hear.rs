@@ -101,7 +101,7 @@ impl Drop for Real {
     }
 }
 /// Was `process` started by `by`, or by something that was?
-fn under(above: &HashMap<u32, u32>, mut process: u32, by: u32) -> bool {
+pub(crate) fn under(above: &HashMap<u32, u32>, mut process: u32, by: u32) -> bool {
     // Numbers are used again, so there may be a ring.
     for _ in 0..32 {
         match above.get(&process) {

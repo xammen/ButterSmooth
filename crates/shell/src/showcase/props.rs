@@ -39,7 +39,7 @@ impl Desk {
     pub fn cx<'a>(&'a self, cx: &'a Cx) -> Cx<'a> {
         inside(cx, &self.st, self.ctx, self.scale)
     }
-    fn whole(&self) -> (f32, f32) {
+    pub fn whole(&self) -> (f32, f32) {
         (self.ctx.w * self.scale, self.ctx.h * self.scale)
     }
     /// A panel on it. `at`: the point it grows from, if it does.
@@ -59,6 +59,12 @@ pub struct Strip {
     block: Glass,
     pub dock: Rect,
     pub bar: Vec<(Island, Box<Surface>)>,
+    /// What it is instead for a while, seen only as far as its ground reaches; and those on their way out.
+    pub guise: Option<Box<Surface>>,
+    /// The tools of a picture, which lie below that.
+    pub below: Option<Box<Surface>>,
+    front: ContainerVisual,
+    gone: Vec<(Box<Surface>, Instant)>,
 }
 impl Strip {
     pub fn new(cx: &Cx, d: &mut Desk) -> Result<Strip> {
@@ -66,8 +72,12 @@ impl Strip {
         block.style(&d.slab, &d.st.pal, Duration::ZERO)?;
         block.set_anchor(0.5, 1.0)?;
         d.root.Children()?.InsertAtTop(&block.root)?;
-        let mut s = Strip { block, dock: Rect::default(), bar: vec![] };
+        let front = cx.gfx.compositor.CreateContainerVisual()?;
+        front.SetSize(Vector2 { X: d.whole().0, Y: d.whole().1 })?;
+        front.SetClip(&block.hem()?)?;
+        let mut s = Strip { block, dock: Rect::default(), bar: vec![], guise: None, below: None, front, gone: vec![] };
         s.refresh(cx, d, topic::ALL, None)?;
+        d.root.Children()?.InsertAtTop(&s.front)?;
         s.block.show()?;
         Ok(s)
     }
@@ -76,7 +86,17 @@ impl Strip {
         let mut row = layout::islands(&d.st, &cx.gfx.shared, &mut d.ctx, None);
         row.iter_mut().for_each(|p| p.1.x = (p.1.x * d.scale).round() / d.scale);
         let inner = d.cx(cx);
-        if let Some((r, round)) = layout::dock(&d.st, d.ctx, &row) {
+        let turned = d.st.turned(d.ctx.monitor).map(|g| {
+            let what = What::Guise(g);
+            let mut r = layout::guise(&d.st, d.ctx, &row, d.size(cx, &what));
+            r.x = (r.x * d.scale).round() / d.scale;
+            (what, r)
+        });
+        let ground = match &turned {
+            Some((_, r)) => Some((layout::under(&d.st, d.ctx, *r), layout::DOCK_ROUND)),
+            None => layout::dock(&d.st, d.ctx, &row),
+        };
+        if let Some((r, round)) = ground {
             self.dock = r;
             self.block.move_at(smooth_compose::glass::Shape { rect: px(r, d.scale), radius: round * d.scale }, on, inner.now)?;
         }
@@ -92,6 +112,50 @@ impl Strip {
                 }
             }
         }
+        self.turn(&inner, d, turned, dirty, on)?;
+        self.lay_below(cx, d, dirty, on)
+    }
+    fn lay_below(&mut self, cx: &Cx, d: &Desk, dirty: u32, on: Option<Spring>) -> Result<()> {
+        let Some((g, pic)) = d.st.guise_on(d.ctx.monitor).filter(|g| g.is_below()).zip(d.st.shoot.lies) else { return Ok(()) };
+        let what = What::Guise(g);
+        let r = layout::below(&d.st, d.ctx, pic, d.size(cx, &what));
+        let whole = |v: f32| (v * d.scale).round() / d.scale;
+        let r = Rect { x: whole(r.x), y: whole(r.y), ..r };
+        let inner = Cx { ctx: Ctx { night: true, ..d.ctx }, ..d.cx(cx) };
+        if let Some(s) = &mut self.below {
+            return full(s, &inner, &what, r, dirty, on);
+        }
+        let s = Surface::new(&inner, &d.slab, d.whole(), &what, r, (0.5, 0.0))?;
+        s.glass.show()?;
+        d.root.Children()?.InsertAtTop(&s.glass.root)?;
+        self.below = Some(s);
+        Ok(())
+    }
+    /// As `Overlay::set_guise` does it.
+    fn turn(&mut self, inner: &Cx, d: &Desk, want: Option<(What, Rect)>, dirty: u32, on: Option<Spring>) -> Result<()> {
+        if let (Some(s), Some((what, r))) = (&mut self.guise, &want) {
+            if s.what == *what {
+                return full(s, inner, what, *r, dirty, on);
+            }
+        }
+        let ((first, after), out) = (inner.motion.turning_in(), inner.motion.turning_out());
+        let time = |t: Duration| if on.is_none() { Duration::ZERO } else { t };
+        if want.is_some() != self.guise.is_some() {
+            let (to, time, late) = if want.is_none() { (1.0, time(first), time(after)) } else { (0.0, time(out), Duration::ZERO) };
+            self.bar.iter().try_for_each(|b| fade(&b.1.glass.root, None, to, time, late))?;
+        }
+        if let Some(s) = self.guise.take() {
+            fade(&s.glass.root, None, 0.0, time(out), Duration::ZERO)?;
+            self.gone.push((s, inner.now + time(out) + LATE));
+        }
+        let Some((what, r)) = want else { return Ok(()) };
+        let s = Surface::new(inner, &d.bare, d.whole(), &what, r, (0.5, 1.0))?;
+        self.front.Children()?.InsertAtTop(&s.glass.root)?;
+        s.glass.show()?;
+        if on.is_some() {
+            fade(&s.glass.root, Some(0.0), 1.0, first, after)?;
+        }
+        self.guise = Some(s);
         Ok(())
     }
     pub fn of(&mut self, i: Island) -> Option<&mut Surface> {
@@ -99,7 +163,14 @@ impl Strip {
     }
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
         let glass = self.block.tick(now).ok().flatten();
-        self.bar.iter_mut().filter_map(|b| b.1.tick(now)).chain(glass).min()
+        self.gone.retain(|(s, t)| {
+            if now >= *t {
+                let _ = self.front.Children().and_then(|c| c.Remove(&s.glass.root));
+            }
+            now < *t
+        });
+        let guise = [&mut self.guise, &mut self.below].into_iter().flatten().filter_map(|s| s.tick(now)).min();
+        self.bar.iter_mut().filter_map(|b| b.1.tick(now)).chain(glass).chain(guise).chain(self.gone.iter().map(|g| g.1)).min()
     }
 }
 
@@ -135,6 +206,15 @@ pub fn softened(gfx: &Rc<Gfx>, what: &ContainerVisual, (w, h): (f32, f32), soft:
     Ok((v, veil))
 }
 
+/// The way of a hand from one point to another, across and down.
+pub fn way(from: (f32, f32), to: (f32, f32)) -> (Vec<f32>, Vec<f32>) {
+    let far = (to.0 - from.0).hypot(to.1 - from.1);
+    let points = |a: f32, b: f32, bow: f32| -> Vec<f32> {
+        (0..=24).map(|i| i as f32 / 24.0).map(|u| (u, u * u * (3.0 - 2.0 * u) * 0.35 + (1.0 - (1.0 - u).powi(3)) * 0.65)).map(|(u, e)| a + (b - a) * e + bow * 4.0 * u * (1.0 - u)).collect()
+    };
+    (points(from.0, to.0, 0.0), points(from.1, to.1, -far * 0.04))
+}
+
 /// Something small that is moved about, in pixels of the scene.
 pub struct Thing {
     pub layer: Layer,
@@ -155,12 +235,9 @@ impl Thing {
     /// As a hand moves: quickly away, slowly there, and never quite straight.
     pub fn go(&mut self, to: (f32, f32), time: Duration) -> Result<()> {
         let from = std::mem::replace(&mut self.at, to);
-        let far = (to.0 - from.0).hypot(to.1 - from.1);
-        let points = |a: f32, b: f32, bow: f32| -> Vec<f32> {
-            (0..=24).map(|i| i as f32 / 24.0).map(|u| (u, u * u * (3.0 - 2.0 * u) * 0.35 + (1.0 - (1.0 - u).powi(3)) * 0.65)).map(|(u, e)| a + (b - a) * e + bow * 4.0 * u * (1.0 - u)).collect()
-        };
-        run(&self.layer.visual, h!("Offset.X"), &points(from.0, to.0, 0.0), time, Duration::ZERO)?;
-        run(&self.layer.visual, h!("Offset.Y"), &points(from.1, to.1, -far * 0.04), time, Duration::ZERO)
+        let (x, y) = way(from, to);
+        run(&self.layer.visual, h!("Offset.X"), &x, time, Duration::ZERO)?;
+        run(&self.layer.visual, h!("Offset.Y"), &y, time, Duration::ZERO)
     }
 }
 

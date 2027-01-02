@@ -112,7 +112,7 @@ fn spoil(st: &mut State, turn: usize) {
     }
     if let Some(l) = st.post.open.as_mut().and_then(|l| l.letter.as_mut()) {
         let blocks = (0..40).flat_map(|_| [Block::Title(o.text()), Block::Text(o.text())]).collect();
-        *l = Letter { blocks, code: Some(o.text()), files: (0..50).map(|_| o.text()).collect(), cut: true };
+        *l = Letter { blocks, code: Some(o.text()), pass: None, files: (0..50).map(|_| o.text()).collect(), cut: true };
     }
 }
 
@@ -136,7 +136,7 @@ fn odd_data_brings_nothing_down() {
                 spoil(&mut st, turn);
                 st.relist();
                 let at = Instant::now();
-                paint(&gfx, &st, &list, 1.0, name).map_err(|e| e.to_string())?;
+                paint(&gfx, &st, &list, 1.0, name, &[]).map_err(|e| e.to_string())?;
                 slowest = slowest.max((at.elapsed(), name, turn));
                 Ok(())
             }));
@@ -163,7 +163,7 @@ fn a_title_without_an_end_does_not_go_by() {
         CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
     };
     let gfx = Gfx::new().unwrap();
-    let ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+    let ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
     let goes = |title: String| {
         let mut st = demo(true, None, None);
         pick(&mut st, "music").unwrap();

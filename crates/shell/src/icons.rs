@@ -18,9 +18,7 @@ pub const FACE: &str = "face:";
 /// The icon for files with this ending. No file is touched for it.
 pub const KIND: &str = "kind:";
 
-/// Pictures to look at closely: only a few of them are kept.
-pub const BIG: &str = "big:";
-/// The same picture as large as a card of what was copied needs it, and as large as the panel shows it from close by. Only
+/// A picture as large as a card of what was copied needs it, and as large as the panel shows it from close by. Only
 /// those of the cards that are near stay.
 pub const CARD_PICTURE: &str = "card:";
 pub const LARGE: &str = "large:";
@@ -46,7 +44,7 @@ pub const TUBE: &str = "mark:youtube-music";
 pub const BACK: &str = "back:";
 pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     // Of a file on another computer there is only the icon of its kind: that needs no question over there.
-    let file = ["preview:", BIG, CARD_PICTURE, LARGE, FACE].iter().find_map(|p| key.strip_prefix(p));
+    let file = ["preview:", CARD_PICTURE, LARGE, FACE].iter().find_map(|p| key.strip_prefix(p));
     if file.is_some_and(is_far) {
         return None;
     }
@@ -58,14 +56,11 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     }
     let ours = crate::pictures::ours();
     if let Some(p) = file.filter(|p| ours.has(p)) {
-        let size = [("preview:", 256), (BIG, crate::jobs::BIG), (CARD_PICTURE, 640), (LARGE, 1280), (FACE, 128)];
+        let size = [("preview:", 256), (CARD_PICTURE, 640), (LARGE, 1280), (FACE, 128)];
         return ours.show(p, size.iter().find(|s| key.starts_with(s.0))?.1);
     }
     if let Some(p) = key.strip_prefix("preview:") {
         return apps::preview(p, 256);
-    }
-    if let Some(p) = key.strip_prefix(BIG) {
-        return image::load(p, crate::jobs::BIG).ok().or_else(|| apps::preview(p, 256));
     }
     if let Some(p) = key.strip_prefix(CARD_PICTURE) {
         return image::load(p, 640).ok().or_else(|| apps::preview(p, 256));
@@ -236,7 +231,7 @@ mod tests {
     fn no_question_goes_to_another_computer() {
         let far = r"\\192.0.2.1\share\holiday.png";
         let begun = std::time::Instant::now();
-        for of in ["preview:", BIG, CARD_PICTURE, LARGE, FACE] {
+        for of in ["preview:", CARD_PICTURE, LARGE, FACE] {
             assert!(load(&format!("{of}{far}"), None).is_none());
         }
         assert!(load(far, None).is_some(), "the icon of pictures");

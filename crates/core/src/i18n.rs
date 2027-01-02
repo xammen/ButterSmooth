@@ -66,6 +66,10 @@ type Phrases = Vec<&'static str>;
 #[derive(Default)]
 pub struct Words {
     pub today: Phrases,
+    /// Its evening: "tonight".
+    pub tonight: Phrases,
+    /// Before what something is for, where that is none of the joiners: "for", "pour".
+    pub aims: Phrases,
     pub tomorrow: Phrases,
     pub after_tomorrow: Phrases,
     /// From Monday on.
@@ -108,6 +112,8 @@ impl Words {
         let list = |v: &'static str| v.split(',').map(str::trim).filter(|w| !w.is_empty()).collect::<Phrases>();
         let to = match name {
             "today" => &mut self.today,
+            "tonight" => &mut self.tonight,
+            "for" => &mut self.aims,
             "tomorrow" => &mut self.tomorrow,
             "after_tomorrow" => &mut self.after_tomorrow,
             "units" => return self.units = value.split('|').map(list).collect(),

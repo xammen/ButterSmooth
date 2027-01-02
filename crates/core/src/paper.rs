@@ -392,7 +392,9 @@ Elle glisse.
         assert!(since(at("0.2.0"), at("0.6.0"), "en").len() >= 5);
         let ours = include_str!("../../../CHANGELOG.md");
         let newer = between(ours, at("0.1.0"), at("9.0.0"), "en");
-        assert!(newer.iter().all(|p| p.version <= at(env!("CARGO_PKG_VERSION"))), "what was before is told elsewhere");
+        // What has no day yet is still being made.
+        assert!(newer.iter().all(|p| p.day.is_none() || p.version <= at(env!("CARGO_PKG_VERSION"))), "what was before is told elsewhere");
+        assert!(newer.iter().skip(1).all(|p| p.day.is_some()));
     }
     #[test]
     fn scenes_first_and_the_rest_to_read() {

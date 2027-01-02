@@ -91,6 +91,8 @@ pub fn run(args: &[String]) -> Result<()> {
         if name.starts_with("clips-") {
             words(&mut st, name, val("picture"));
         }
+        // `windows=<folder>`: what is in the windows of the large Alt+Tab.
+        let live = val("windows").map_or(vec![], |dir| shop::live(&mut st, dir));
         // `cover=<file>`: with a cover of one's own.
         if let Some(p) = val("cover").and_then(|p| os::image::load(p, 1080).ok()) {
             let tint = smooth_core::color::accent(&p.rgba());
@@ -99,7 +101,7 @@ pub fn run(args: &[String]) -> Result<()> {
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
             gfx.shared.cut();
-            let (w, h, px) = paint(&gfx, &st, &list, scale, name)?;
+            let (w, h, px) = paint(&gfx, &st, &list, scale, name, &live)?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
                 let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -745,7 +747,9 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     if let Some(name) = name.strip_prefix("store-") {
         st.packaged = true;
         smooth_core::asking::fit(&mut st.cfg);
-        return pick(st, name);
+        let what = pick(st, name);
+        shop::dress(st, name);
+        return what;
     }
     // Somebody has the volume of the music: `tune-tab-player`, `tune-browser-muted-face-wave`. With `turned` the wheel turns it now.
     if let Some(name) = name.strip_prefix("tune-") {
@@ -773,6 +777,27 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     }
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        // The toolbox in the bar, and the same with its tools beside it.
+        "toolbox" | "toolbox-out" => {
+            st.cfg.bar.order = vec![Island::Apps, Island::System, Island::Toolbox, Island::Status];
+            st.toolbox.open = name.ends_with("out").then_some(1);
+            return Some(vec![]);
+        }
+        // The bar as the tools of a screenshot: `shoot-pick`, `shoot-edit`, `shoot-text`, `shoot-none`, `shoot-colour`.
+        _ if name.starts_with("shoot-") => {
+            use crate::shoot::Said;
+            let said = match &name[6..] {
+                "text" => Said::Text("La boucle fait 9 km, avec 310 m de montée. Comptez trois heures avec les pauses.".into()),
+                "none" => Said::NoText,
+                "colour" => Said::Color("#F2A765".into()),
+                n => return Some(vec![What::Guise(if n == "edit" { crate::guise::Guise::Edit } else { crate::guise::Guise::Pick })]),
+            };
+            st.shoot.said = Some(said);
+            What::Guise(crate::guise::Guise::Say)
+        }
+        // The bar as a dictation, in all it can say: `dictate-offer`, `-fetch`, `-ready`, `-starts`, `-talk`, `-over`, `-kept`, `-copied`,
+        // `-none`, `-refused`, `-unplugged`, `-lost`.
+        _ if name.starts_with("dictate-") => crate::dictation::pick(st, &name[8..])?,
         // Nothing plays: the button for it, large or small.
         "bar-idle" | "bar-idle-compact" | "bar-idle-tube" => {
             if name.ends_with("tube") {
@@ -995,7 +1020,7 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.bar.order = vec![Island::Apps, Island::Clips, Island::Chat, Island::System, Island::Status];
             What::Island(Island::Clips)
         }
-        "clips" | "clips-pictures" | "clips-search" | "clips-empty" | "clips-text" | "clips-reading" | "clips-notext" | "clips-nolanguage" | "shot" => {
+        "clips" | "clips-pictures" | "clips-search" | "clips-empty" | "clips-text" | "clips-reading" | "clips-notext" | "clips-nolanguage" => {
             copy(st);
             if name.ends_with("pictures") {
                 st.sort = Sort::Pictures;
@@ -1009,10 +1034,7 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.field = Some(Field::Clips);
             st.clips = st.stash.find(st.draft(Field::Clips), st.sort);
             st.selected = 0;
-            match name {
-                "shot" => What::Shot,
-                _ => What::Clips,
-            }
+            What::Clips
         }
         // `report`, or with some of `filled`, `crash`, `long`, `without`, `opened`, `copied`: `report-filled-opened`.
         _ if name.starts_with("report") => crate::sample::report(st, &name["report".len()..])?,
@@ -1043,6 +1065,14 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 st.far.push((w, 2));
             }
             What::Switch
+        }
+        // The large one in the middle: `centre`, `centre-15`, `centre-at3`. Its live pictures come from a folder, see `shop.rs`.
+        _ if name.starts_with("centre") => {
+            windows(st, name.split('-').find_map(|x| x.parse().ok()).unwrap_or(8));
+            if let Some(n) = name.split('-').find_map(|x| x.strip_prefix("at")?.parse().ok()) {
+                st.selected = n;
+            }
+            What::Overview
         }
         "windows" => What::Windows("Notes".into()),
         // How the previews look with: one window, three, minimised ones, odd shapes, many.
@@ -1293,6 +1323,12 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         | "arrivals-coming-failed" => {
             arrived(st, name);
             What::Menu(if name == "arrivals-all" { Menu::Arrivals } else { Menu::Arrival(st.arrivals.shelf.items[1.min(st.arrivals.shelf.items.len() - 1)].id) })
+        }
+        // With the toolbox on the bar, what there is to choose about it.
+        "settings-bar-tools" => {
+            pick(st, "toolbox")?;
+            st.toolbox.folder = r"C:\Users\Camille\Pictures\Screenshots".into();
+            What::Settings(Page::Bar)
         }
         "settings-bar-main" | "settings-bar-own" => {
             use smooth_core::config::AppsOn;
@@ -1575,9 +1611,11 @@ fn goes_on(st: &mut State, words: &str) -> Option<()> {
             }
             "message" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender }),
             "count" => st.seen.clear(),
+            // Several came while the computer was locked.
+            "away" => st.toast = Some(Toast { note: crate::missed::line(3), until: soon, to: To::List }),
             "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
             "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
-            "code" => st.code = Some(Code { digits: "482913".into(), from: "GitHub".into(), copied: false, by_itself: false, until: soon, mail: false }),
+            "code" => st.code = Some(Code { digits: "482913".into(), from: "GitHub".into(), copied: false, by_itself: false, until: soon, mail: false, way: None }),
             "volume" => st.volume_until = Some(soon),
             // That of an app: `dock-some-loud`. "quiet" is muted, "silent" has no sound, "above" has no music on the bar.
             "loud" | "quiet" | "silent" => {
@@ -1882,7 +1920,7 @@ fn music(st: &mut State, name: &str) -> Option<Vec<What>> {
         let w = views::bar::size(
             st,
             &Gfx::fonts().ok()?,
-            Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true },
+            Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false },
             Island::Music,
         )
         .0;
@@ -2147,7 +2185,7 @@ fn widgets(st: &mut State, name: &str) -> Option<Vec<What>> {
         st.cfg.bar.ready(r);
     }
     if hover {
-        let mut ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+        let mut ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         let w = layout::islands(st, &Gfx::fonts().ok()?, &mut ctx, None).iter().find(|i| i.0 == Island::Music)?.1.w;
         st.controls = Some(Controls { monitor: 1, w, at: 1.0 });
     }
@@ -2241,7 +2279,7 @@ const MADE: &str = "[00:06.00]The harbour keeps one lantern lit
 [01:01.80]Чайник поёт, и лодки молчат
 [01:06.00]港の灯りがひとつだけ残っている
 [01:10.40]المصباح الأخير فوق الميناء
-[01:15.00]We paint the shutters blue again
+[01:15.00]We want the shutters blue again
 [01:19.30]and wait for April and the rain
 [01:23.90]So let the northern lights come down
 [01:28.20]and lie across the bay
@@ -2288,6 +2326,8 @@ pub fn lyrics(st: &mut State, name: &str) -> Option<What> {
         match word {
             // In a browser.
             "home" => (st.mini, t.app) = (false, "MSEdge".into()),
+            // In a program nobody knows, and without an account anywhere.
+            "alone" => (st.mini, t.app, st.music.link) = (false, "Player.exe".into(), Default::default()),
             "at" => t.position = words.next().map_or(Some(84.5), |s| s.parse().ok())?,
             "scripts" => t.position = 67.0,
             "paused" => t.playing = false,
@@ -2565,8 +2605,20 @@ fn mail(st: &mut State, name: &str) -> Option<What> {
     st.guide = g;
     Some(What::Mail)
 }
+/// A link that was offered, as a made-up mail brings it.
+pub fn sample_link(confirm: bool, carried: bool) -> Code {
+    let (subject, words, label) = match confirm {
+        true => ("Confirmez votre adresse e-mail", "Plus qu’une étape.", "Confirmer mon adresse"),
+        false => ("Connexion à Acme", "Ce lien expire dans 10 minutes.", "Se connecter"),
+    };
+    let house = if carried { "u48213377.ct.sendgrid.net/ls/click" } else { "app.acme.example/in" };
+    let raw = format!("From: Acme <no-reply@acme.example>\r\nSubject: {subject}\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>{words}</p><a href=\"https://{house}?token=eyJhbGciOiJIUzI1NiJ9\">{label}</a>\r\n");
+    let pass = smooth_core::letter::Letter::read(raw.as_bytes()).pass.expect("a link to offer");
+    let way = Way { pass, user: "camille.delacroix@gmail.com".into(), uid: 99, calm: None };
+    Code { digits: String::new(), from: "Acme".into(), copied: false, by_itself: false, until: Instant::now() + Duration::from_secs(60), mail: true, way: Some(way) }
+}
 /// The widget of the mail on a bar: `mailbar`, and what can be with it: `compact`, `wide`, `read` (nothing unread), `many`, `boxes`,
-/// `offline`, `refused`, `connecting`, `none` (no mailbox), `code`, `copied`, `long`, `watched`, `islands`.
+/// `offline`, `refused`, `connecting`, `none` (no mailbox), `code`, `copied`, `link`, `confirm`, `carried`, `opened`, `long`, `watched`, `islands`.
 fn mailbar(st: &mut State, name: &str) -> Option<Vec<What>> {
     use os::mail::Status;
     use smooth_core::config::Width;
@@ -2613,7 +2665,14 @@ fn mailbar(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             "code" | "copied" => {
                 st.post.hear(first, Action::Gone(100));
-                st.code = Some(Code { digits: "482913".into(), from: tr("Mail").into(), copied: word == "copied", by_itself: false, until: Instant::now() + Duration::from_secs(60), mail: true });
+                st.code =
+                    Some(Code { digits: "482913".into(), from: tr("Mail").into(), copied: word == "copied", by_itself: false, until: Instant::now() + Duration::from_secs(60), mail: true, way: None });
+            }
+            "link" | "opened" | "confirm" | "carried" => {
+                st.post.hear(first, Action::Gone(100));
+                let mut way = sample_link(word == "confirm", word == "carried");
+                (way.copied, way.until) = (word == "opened", Instant::now() + Duration::from_secs(60));
+                st.code = Some(way);
             }
             "watched" => st.in_use.screen.push(Default::default()),
             "none" | "one" | "boxes" => {}
@@ -2624,7 +2683,7 @@ fn mailbar(st: &mut State, name: &str) -> Option<Vec<What>> {
 }
 
 /// An inbox: `inbox`, `inbox-one` with one mailbox, `inbox-unread`, `inbox-trouble`, `inbox-undo`, `inbox-empty`, `inbox-waiting`,
-/// `inbox-codes` with two codes in it, `inbox-taken`, `inbox-asking`, `inbox-silent`, `inbox-lost`, `inbox-widget`; and a mail of it: `letter`, `letter-code`, `letter-lies`, `letter-loading`.
+/// `inbox-codes` with two codes in it, `inbox-links` with two links besides, `inbox-led`, `inbox-taken`, `inbox-asking`, `inbox-silent`, `inbox-lost`, `inbox-widget`; and a mail of it: `letter`, `letter-code`, `letter-link`, `letter-lies`, `letter-loading`.
 /// Four mailboxes: `boxes`, `boxes-work` with one of them chosen, `boxes-slow`, `boxes-silent`, `boxes-lost`, `boxes-long` with five
 /// long addresses, `boxes-letter`. In the settings: `mail-own`, `mail-naming`, `mail-many`. A second time the same one: `mail-already`.
 fn letters(st: &mut State, n: &str) {
@@ -2709,9 +2768,9 @@ fn letters(st: &mut State, n: &str) {
         if let Some(h) = b.heads.iter_mut().find(|h| h.uid == 99) {
             h.subject = "Votre code de connexion".into();
         }
-        st.post.found(boxes[1], 99, Some("482913".into()));
+        st.post.found(boxes[1], 99, Some("482913".into()), None);
     }
-    if matches!(n, "inbox-codes" | "inbox-taken" | "inbox-asking" | "inbox-silent" | "inbox-lost" | "inbox-widget") {
+    if matches!(n, "inbox-codes" | "inbox-links" | "inbox-led" | "inbox-taken" | "inbox-asking" | "inbox-silent" | "inbox-lost" | "inbox-widget") {
         if let Some(h) = st.post.boxes.get_mut(boxes[0]).and_then(|b| b.heads.iter_mut().find(|h| h.uid == 99)) {
             (h.at, h.subject) = (now - 4 * 60, "Votre code de connexion".into());
         }
@@ -2725,8 +2784,21 @@ fn letters(st: &mut State, n: &str) {
             ..Default::default()
         };
         st.post.hear(boxes[1], Action::New(bank));
-        st.post.found(boxes[0], 99, Some("482913".into()));
-        st.post.found(boxes[1], 120, Some("70418265".into()));
+        st.post.found(boxes[0], 99, Some("482913".into()), None);
+        st.post.found(boxes[1], 120, Some("70418265".into()), None);
+    }
+    if matches!(n, "inbox-links" | "inbox-led") {
+        for (uid, ago, name, subject, confirm) in [(121, 2, "Acme", "Connexion à Acme", false), (122, 52, "Atelier Nord, l’équipe des comptes", "Confirmez votre adresse e-mail", true)] {
+            let head = Head { uid, name: name.into(), address: "no-reply@acme.example".into(), subject: subject.into(), at: now - ago * 60, ..Default::default() };
+            st.post.hear(boxes[0], Action::New(head));
+            st.post.led(boxes[0], uid, sample_link(confirm, confirm).way.map(|w| w.pass));
+        }
+        if let Some(b) = st.post.boxes.get_mut(boxes[0]) {
+            b.heads.sort_by_key(|h| std::cmp::Reverse(h.at));
+        }
+    }
+    if n == "inbox-led" {
+        st.post.taken_way = Some((boxes[0].into(), 121, smooth_core::pass::Deed::SignIn));
     }
     match n {
         "inbox-taken" => st.post.taken_code = Some((boxes[0].into(), 99)),
@@ -2750,16 +2822,21 @@ fn letters(st: &mut State, n: &str) {
     if n == "inbox-failed" {
         st.post.hear(boxes[0], Action::Failed(smooth_core::mail::Order::Seen(97, false)));
     }
+    if let Some(h) = st.post.boxes.get_mut(boxes[0]).and_then(|b| b.heads.iter_mut().find(|h| h.uid == 100)).filter(|_| n == "letter-link") {
+        (h.name, h.address, h.subject) = ("Acme".into(), "no-reply@acme.example".into(), "Connexion à Acme".into());
+    }
     if let Some(kind) = n.strip_prefix("letter") {
         let uid = if kind == "-code" { 99 } else { 100 };
         let user = boxes[owner(100 - uid as usize, 0)];
         let html = match kind {
             "-code" => "<h1>Votre code de connexion</h1><p>Bonjour Camille,</p><p>Votre code est <b>482913</b>. Il est valable pendant 10 minutes.</p><p>Vous n’avez rien demandé ? <a href='https://github.com/settings/security'>Vérifiez la sécurité de votre compte</a>.</p>",
+            "-link" => "<h1>Bon retour parmi nous !</h1><p>Cliquez sur le bouton pour vous connecter à Acme. Le lien expire dans 10 minutes.</p><p><a href='https://app.acme.example/in?token=eyJhbGciOiJIUzI1NiJ9'>Me connecter maintenant</a></p><p>Vous n’avez rien demandé ? Ignorez simplement ce mail.</p>",
             "-lies" => "<h2>Votre colis est bloqué</h2><p>Des frais de douane de 1,99 € sont à régler avant demain.</p><p><a href='https://colis-suivi.example.ru/pay?id=1'>www.laposte.fr/suivi</a></p>",
             _ => "<p>Coucou Camille,</p><p>Je confirme pour jeudi soir, 20 h chez nous. Paul fait son fameux gratin et Élodie apporte le dessert. Si tu peux passer prendre du pain en route, ce serait parfait&nbsp;!</p><p>Pour venir :</p><ul><li>Métro Jules Joffrin, sortie rue Ordener</li><li>Le code de la porte n’a pas changé</li><li>Troisième étage, à gauche</li></ul><p><a href='https://maps.example.com/xyz?utm=1'>Voir l’itinéraire</a></p><p>À jeudi,<br>Léa</p><blockquote>Le 14 décembre, Camille Delacroix a écrit :<br>On se voit toujours cette semaine ? Je peux aussi vendredi si c’est plus simple pour vous.</blockquote>",
         };
         let files = if kind.is_empty() { "--b\r\nContent-Type: image/jpeg; name=\"plan.jpg\"\r\nContent-Disposition: attachment; filename=\"plan de l'immeuble.jpg\"\r\n\r\n\r\n" } else { "" };
-        let raw = format!("From: x\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n{files}--b--\r\n");
+        let from = if kind == "-link" { "Acme <no-reply@acme.example>\r\nSubject: Connexion" } else { "x" };
+        let raw = format!("From: {from}\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n{files}--b--\r\n");
         st.post.open = Some(Open { letter: (kind != "-loading").then(|| Letter::read(raw.as_bytes())), ..st.post.opened(user, uid, false) });
     }
 }
@@ -3312,9 +3389,6 @@ fn copy(st: &mut State) {
     );
     put(StashKind::Files(vec![r"C:\Windows\notepad.exe".into(), r"C:\Windows\win.ini".into()]), 120, None);
     put(StashKind::Text("https://www.rust-lang.org/learn".into()), 50, None);
-    if let Some(i) = st.stash.items.iter().find(|i| i.shot()) {
-        st.shot = Some(Shot { id: i.id, until: Instant::now() + Duration::from_secs(60), away: false });
-    }
 }
 
 /// Weeks of copying: one of every kind first, as it comes in life, then long and short texts, links, colours, files and
@@ -3457,7 +3531,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             }
             _ => {}
         }
-        let mut ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+        let mut ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         let whole = list.is_empty();
         let parts: Vec<(What, Rect)> = if whole {
             layout::islands(&st, sh, &mut ctx, None).into_iter().map(|(i, r)| (What::Island(i), r)).collect()
@@ -3808,7 +3882,7 @@ fn pieces(st: &State, ctx: Ctx, all: &[(Island, Rect)]) -> Vec<(Vec<Island>, Rec
     }
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, name: &str) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, name: &str, live: &[(isize, Rc<Bitmap>)]) -> Result<(u32, u32, Vec<u8>)> {
     let name = name.strip_prefix("tip-take-").unwrap_or(name);
     if name.starts_with("arrivals") && !matches!(name, "arrivals-menu" | "arrivals-all") {
         return corner(gfx, st, scale);
@@ -3817,7 +3891,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, name: &str) -> Re
     let word = |w: &str| name.split('-').find_map(|x| x.strip_prefix(w));
     let wide = name.split('-').find_map(|x| x.strip_prefix('w')?.parse().ok()).unwrap_or(1920.0);
     let high = name.split('-').find_map(|x| x.strip_prefix('h')?.parse().ok()).unwrap_or(1080.0);
-    let mut ctx = Ctx { docked: word("joined").is_some(), apps: 10, monitor: 1, w: wide, h: high, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+    let mut ctx = Ctx { docked: word("joined").is_some(), apps: 10, monitor: 1, w: wide, h: high, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
     for i in [Island::Music, Island::Status] {
         ctx.widths[i as usize] = st.cfg.width(i);
     }
@@ -3912,6 +3986,9 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, name: &str) -> Re
                     let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
                     glass(p, st, r, views::radius(&st.pal, x, r.h));
                     view(p, st, ctx, x, r);
+                    if *x == What::Overview {
+                        shop::wall(p, st, ctx, r, scale, live);
+                    }
                     // What lies on it.
                     if let Some(who) = st.trumpet.routing.as_deref().filter(|_| *x == crate::trumpet::PANEL) {
                         let who = Some(who).filter(|w| !w.is_empty());
@@ -3977,7 +4054,7 @@ pub fn arrived(st: &mut State, name: &str) {
 /// The end of the bar with the parcel of downloads in it, and the list over it if that is open.
 fn corner(gfx: &Rc<Gfx>, st: &State, scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let (w, h) = (640.0, 340.0);
-    let mut ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+    let mut ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
     let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
     let px = gfx.offscreen(pw, ph, scale, |p| {
         match &st.wallpaper {
@@ -4223,7 +4300,7 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             3000,
         ),
     ];
-    st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, by_itself: false, until: Instant::now() + Duration::from_secs(60), mail: false });
+    st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, by_itself: false, until: Instant::now() + Duration::from_secs(60), mail: false, way: None });
     for (t, k) in [
         (500, StashKind::Text("https://www.rust-lang.org/learn".into())),
         (90, StashKind::Files(vec![r"C:\Windows\notepad.exe".into(), "b".into()])),
@@ -4339,6 +4416,7 @@ fn link_trouble(st: &mut State) {
 
 #[cfg(test)]
 mod odd;
+mod shop;
 pub mod sorted;
 #[cfg(test)]
 mod tests {
@@ -4389,7 +4467,7 @@ mod tests {
                         }
                     }
                     st.cfg.repair();
-                    let mut ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 3840.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+                    let mut ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 3840.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
                     let row = layout::islands(&st, &gfx.shared, &mut ctx, None);
                     let dock = st.cfg.bar.dock();
                     let mut all: Vec<(Rect, String)> = vec![];
@@ -4463,7 +4541,7 @@ mod tests {
         for (n, name) in PAGES.into_iter().chain(["settings-ai", "showcase", "spaces"]).enumerate() {
             let mut st = demo(true, None, None);
             let what = pick(&mut st, name).unwrap().remove(0);
-            let ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+            let ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
             let k = [1.0, 1.25, 1.5][n % 3];
             let look = |w: f32, h: f32, body: bool| {
                 let mut out = Out::default();
@@ -4508,7 +4586,7 @@ mod tests {
         for name in PAGES {
             let mut st = demo(true, None, None);
             let what = pick(&mut st, name).unwrap().remove(0);
-            let ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+            let ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
             let mut look = |w: f32, h: f32, body: bool| {
                 let mut out = Out::default();
                 gfx.rehearse(w, h, 1.0, rect(0.0, 0.0, w, h), |p| {
@@ -4545,7 +4623,7 @@ mod tests {
             pick(&mut st, name).unwrap();
             for size in [16.0, 22.0, 32.0] {
                 st.cfg.bar.icon_size = size;
-                let mut ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+                let mut ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
                 for (i, a) in layout::islands(&st, &gfx.shared, &mut ctx, None) {
                     if !matches!(i, Island::Apps | Island::Memory | Island::Cpu) {
                         continue;
@@ -4582,7 +4660,7 @@ mod tests {
             let mut st = demo(true, None, None);
             widgets(&mut st, name).unwrap();
             st.music.going = going.then(|| st.up_next[1].as_ref().unwrap().uri.clone());
-            let mut ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+            let mut ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
             // The controls keep the size the widget had before.
             for i in [Island::Music, Island::Status] {
                 ctx.widths[i as usize] = st.cfg.width(i);

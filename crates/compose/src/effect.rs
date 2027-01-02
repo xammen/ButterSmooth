@@ -41,11 +41,15 @@ impl Effect {
     }
     /// So much of the one plus so much of the other: `mix.Source1Amount` and `mix.Source2Amount`, both to be animated.
     pub fn mix(a: IGraphicsEffectSource, b: IGraphicsEffectSource) -> IGraphicsEffect {
+        Self::sum("mix", a, b, [1.0, 0.0])
+    }
+    /// The same where there are several of them: each has a name, and what it begins with.
+    pub fn sum(name: &str, a: IGraphicsEffectSource, b: IGraphicsEffectSource, parts: [f32; 2]) -> IGraphicsEffect {
         const NAMED: &[(&str, u32, GRAPHICS_EFFECT_PROPERTY_MAPPING)] =
             &[("Source1Amount", 0, GRAPHICS_EFFECT_PROPERTY_MAPPING_VECTORY), ("Source2Amount", 0, GRAPHICS_EFFECT_PROPERTY_MAPPING_VECTORZ)];
         // Coefficients (both multiplied, each alone, a constant), and no clamping: none of it leaves the range.
-        let values = vec![Value::F32s([0.0, 1.0, 0.0, 0.0]), Value::Bool(false)];
-        Effect { id: CLSID_D2D1ArithmeticComposite, name: "mix".into(), named: NAMED, values, sources: vec![a, b] }.into()
+        let values = vec![Value::F32s([0.0, parts[0], parts[1], 0.0]), Value::Bool(false)];
+        Effect { id: CLSID_D2D1ArithmeticComposite, name: name.into(), named: NAMED, values, sources: vec![a, b] }.into()
     }
     pub fn blur(source: IGraphicsEffectSource, sigma: f32) -> IGraphicsEffect {
         // Deviation, optimisation (balanced), border (hard: no transparent edge creeping in).

@@ -3,9 +3,10 @@
 //!
 //! A program that wants to know registers a class for it and names it beside its id. Windows calls that class with the words the
 //! program has put into the notification (`launch`), and so do we. Nothing else is started, no command line is made of it, and who has
-//! no such class is not told anything.
+//! no such class is not told anything. A program made with Electron rarely writes such words. It is told the name of the notification
+//! instead, which is what it goes by.
 use crate::util::reg_text;
-use smooth_core::toast;
+use smooth_core::toast::{self, Click};
 use std::sync::mpsc::channel;
 use std::time::Duration;
 use windows::core::*;
@@ -65,18 +66,24 @@ fn place(family: &str) -> Option<std::path::PathBuf> {
     }
 }
 
-/// Tell it. Takes as long as the program takes to start.
-pub fn tell(aumid: &str, launch: &str) -> Result<()> {
-    let class = class(aumid).ok_or(Error::from(ERROR_NOT_FOUND))?;
+/// Whether this class goes by the names of notifications. Electron writes this about each one that it registers.
+fn by_name(class: &GUID) -> bool {
+    reg_text(HKEY_CURRENT_USER, &format!(r"Software\Classes\CLSID\{{{class:?}}}"), "").as_deref() == Some("Electron Notification Activator")
+}
+
+/// Tell it. Takes as long as the program takes to start. Who would not know what is meant is not asked at all.
+pub fn tell(aumid: &str, click: &Click) -> Result<()> {
+    let named = matches!(click, Click::Named(_));
+    let class = class(aumid).filter(|c| !named || by_name(c)).ok_or(Error::from(ERROR_NOT_FOUND))?;
     unsafe {
         let who: INotificationActivationCallback = CoCreateInstance(&class, None, CLSCTX_LOCAL_SERVER)?;
         // The click was ours, and without this its window would stay behind the others.
         let _ = CoAllowSetForegroundWindow(&who, None);
-        who.Activate(&HSTRING::from(aumid), &HSTRING::from(launch), &[])
+        who.Activate(&HSTRING::from(aumid), &HSTRING::from(click.words()), &[])
     }
 }
 /// The same on a thread of its own. `then` hears whether the program took it, or `false` if it has said nothing for too long.
-pub fn click(aumid: String, launch: String, then: impl FnOnce(bool) + Send + 'static) {
+pub fn click(aumid: String, what: Click, then: impl FnOnce(bool) + Send + 'static) {
     if crate::util::guest() {
         return then(false);
     }
@@ -85,8 +92,31 @@ pub fn click(aumid: String, launch: String, then: impl FnOnce(bool) + Send + 'st
         let (tx, rx) = channel();
         crate::util::urgent_thread("notification clicked", move || {
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            let _ = tx.send(tell(&aumid, &launch).is_ok());
+            let _ = tx.send(tell(&aumid, &what).is_ok());
         });
         then(rx.recv_timeout(PATIENCE).unwrap_or(false));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// With a class of our own that exists only while this runs, and that starts nothing.
+    #[test]
+    fn only_electron_goes_by_names() {
+        const CLASS: GUID = GUID::from_u128(0x5b1f6c0e_7d0b_4a4e_9d2c_b0773c5a1e90);
+        let key = format!(r"Software\Classes\CLSID\{{{CLASS:?}}}");
+        struct Gone(String);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = unsafe { windows::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&self.0)) };
+            }
+        }
+        let _gone = Gone(key.clone());
+        assert!(!by_name(&CLASS), "it is not there");
+        crate::util::reg_set_text(HKEY_CURRENT_USER, &key, "", "Some Other Activator").unwrap();
+        assert!(!by_name(&CLASS));
+        crate::util::reg_set_text(HKEY_CURRENT_USER, &key, "", "Electron Notification Activator").unwrap();
+        assert!(by_name(&CLASS));
+    }
 }

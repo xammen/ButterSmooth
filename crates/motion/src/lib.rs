@@ -297,6 +297,33 @@ impl Motion {
     pub fn frame(&self, ms: u16) -> Duration {
         self.time(ms as f32)
     }
+    /// The bar turns into something else: what was on it goes, and after so long the other comes in as much time.
+    pub fn turning_out(&self) -> Duration {
+        self.time(130.0)
+    }
+    pub fn turning_in(&self) -> (Duration, Duration) {
+        (self.time(240.0), self.time(100.0))
+    }
+    /// The screen gets dark around what is to be taken, and light again.
+    pub fn dusk(&self) -> Duration {
+        self.time(350.0)
+    }
+    /// What is bright goes from one window to the next.
+    pub fn seek(&self) -> Duration {
+        self.time(240.0)
+    }
+    /// It begins to be bright, or ends.
+    pub fn shine(&self) -> Duration {
+        self.time(275.0)
+    }
+    /// The magnifier.
+    pub fn glimpse(&self) -> Duration {
+        self.time(140.0)
+    }
+    /// A picture that was taken goes to the bar, and back to where it was taken.
+    pub fn homing(&self) -> (Duration, Duration) {
+        (self.time(560.0), self.time(460.0))
+    }
     /// The camera of a small picture, and what goes along with it: slow enough to be followed.
     pub fn travel(&self) -> Option<Spring> {
         self.spring(10.5, 1.0)

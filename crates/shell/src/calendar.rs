@@ -760,7 +760,7 @@ mod tests {
     }
     /// The large calendar on a screen of that size.
     fn paint(gfx: &smooth_compose::Gfx, st: &State, (w, h): (f32, f32)) {
-        let ctx = crate::ui::Ctx { docked: false, apps: 0, monitor: 1, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+        let ctx = crate::ui::Ctx { docked: false, apps: 0, monitor: 1, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         let of = |(w, h): (f32, f32), draw: fn(&mut crate::ui::Ui)| gfx.rehearse(w, h, 1.0, smooth_core::rect(0.0, 0.0, w, h), |p| draw(&mut crate::ui::Ui::new(p, st, ctx))).unwrap();
         of(view::size(st, ctx), view::draw);
         of((316.0, 700.0), view::body);
@@ -771,7 +771,7 @@ mod tests {
             for week in [false, true] {
                 let mut st = blank();
                 st.cfg.calendar.week = week;
-                let ctx = crate::ui::Ctx { docked: false, apps: 0, monitor: 1, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+                let ctx = crate::ui::Ctx { docked: false, apps: 0, monitor: 1, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
                 let (a, b) = view::size(&st, ctx);
                 assert!(a <= w - 24.0 && b <= h - 24.0 && a >= 370.0, "{a}x{b} on {w}x{h}");
                 let l = view::left(&st, ctx);

@@ -21,7 +21,7 @@ fn what_a_page_costs() {
     let _queue = crate::bench::stage();
     let gfx = Gfx::new().unwrap();
     let k = std::env::var("SMOOTH_SCALE").ok().and_then(|k| k.parse().ok()).unwrap_or(1.0f32);
-    let ctx = Ctx { docked: false, apps: 9, monitor: 1, w: 2560.0 / k, h: 1380.0 / k, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+    let ctx = Ctx { docked: false, apps: 9, monitor: 1, w: 2560.0 / k, h: 1380.0 / k, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
     println!(
         "milliseconds of this thread, first and again; the last number is by the clock\n{:<18}| {:^13} | {:^13} | {:^13} | {:^13} | {:^20} | texts",
         "", "size", "written down", "the page", "list written", "strips"
@@ -29,7 +29,7 @@ fn what_a_page_costs() {
     let mut sums = [0.0; 10];
     let only = std::env::var("SMOOTH_ONLY").ok();
     let pages = crate::state::Page::ALL.iter().map(|p| (format!("{p:?}"), Some(What::Settings(*p))));
-    let panels = PLACES.iter().filter(|p| !["themes", "arranging", "screens", "covers", "typing", "menu", "shot", "about"].contains(p) && !p.starts_with("settings"));
+    let panels = PLACES.iter().filter(|p| !["themes", "arranging", "screens", "covers", "typing", "menu", "about"].contains(p) && !p.starts_with("settings"));
     for (name, page) in panels.map(|p| (p.to_string(), None)).chain(pages).filter(|p| only.as_ref().is_none_or(|o| o.split(',').any(|o| o == p.0))) {
         let mut st = crate::render::demo(true, None, None);
         crate::render::desk(&mut st);

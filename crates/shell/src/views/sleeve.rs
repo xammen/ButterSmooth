@@ -422,7 +422,7 @@ pub(super) mod tests {
         let gfx = smooth_compose::Gfx::new().unwrap();
         let mut st = crate::render::demo(true, None, None);
         let what = crate::render::pick(&mut st, name).unwrap_or_else(|| panic!("no {name}")).remove(0);
-        let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h, widths: [Width::Wide; Island::Tools as usize + 1], room: Default::default(), lines: 0, runs: 0, mail: true };
+        let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h, widths: [Width::Wide; Island::Tools as usize + 1], room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         let size = views::size(&st, &gfx.shared, ctx, &what);
         let see = |r: (f32, f32), f: &dyn Fn(&mut Ui)| {
             let mut out = Out::default();
@@ -497,7 +497,19 @@ pub(super) mod tests {
         crate::render::pick(&mut st, "spotify-queue").unwrap();
         for (player, leads) in [(Player::Plain, false), (Player::Cover, true)] {
             (st.cfg.look.player, st.face) = (player, false);
-            let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: [Width::Wide; Island::Tools as usize + 1], room: Default::default(), lines: 0, runs: 0, mail: true };
+            let ctx = Ctx {
+                docked: false,
+                apps: 0,
+                monitor: 1,
+                w: 1920.0,
+                h: 1080.0,
+                widths: [Width::Wide; Island::Tools as usize + 1],
+                room: Default::default(),
+                lines: 0,
+                runs: 0,
+                mail: true,
+                night: false,
+            };
             let (w, h) = views::size(&st, &gfx.shared, ctx, &What::Player);
             let mut back = 0;
             gfx.rehearse(w, h, 1.0, rect(0.0, 0.0, w, h), |p| {

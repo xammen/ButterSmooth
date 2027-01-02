@@ -462,6 +462,9 @@ impl Removed {
     pub fn ids(&self) -> impl Iterator<Item = u64> + '_ {
         self.0.iter().map(|x| x.1.id)
     }
+    pub fn has(&self, f: impl Fn(&StashItem) -> bool) -> bool {
+        self.0.iter().any(|x| f(&x.1))
+    }
 }
 
 /// Login codes are never written down, unless somebody pinned one.
@@ -632,6 +635,24 @@ impl Stash {
             }
         }
     }
+    /// Something on this picture has been covered since, so it is not to be anywhere any more: not in the list, and not in what can still
+    /// be brought back. If somebody has kept it, `by` takes its place there and stays kept; then this says which one that is.
+    pub fn banish(&mut self, file: &str, back: &mut Vec<Removed>, by: Option<(&StashKind, Option<Picture>)>) -> Option<u64> {
+        let is = |i: &StashItem| matches!(&i.kind, StashKind::Image(f) if f == file);
+        back.iter_mut().for_each(|r| r.0.retain(|x| !is(&x.1)));
+        back.retain(|r| !r.is_empty());
+        self.trash.retain(|t| t != file);
+        let kept = by.zip(self.items.iter_mut().find(|i| i.pinned && is(i))).map(|((kind, picture), i)| {
+            (i.kind, i.picture) = (kind.clone(), picture);
+            i.id
+        });
+        self.items.retain(|i| !is(i) && (kept.is_none() || kept == Some(i.id) || by.is_none_or(|b| *b.0 != i.kind)));
+        kept
+    }
+    /// These could not be deleted yet. They are written down with the list until they are.
+    pub fn throw(&mut self, files: impl IntoIterator<Item = String>) {
+        self.trash.extend(files);
+    }
     /// The files of what is gone for good. Those that are in the list again are not among them.
     pub fn empty_trash(&mut self) -> Vec<String> {
         let mut gone = std::mem::take(&mut self.trash);
@@ -709,6 +730,42 @@ mod tests {
     }
     const SHOT: Picture = Picture { w: 8, h: 6, bytes: 900, shot: true };
 
+    #[test]
+    fn what_was_covered_since_is_nowhere_any_more() {
+        let file = |i: &StashItem| if let StashKind::Image(f) = &i.kind { f.clone() } else { String::new() };
+        let begin = |pinned: bool| {
+            let mut s = Stash::default();
+            for n in ["old", "secret", "new"] {
+                s.push(image(n), 1, Some(SHOT));
+            }
+            s.items[1].pinned = pinned;
+            s
+        };
+        let by = image("covered");
+        // Kept: the other one is in its place, and kept as well.
+        let mut s = begin(true);
+        let id = s.items[1].id;
+        assert_eq!(s.banish("secret.png", &mut vec![], Some((&by, Some(SHOT)))), Some(id));
+        assert_eq!(s.items.iter().map(file).collect::<Vec<_>>(), ["new.png", "covered.png", "old.png"]);
+        assert!(s.items[1].pinned && s.items[1].id == id);
+        // The covered one could not be stored: nor may the other one stay.
+        let mut s = begin(true);
+        assert_eq!(s.banish("secret.png", &mut vec![], None), None);
+        assert_eq!(s.items.len(), 2);
+        // Not kept, or deleted a moment ago: it cannot be brought back, and what went with it can.
+        let mut s = begin(false);
+        assert_eq!(s.banish("secret.png", &mut vec![], Some((&by, None))), None);
+        assert_eq!(s.items.iter().map(file).collect::<Vec<_>>(), ["new.png", "old.png"]);
+        for pinned in [false, true] {
+            let mut s = begin(pinned);
+            let ids: Vec<u64> = s.items.iter().map(|i| i.id).collect();
+            let mut back = vec![s.take(&ids[..2]), s.take(&ids[2..])];
+            s.banish("secret.png", &mut back, Some((&by, None)));
+            assert!(!s.trash.iter().any(|t| t == "secret.png"));
+            back.into_iter().rev().for_each(|r| s.restore(r));
+            assert_eq!(s.items.iter().map(file).collect::<Vec<_>>(), ["new.png", "old.png"]);
+        }
+    }
     #[test]
     fn moves_up_and_forgets() {
         let mut s = Stash::default();

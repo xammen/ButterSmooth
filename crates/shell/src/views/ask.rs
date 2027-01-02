@@ -196,7 +196,7 @@ mod tests {
         for lang in ["en", "fr", "de", "es", "it", "pl", "pt", "ru", "zh-cn"] {
             smooth_core::i18n::set_language(lang);
             for (w, h) in [(1093.0, 614.0), (1280.0, 720.0), (1366.0, 768.0), (1920.0, 1080.0)] {
-                let ctx = Ctx { docked: false, apps: 0, monitor: 1, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+                let ctx = Ctx { docked: false, apps: 0, monitor: 1, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
                 for offers in [false, true] {
                     let mut st = crate::render::demo(true, None, None);
                     st.asked = Some(Asked { question: Question::May, offers, brings: offers, stay: Default::default() });

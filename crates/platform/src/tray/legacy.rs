@@ -76,7 +76,7 @@ pub(super) fn read(b: &[u8]) -> Option<(Vec<Icon>, Badges)> {
         let hwnd = r.window()?;
         let guid = u128::from_le_bytes(r.take(16)?.try_into().ok()?);
         let [uid, callback, version, hidden, image] = [r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?];
-        let (pin_key, tip) = (r.text()?, r.text()?);
+        let (pin_key, tip) = (smooth_core::config::lasting_tray_key(r.text()?), r.text()?);
         let image = if image != 0 { Some(r.picture()?) } else { None };
         icons.push(Icon { hwnd, uid, guid, pin_key, tip, image, hidden: hidden != 0, callback, version, words: true });
     }

@@ -18,6 +18,7 @@ use smooth_core::feeds::Sky;
 use smooth_core::guide::{Provider, Trouble};
 use smooth_core::i18n::{plural, span, tr, weekday_short};
 use smooth_core::join::RHYTHM;
+use smooth_core::pass::Pass;
 use smooth_core::screens::Reach;
 use smooth_core::spotify::Ask;
 use smooth_core::tasks::Task;
@@ -114,12 +115,6 @@ pub const PACKET: &str = "packet:";
 pub const PACKED: f32 = 22.0;
 /// What goes on beside the clock can always be seen, so it keeps a little more away from whatever is next to it.
 const BESIDE: f32 = 6.0;
-/// The picture of a screenshot in there.
-const SHOT_H: f32 = 28.0;
-const SHOT_GAP: f32 = 3.0;
-pub fn shot_round(st: &State) -> f32 {
-    inner(lit_round(st), SHOT_GAP).min(8.0)
-}
 /// The time, where it stands on one line, and what a timer has left beside it.
 const CLOCK: f32 = 13.5;
 /// The signs of the system: all of one size, so that their lines are equally thick and sharp, and how far they are apart.
@@ -244,7 +239,7 @@ pub fn air(st: &State, ctx: Ctx, i: Island) -> (f32, f32) {
         Island::Apps | Island::Start => (icon, icon),
         Island::Memory | Island::Cpu | Island::Disk if ctx.width(i) == Width::Compact => (ring_air(st), ring_air(st)),
         Island::Ai if ringed(st, ctx) => (ring_air(st), ring_air(st)),
-        Island::ShowDesktop | Island::Chat | Island::Clips => (sign_air(st), sign_air(st)),
+        Island::ShowDesktop | Island::Chat | Island::Clips | Island::Toolbox => (sign_air(st), sign_air(st)),
         Island::Spaces if ctx.width(i) == Width::Compact => (sign_air(st), sign_air(st)),
         Island::Mail if mail_bare(st, ctx) => (sign_air(st), sign_air(st)),
         // The tile of the code ends as far from the end as from above and below.
@@ -534,9 +529,12 @@ fn mail(f: &mut Flow, st: &State, ctx: Ctx) {
     }
     let last = st.post.newest().filter(|_| known);
     if code {
-        if let Some((_, h)) = last.filter(|_| !small && !st.watched()) {
+        // A link is good or bad by who wrote, so that is always the one who did. With little room its chip says it.
+        let way = st.offer().filter(|k| k.way.is_some());
+        let who = way.map(|k| (k.way.as_ref().map_or(0, |w| w.uid), &k.from)).or_else(|| last.map(|(_, h)| (h.uid, &h.name)));
+        if let Some((uid, name)) = who.filter(|_| !small && !st.watched()) {
             f.gap(8.0);
-            f.part(("who", h.uid, &h.name), false, &|f| f.short(&h.name, NAME, 13.0, 400, c.text));
+            f.part(("who", uid, name), false, &|f| f.short(name, NAME, 13.0, 400, c.text));
         }
         f.gap(8.0);
         chip(f, st, ctx, Thing::Code);
@@ -625,7 +623,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Clips => Some((super::settings::island_name(i).into(), Act::Toggle(What::Clips))),
         Island::Trumpet => Some((super::settings::island_name(i).into(), Act::Toggle(What::Widget(i)))),
         Island::Keyboard => st.keyboard.layout().map(|_| (super::settings::island_name(i).into(), Act::Open(What::Menu(Menu::Keyboard)))),
-        Island::Status | Island::System | Island::Start | Island::Apps | Island::Tray | Island::Discord | Island::Tools | Island::Parcel => None,
+        Island::Status | Island::System | Island::Start | Island::Apps | Island::Tray | Island::Discord | Island::Toolbox | Island::Tools | Island::Parcel => None,
     }
 }
 
@@ -964,6 +962,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Discord => return discord(f, st, ctx),
         Island::Mail => return mail(f, st, ctx),
         Island::Trumpet => return trumpet(f, st, ctx),
+        Island::Toolbox => return super::toolbox::draw(f, st, ctx),
         Island::Tools => {
             // Drawn by `tools`; here it is only as wide as its words.
             let all = tools_wide(st, f.sh, ctx.monitor);
@@ -1438,13 +1437,6 @@ pub fn line_color(st: &State) -> Color {
         None => st.pal.accent,
     };
     smooth_core::color::against(c, st.pal.solid.alpha(1.0), 3.0)
-}
-
-/// Where the picture of a screenshot lies in its place beside the clock.
-pub fn shot_place(st: &State, chip: Rect) -> Option<Rect> {
-    let p = st.stash.get(st.shot?.id)?.picture?;
-    let w = (SHOT_H * p.w as f32 / p.h.max(1) as f32).clamp(SHOT_H, 50.0).round();
-    Some(rect(chip.x + SHOT_GAP, chip.cy() - SHOT_H / 2.0, w, SHOT_H))
 }
 
 /// Around the title of a song: the cover before it, the wave after it.
@@ -2140,8 +2132,7 @@ pub fn shown(st: &State, ctx: Ctx) -> Vec<Thing> {
 pub fn about(st: &State, t: Thing) -> String {
     let id = match t {
         Thing::Message => st.toast.as_ref().map_or(String::new(), |t| format!("{}{}", t.note.id, t.note.title)),
-        Thing::Shot => st.shot.map_or(String::new(), |s| s.id.to_string()),
-        Thing::Code => st.code.as_ref().map_or(String::new(), |c| c.digits.clone()),
+        Thing::Code => st.offer().map_or(String::new(), |c| c.way.as_ref().map_or(c.digits.clone(), |w| format!("{}{}", w.user, w.uid))),
         Thing::Event => st.near_event().map_or(String::new(), |e| e.1),
         _ => String::new(),
     };
@@ -2150,6 +2141,11 @@ pub fn about(st: &State, t: Thing) -> String {
 /// What it says to somebody who does not see it, and what a click does.
 pub fn says(st: &State, t: Thing) -> Option<(String, String, Act)> {
     Some(match t {
+        Thing::Code if st.offer().is_some_and(|k| k.way.is_some()) => {
+            let k = st.offer()?;
+            let p = &k.way.as_ref()?.pass;
+            (tr(p.deed.word()).into(), format!("{}, {} {}", k.from, tr("Leads to"), p.house()), Act::Follow)
+        }
         Thing::Code if st.watched() => (tr("Copy").into(), tr("Login code").into(), Act::CopyCode),
         Thing::Code => {
             let k = st.code.as_ref()?;
@@ -2162,14 +2158,17 @@ pub fn says(st: &State, t: Thing) -> Option<(String, String, Act)> {
                 To::Thread(id) => Act::Agent(id.clone()),
                 To::Update => Act::Open(What::Update),
                 To::Unmute => Act::Noting(crate::notes::Noting::Undo),
+                To::List => Act::Open(What::Notes),
             };
-            if st.watched() {
+            // A number says nothing that whoever looks on may not read.
+            if t.to == To::List {
+                (t.note.title.clone(), String::new(), act)
+            } else if st.watched() {
                 (tr("New message").into(), t.note.app.clone(), act)
             } else {
                 (format!("{}: {}. {}", t.note.app, t.note.title, t.note.body), String::new(), act)
             }
         }
-        Thing::Shot => (tr("Screenshot").into(), tr("Drag it anywhere").into(), Act::Open(What::Shot)),
         Thing::Timer => {
             let t = st.timer.as_ref()?;
             let name = if t.focus { tr("Focus") } else { tr("Timer") };
@@ -2219,7 +2218,6 @@ fn chip(f: &mut Flow, st: &State, ctx: Ctx, t: Thing) {
         s.detail = detail;
         let told = st.toast.as_ref().filter(|n| t == Thing::Message && n.to == To::Sender && !n.note.aumid.is_empty());
         s.alt = Act::Open(What::Menu(told.map_or(Menu::Bar(Some(Island::Status)), |t| Menu::Note(t.note.id))));
-        s.take = st.shot.map(|s| s.id).filter(|_| t == Thing::Shot);
         s.tip = (t == Thing::Event).then(|| label.clone());
         s.chip = Some(t);
     }
@@ -2289,7 +2287,10 @@ fn inside(f: &mut Flow, st: &State, ctx: Ctx, t: Thing) {
     const SIDE: f32 = 10.0;
     match t {
         Thing::Code => {
-            let Some(k) = &st.code else { return };
+            let Some(k) = st.offer() else { return };
+            if let Some(w) = &k.way {
+                return way(f, st, ctx, k, &w.pass);
+            }
             f.gap(SIDE);
             f.icon(g::KEY, 12.0, c.dim);
             f.gap(7.0);
@@ -2304,8 +2305,8 @@ fn inside(f: &mut Flow, st: &State, ctx: Ctx, t: Thing) {
             f.gap(SIDE);
         }
         Thing::Message => {
-            let Some(Toast { note: n, .. }) = &st.toast else { return };
-            let shy = st.watched();
+            let Some(Toast { note: n, to, .. }) = &st.toast else { return };
+            let shy = st.watched() && *to != To::List;
             f.gap(PAD);
             f.add(20.0, |ui, r| {
                 let r = r.center(20.0, 20.0);
@@ -2338,29 +2339,6 @@ fn inside(f: &mut Flow, st: &State, ctx: Ctx, t: Thing) {
                 let undo = st.toast.as_ref().is_some_and(|t| t.to == To::Unmute);
                 f.short(&body, 200.0, 12.5, if undo { 600 } else { 400 }, if undo { c.accent } else { c.dim });
             }
-            f.gap(SIDE);
-        }
-        Thing::Shot => {
-            let Some((shot, item, w)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st, Rect::default())?.w))) else { return };
-            f.gap(SHOT_GAP);
-            f.part("shot", false, &|f| {
-                f.add(w, |ui, r| {
-                    let r = r.center(w, SHOT_H);
-                    match item.face().and_then(|p| st.icon(&format!("{}{p}", crate::icons::BIG))) {
-                        Some(b) if !shot.away => {
-                            ui.p.image(&b, r, shot_round(st), 1.0);
-                            ui.p.stroke(r, shot_round(st), 1.0, c.line);
-                        }
-                        // Its place, until it is there.
-                        _ => ui.p.fill(r, shot_round(st), c.track),
-                    }
-                });
-            });
-            if brief {
-                return f.gap(SHOT_GAP);
-            }
-            f.gap(8.0);
-            f.text(tr("Screenshot"), 12.5, 600, c.text);
             f.gap(SIDE);
         }
         Thing::Timer => timer(f, st, ctx),
@@ -2399,6 +2377,28 @@ fn inside(f: &mut Flow, st: &State, ctx: Ctx, t: Thing) {
     }
 }
 
+/// The one link a mail was sent for: who wrote, unless that stands beside it, what it does, and the house it leads to. That is said
+/// by us and not by the mail, and never left out.
+fn way(f: &mut Flow, st: &State, ctx: Ctx, k: &Code, p: &Pass) {
+    let (c, apart) = (f.c, ctx.code_by_mail(st));
+    let small = ctx.width(Island::Mail) == Width::Compact;
+    // The widget of the mail is measured before it is known how much room there is beside the clock, so only its own width counts.
+    let brief = if apart { small } else { ctx.room < Room::Full };
+    f.gap(10.0);
+    f.icon(g::LINK, 12.0, c.dim);
+    f.gap(7.0);
+    if small || !apart {
+        f.short(&k.from, if brief { 80.0 } else { 120.0 }, 12.5, 400, c.text);
+        f.gap(8.0);
+    }
+    f.text(tr(p.deed.word()), 13.0, 600, c.text);
+    f.gap(7.0);
+    f.text(&p.short(if brief { 18 } else { 26 }), 12.5, 400, c.dim);
+    f.gap(8.0);
+    f.part("copy", false, &|f| f.icon(if k.copied { g::CHECK } else { g::WINDOW }, 12.0, if k.copied { c.good } else { c.dim }));
+    f.gap(10.0);
+}
+
 /// `482913` → `482 913`.
 pub fn spaced(d: &str) -> String {
     let n = d.chars().count();
@@ -2410,7 +2410,7 @@ pub fn spaced(d: &str) -> String {
 
 /// A one-time code from a notification.
 pub fn code(ui: &mut Ui) {
-    let Some(k) = &ui.st.code else { return };
+    let Some(k) = ui.st.code.as_ref().filter(|k| k.way.is_none()) else { return };
     let c = ui.c;
     let mut a = ui.p.area().inset(22.0, 20.0);
     let mut head = a.cut_top(22.0);
@@ -2456,7 +2456,7 @@ mod tests {
     fn of_discord(st: &crate::state::State, width: super::Width) -> (Vec<super::Spot>, f32) {
         use super::*;
         let gfx = smooth_compose::Gfx::new().unwrap();
-        let mut ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Room::Full, lines: 0, runs: 0, mail: true };
+        let mut ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Room::Full, lines: 0, runs: 0, mail: true, night: false };
         ctx.widths[Island::Discord as usize] = width;
         let (w, h) = size(st, &gfx.shared, ctx, Island::Discord);
         let mut out = Out::default();
@@ -2532,7 +2532,7 @@ mod tests {
         crate::render::pick(&mut st, "dock-rest-timer").unwrap();
         let mut last = 0.0;
         for (size, room) in [(Width::Compact, Room::Full), (Width::Normal, Room::Full), (Width::Wide, Room::Full), (Width::Normal, Room::One), (Width::Wide, Room::Short)] {
-            let mut ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 2560.0, h: 1440.0, widths: Default::default(), room, lines: 0, runs: 0, mail: true };
+            let mut ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 2560.0, h: 1440.0, widths: Default::default(), room, lines: 0, runs: 0, mail: true, night: false };
             ctx.widths[Island::Status as usize] = size;
             let wide = |st: &State| {
                 let mut f = Flow { ui: None, sh: &sh, c: st.pal, x: 0.0, h: island_h(st) };
@@ -2572,7 +2572,7 @@ mod tests {
         };
         let gfx = smooth_compose::Gfx::new().unwrap();
         let look = |st: &State, w: f32, alone: bool| {
-            let mut ctx = Ctx { docked: false, apps: 0, monitor: 1, w, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: !alone };
+            let mut ctx = Ctx { docked: false, apps: 0, monitor: 1, w, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: !alone, night: false };
             let all = crate::layout::islands(st, &gfx.shared, &mut ctx, None);
             let mut copies = vec![];
             for (i, r) in &all {
@@ -2601,6 +2601,32 @@ mod tests {
                 assert!(look(&st, w, false).len() <= 1, "{size} on {w}");
             }
         }
+    }
+    /// Whoever clicks a link knows who wrote and where it leads, however little room there is, and a recorded screen shows none.
+    #[test]
+    fn a_link_says_where_it_leads() {
+        use super::*;
+        smooth_core::i18n::set_language("en");
+        let mut st = crate::render::demo(true, None, None);
+        crate::render::pick(&mut st, "mailbar-carried").unwrap();
+        let (label, detail, act) = says(&st, Thing::Code).unwrap();
+        assert_eq!((label.as_str(), detail.as_str()), ("Sign in", "Acme, Leads to u48213377.ct.sendgrid.net"));
+        assert!(matches!(act, Act::Follow) && st.things().contains(&Thing::Code) && st.code_by_mail(1));
+        // It is measured before the room beside the clock is known, and has to fit whatever that turns out to be.
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        st.code.as_mut().unwrap().from = "Atelier Nord, l’équipe des comptes".into();
+        for width in [Width::Compact, Width::Normal, Width::Wide] {
+            let wide = |room: Room| {
+                let mut ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 2560.0, h: 1440.0, widths: Default::default(), room, lines: 0, runs: 0, mail: true, night: false };
+                ctx.widths[Island::Mail as usize] = width;
+                size(&st, &sh, ctx, Island::Mail).0
+            };
+            assert_eq!(wide(Room::Off), wide(Room::Full), "{width:?}");
+        }
+        // Nothing that could be written down has the link in it.
+        assert!(!about(&st, Thing::Code).contains("token") && !format!("{:?}", st.code).contains("token"));
+        st.in_use.screen.push(Default::default());
+        assert!(says(&st, Thing::Code).is_none_or(|s| matches!(s.2, Act::CopyCode)) && !st.things().contains(&Thing::Code) && !st.code_by_mail(1));
     }
     #[test]
     fn what_the_widget_of_the_mail_says() {

@@ -123,12 +123,13 @@ fn main() {
     println!("senders with a class: {} of {} packages, {} of {} others", packed[1], packed[0], plain[1], plain[0]);
 
     let _gone = Gone;
+    let x = smooth_core::toast::Click::Tell("x".into());
     let me = std::env::current_exe().unwrap();
     let app = format!(r"Software\Classes\AppUserModelId\{ID}");
     util::reg_set_text(HKEY_CURRENT_USER, &app, "DisplayName", "ButterSmooth test").unwrap();
-    println!("nobody to tell: {:?}", answer::tell(ID, "x").map_err(|e| e.code()));
+    println!("nobody to tell: {:?}", answer::tell(ID, &x).map_err(|e| e.code()));
     util::reg_set_text(HKEY_CURRENT_USER, &app, "CustomActivator", CLSID).unwrap();
-    println!("a class that is not there: {:?}", answer::tell(ID, "x").map_err(|e| e.code()));
+    println!("a class that is not there: {:?}", answer::tell(ID, &x).map_err(|e| e.code()));
     util::reg_set_text(HKEY_CURRENT_USER, &format!(r"Software\Classes\CLSID\{CLSID}\LocalServer32"), "", &format!("\"{}\"", me.display())).unwrap();
 
     // The way the program reads them. Of everything it is told, only what is ours is looked at.
@@ -160,7 +161,7 @@ fn main() {
     };
     let _ = reads.send(smooth_platform::notify::Cmd::Remove(ours.id));
     let t = Instant::now();
-    println!("told: {:?} in {:?}", answer::tell(&ours.aumid, ours.launch.as_deref().unwrap_or_default()), t.elapsed());
+    println!("told: {:?} in {:?}", answer::tell(&ours.aumid, ours.launch.as_ref().unwrap_or(&x)), t.elapsed());
     println!("heard: {:?}", std::fs::read_to_string(heard()));
     std::thread::sleep(Duration::from_millis(1700));
     println!("kept after it was opened: {}", kept());

@@ -108,26 +108,12 @@ fn aside(exe: &Path, n: usize) -> PathBuf {
 }
 const MANY: usize = 9;
 
-/// GitHub shows a private repository only to those who have signed in, and `gh` has, if it is there.
-/// ButterSmooth itself never sees a password or a token.
-fn gh(args: &[&str]) -> Option<Vec<u8>> {
-    if practice().is_some() {
-        return None;
-    }
-    let out = Command::new(smooth_platform::util::on_path("gh.exe")?).arg("api").args(args).stdin(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).output().ok()?;
-    out.status.success().then_some(out.stdout)
-}
-
 pub fn look(link: &Link) {
     let link = link.clone();
     thread("update", move || {
-        let path = format!("repos/{REPO}/releases/latest");
-        let text = match web::get(&way(&format!("https://api.github.com/{path}"))) {
-            Err(e) if web::missing(&e) => Ok(gh(&[&path]).map(|b| String::from_utf8_lossy(&b).into_owned())),
-            r => r.map(Some),
-        };
-        link.send(Msg::Release(match text {
-            Ok(t) => t.and_then(|t| release::read(&t)).map_or(Answer::Nothing, Answer::Newest),
+        link.send(Msg::Release(match web::get(&way(&format!("https://api.github.com/repos/{REPO}/releases/latest"))) {
+            Ok(t) => release::read(&t).map_or(Answer::Nothing, Answer::Newest),
+            Err(e) if web::missing(&e) => Answer::Nothing,
             Err(_) => Answer::Silence,
         }));
     });
@@ -189,10 +175,7 @@ fn bytes(r: &Release, leash: &Arc<Leash>, say: &dyn Fn(f32)) -> Result<Vec<u8>, 
         });
         match come {
             _ if leash.is_cut() => return Err(Trouble::Silence),
-            Err(e) if web::missing(&e) => {
-                let path = r.api.strip_prefix("https://api.github.com/").unwrap_or(&r.api);
-                b = gh(&["-H", "Accept: application/octet-stream", path]).ok_or(Trouble::Silence)?;
-            }
+            Err(e) if web::missing(&e) => return Err(Trouble::Silence),
             Err(_) if b.len() > was => continue,
             Err(_) => return Err(Trouble::Silence),
             // It ended early and nobody said why.

@@ -555,7 +555,7 @@ mod tests {
     use smooth_compose::Gfx;
     use smooth_core::release::Release;
     fn ctx(w: f32, h: f32) -> Ctx {
-        Ctx { docked: false, apps: 0, monitor: 1, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true }
+        Ctx { docked: false, apps: 0, monitor: 1, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false }
     }
     fn with(md: &str) -> State {
         let mut st = crate::render::demo(true, None, None);
@@ -644,9 +644,8 @@ mod tests {
         let gfx = Gfx::new().unwrap();
         for lang in ["en", "fr", "de", "es", "it", "pl", "pt", "ru", "zh-cn"] {
             i18n::set_language(lang);
-            let md = include_str!("../../../../CHANGELOG.md").split("\n## ").nth(1).and_then(|t| t.split_once('\n')).unwrap().1;
             let mut st = with("");
-            (st.update.papers, st.update.asks) = (vec![paper::read(Version::own(), None, md, lang)], true);
+            (st.update.papers, st.update.asks) = (paper::of(Version::own(), lang), true);
             for (w, h) in [(1920.0, 1080.0), (1280.0, 720.0), (911.0, 512.0), (804.0, 450.0)] {
                 let c = ctx(w, h);
                 st.update.page = 4;

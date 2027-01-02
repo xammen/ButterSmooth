@@ -838,12 +838,14 @@ pub const LOOK: Duration = Duration::from_millis(33);
 pub type Levels = [[f32; BANDS]; 2];
 
 /// Listen to what `app` plays and report how much each band moves. `app` is the name the player has in the media controls.
+/// A tab has no program of its own: then it is the browser that started `by`, our copy at the other end of `tube`.
 /// Nothing but that program is heard. If nobody knows which one it is, the bars lie flat.
 /// Only the levels leave this function; the sound itself is thrown away.
-pub fn listen(app: String, post: Post<Levels>) {
+pub fn listen(app: String, by: Option<u32>, post: Post<Levels>) {
     let me = LISTENING.fetch_add(1, Relaxed) + 1;
     crate::util::thread("levels", move || {
-        let player = Player::new(app);
+        let mut player = Player::new(app);
+        player.browser = by.and_then(browser_of);
         let (mut flat, mut tries) = (true, 0);
         while LISTENING.load(Relaxed) == me {
             // It may have no sound open yet, or get another process; start over with whatever is there.
@@ -869,10 +871,31 @@ struct Player {
     app: String,
     /// Where Windows would start it. Most names say nothing, like that of Firefox, but each has its entry in Start.
     target: String,
+    /// It is a tab in this one: the first process of the browser, and its program.
+    browser: Option<(u32, String)>,
+}
+/// The browser that has started `process`, and its program.
+fn browser_of(process: u32) -> Option<(u32, String)> {
+    starter(&parents(), process, |p| process_path(p).unwrap_or_default())
+}
+/// Browsers start it by way of a command line, which waits for its end.
+fn starter(above: &HashMap<u32, u32>, process: u32, exe: impl Fn(u32) -> String) -> Option<(u32, String)> {
+    let mut at = process;
+    for _ in 0..4 {
+        at = *above.get(&at).filter(|p| **p != 0)?;
+        let exe = exe(at);
+        if exe.is_empty() {
+            return None;
+        }
+        if !crate::util::file_stem(&exe).eq_ignore_ascii_case("cmd") {
+            return Some((at, exe));
+        }
+    }
+    None
 }
 impl Player {
     fn new(app: String) -> Player {
-        Player { target: crate::apps::program_of(&app), app }
+        Player { target: crate::apps::program_of(&app), app, browser: None }
     }
     fn is(&self, exe: &str) -> bool {
         let (app, exe) = (self.app.to_lowercase(), exe.to_lowercase());
@@ -885,9 +908,15 @@ impl Player {
     }
     /// The process it plays from: the one that is heard, or else one that has a sound open.
     fn process(&self, e: &IMMDeviceEnumerator) -> Option<u32> {
+        // A browser has its sound in a process of its own.
+        let above = if self.browser.is_some() { parents() } else { HashMap::new() };
         let its = everywhere(e).into_iter().filter_map(|(_, (c, _, exe))| unsafe {
             let process = c.GetProcessId().ok()?;
-            self.has(&c, &exe).then(|| (c.GetState().is_ok_and(|s| s == AudioSessionStateActive), process))
+            let has = match &self.browser {
+                Some((first, its)) => exe.eq_ignore_ascii_case(its) && (process == *first || hear::under(&above, process, *first)),
+                None => self.has(&c, &exe),
+            };
+            has.then(|| (c.GetState().is_ok_and(|s| s == AudioSessionStateActive), process))
         });
         its.max().map(|p| p.1)
     }
@@ -1110,7 +1139,7 @@ mod tests {
     }
     #[test]
     fn a_player_is_known_by_its_file_or_by_its_entry_in_start() {
-        let known = |app: &str, target: &str, exe: &str| Player { app: app.into(), target: target.into() }.is(exe);
+        let known = |app: &str, target: &str, exe: &str| Player { app: app.into(), target: target.into(), browser: None }.is(exe);
         let (helium, firefox) = (r"C:\Users\me\Helium\Application\chrome.exe", r"C:\Program Files\Mozilla Firefox\firefox.exe");
         assert!(known("Helium.ABCDEFGHIJKLMNOPQRSTUVWXYZ", helium, &helium.to_uppercase()));
         assert!(known("308046B0AF4A39CB", firefox, firefox) && !known("308046B0AF4A39CB", firefox, helium));
@@ -1145,18 +1174,30 @@ mod tests {
         assert_eq!(ours, 0, "somebody still listens");
         assert!(top.iter().filter(|t| t.0.to_lowercase().starts_with("discord")).all(|t| *t.1 == 0));
     }
+    #[test]
+    fn a_tab_belongs_to_the_browser_that_started_us() {
+        let above = HashMap::from([(5, 4), (4, 3), (3, 2), (2, 1), (8, 3), (9, 7)]);
+        let exe = |p: u32| ["", "explorer.exe", "Spotify.exe", r"C:\b\chrome.exe", r"C:\Windows\CMD.exe", "ButterSmooth.exe"].get(p as usize).unwrap_or(&"").to_string();
+        let browser = Some((3, r"C:\b\chrome.exe".to_string()));
+        assert_eq!((starter(&above, 5, exe), starter(&above, 8, exe)), (browser.clone(), browser), "by way of a command line, or without");
+        assert_eq!((starter(&above, 9, exe), starter(&above, 6, exe)), (None, None), "it is gone");
+    }
     /// What moves the bars. `PLAYER` is its name in the media controls.
     #[test]
     #[ignore = "reads how loud a program is that plays now"]
     fn the_bars_hear_their_player() {
         unsafe { _ = CoInitializeEx(None, COINIT_MULTITHREADED) };
+        // `TAB`: the process of the copy the browser has started, for a tab.
+        let by: Option<u32> = std::env::var("TAB").ok().and_then(|t| t.parse().ok());
         for app in std::env::var("PLAYER").unwrap_or_default().split(' ') {
-            let player = Player::new(app.into());
+            let mut player = Player::new(app.into());
+            player.browser = by.and_then(browser_of);
             println!("{app}: {:?}, process {:?}", crate::util::file_stem(&player.target), player.process(&enumerator().unwrap()));
             let (tx, rx) = channel();
             let tx = std::sync::Mutex::new(tx);
             listen(
                 app.into(),
+                by,
                 std::sync::Arc::new(move |l| {
                     let _ = tx.lock().unwrap().send(l);
                 }),

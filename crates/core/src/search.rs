@@ -507,7 +507,15 @@ pub fn as_url(q: &str) -> Option<String> {
     }
     let tld = host.rsplit('.').next()?.to_ascii_lowercase();
     let known = ["com", "org", "net", "io", "dev", "pl", "eu", "de", "uk", "app", "ai", "gg", "tv", "me", "co", "gov", "edu", "xyz", "rs"];
-    (host.contains('.') && !host.starts_with('.') && !host.contains('@') && known.contains(&tld.as_str())).then(|| format!("https://{q}"))
+    // Countries, but none that is an ending of files as well: `py`, `sh`, `md`, `do`, `in`, `ps`, `so`, `st`.
+    let countries = [
+        "ar", "at", "au", "be", "bg", "bo", "br", "by", "ca", "ch", "cl", "cn", "cr", "cu", "cz", "dk", "ec", "ee", "es", "fi", "fr", "gr", "gt", "hk", "hn", "hr", "hu", "ie", "il", "it", "jp", "kr",
+        "kz", "lt", "lu", "lv", "ma", "mx", "ni", "nl", "no", "nz", "pa", "pe", "pt", "ro", "ru", "se", "si", "sk", "sn", "sv", "tn", "tr", "tw", "ua", "us", "uy", "ve", "vn", "za",
+    ];
+    // `index.html.fr` is a page in French, not a site.
+    let file = || host.rsplit('.').nth(1).is_some_and(|n| ["html", "htm", "css", "js", "json", "xml", "svg", "txt"].iter().any(|e| n.eq_ignore_ascii_case(e)));
+    let site = known.contains(&tld.as_str()) || countries.contains(&tld.as_str()) && !file() && !host.contains("..");
+    (host.contains('.') && !host.starts_with('.') && !host.contains('@') && site).then(|| format!("https://{q}"))
 }
 
 #[cfg(test)]
@@ -793,6 +801,33 @@ mod tests {
         }
         assert_eq!(shortcut("yt lo fi").unwrap().1, "https://www.youtube.com/results?search_query=lo%20fi");
         assert_eq!(encode("zażółć"), "za%C5%BC%C3%B3%C5%82%C4%87");
+    }
+    #[test]
+    fn a_site_of_a_country_is_an_address_and_a_file_is_none() {
+        for q in [
+            "lemonde.fr",
+            "LeMonde.fr/politique",
+            "repubblica.it",
+            "rae.es",
+            "amazon.ca",
+            "www.gov.br",
+            "sat.gob.mx",
+            "bbc.co.uk",
+            "yandex.ru",
+            "allegro.pl",
+            "spiegel.de",
+            "baidu.cn",
+            "rtbf.be",
+            "admin.ch",
+            "impots.gouv.fr",
+            "publico.pt",
+        ] {
+            assert_eq!(as_url(q), Some(format!("https://{q}")), "{q}");
+        }
+        let files = "rapport.pdf photo.jpg main.py run.sh README.md notes.do configure.in setup.exe archive.zip film.mov page.html index.html.fr style.css.br data.json.es a.mxl lib.so font.ps notes.final.txt photo.fr.jpg";
+        for q in files.split(' ').chain(["3.14", "12.50", "1.2.3", "3,14", "v1.2", "24.12.2026", "fr", ".fr", "lemonde.", "moi@lemonde.fr", "lemonde .fr", "J.C.", "etc..fr"]) {
+            assert_eq!(as_url(q), None, "{q}");
+        }
     }
     #[test]
     fn shortcuts_accept_pasted_whitespace_and_full_width_spaces() {

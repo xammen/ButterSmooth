@@ -24,6 +24,7 @@ fn says(i: Island) -> &'static str {
         Island::Wallpaper => tr("Change it with one click"),
         Island::Chat => tr("A question without changing windows"),
         Island::Clips => tr("What you have copied"),
+        Island::Toolbox => tr("Screenshots, and text from the screen"),
         _ => tr("Shows the desktop"),
     }
 }

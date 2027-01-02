@@ -197,6 +197,23 @@ impl Shared {
         let end = text.char_indices().nth(n + 24).map_or(text.len(), |c| c.0);
         &text[..end]
     }
+    /// The sizes of texts are kept together with the texts. After one that is nobody's business any more, none of them are.
+    pub fn forget_texts(&self) {
+        self.widths.borrow_mut().clear();
+    }
+    /// Where each character of a line begins, and where the last one ends.
+    pub fn edges(&self, text: &str, size: f32, weight: u16) -> Vec<f32> {
+        crate::tally::add(crate::tally::What::Text, 1);
+        let Ok(l) = self.layout(text, size, weight, None) else { return vec![] };
+        let (mut at, mut out) = (0, vec![]);
+        for n in text.chars().map(char::len_utf16).chain([0]) {
+            let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+            let _ = unsafe { l.HitTestTextPosition(at, false, &mut x, &mut y, &mut m) };
+            out.push(x);
+            at += n as u32;
+        }
+        out
+    }
     /// Which character is at `x`.
     pub fn char_at(&self, text: &str, size: f32, weight: u16, x: f32) -> usize {
         unsafe {
@@ -465,6 +482,39 @@ impl<'a> Painter<'a> {
             m.part.set(Marks { unsure: true, ..m.part.get() });
         }
         yes
+    }
+    /// The same picture beside itself, each time more blurred: `steps` are the deviations in pixels, and one is as large as `cell`, in
+    /// pixels too. It is painted once.
+    pub fn softer(&self, cell: (u32, u32), steps: &[f32], draw: impl FnOnce(&mut Painter)) -> Result<()> {
+        unsafe {
+            let dc = self.gfx.context()?;
+            let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+            let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
+            let sharp = dc.CreateBitmap(D2D_SIZE_U { width: cell.0, height: cell.1 }, None, 0, &props)?;
+            dc.SetTarget(&sharp);
+            dc.BeginDraw();
+            dc.Clear(None);
+            let (k, m) = (self.scale, &self.base);
+            draw(&mut Painter::new(&dc, self.gfx, Matrix3x2 { M11: k, M22: k, ..Default::default() }, k, (cell.0 as f32 / k, cell.1 as f32 / k)));
+            dc.EndDraw(None, None)?;
+            dc.SetTarget(None);
+            for (i, sigma) in steps.iter().enumerate() {
+                let at = v2(m.M31 + (i as u32 * cell.0) as f32, m.M32);
+                self.dc.SetTransform(&Matrix3x2 { M11: 1.0, M22: 1.0, ..Default::default() });
+                self.dc.PushAxisAlignedClip(&r(rect(at.X, at.Y, cell.0 as f32, cell.1 as f32)), D2D1_ANTIALIAS_MODE_ALIASED);
+                if *sigma > 0.0 {
+                    let blur = self.dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+                    blur.SetInput(0, &sharp, true);
+                    blur.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &sigma.to_ne_bytes())?;
+                    self.dc.DrawImage(&blur.GetOutput()?, Some(&at), None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+                } else {
+                    self.dc.DrawImage(&sharp, Some(&at), None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+                }
+                self.dc.PopAxisAlignedClip();
+                self.dc.SetTransform(m);
+            }
+            Ok(())
+        }
     }
     pub(crate) fn brush(&self, col: Color) -> Option<ID2D1SolidColorBrush> {
         unsafe { self.dc.CreateSolidColorBrush(&c(col), None).ok() }

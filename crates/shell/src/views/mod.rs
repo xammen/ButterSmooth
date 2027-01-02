@@ -12,7 +12,9 @@ pub mod connect;
 pub mod controls;
 pub mod crop;
 pub mod desk;
+pub mod dictation;
 pub mod emoji;
+pub mod guise;
 pub mod home;
 pub mod inbox;
 pub mod layouts;
@@ -32,6 +34,8 @@ pub mod quick;
 pub mod report;
 pub mod resume;
 pub mod settings;
+pub mod shoot;
+pub mod signs;
 pub mod sleeve;
 pub mod small;
 pub mod spaces;
@@ -41,6 +45,7 @@ pub mod switcher;
 pub mod themes;
 pub mod tiles;
 pub mod timer;
+pub mod toolbox;
 pub mod trumpet;
 pub mod tube;
 pub mod tune;
@@ -109,7 +114,6 @@ pub fn title(st: &State, w: &What) -> String {
         What::Start => tr("Start").into(),
         What::Code => tr("Login code").into(),
         What::Clips => tr("Clipboard").into(),
-        What::Shot => tr("Screenshot").into(),
         What::Chat => tr("Assistants").into(),
         What::Update if st.update.newer().is_some() => tr("New version").into(),
         What::Update => tr("What is new").into(),
@@ -127,6 +131,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(Menu::Keyboard) => tr("Keyboard language").into(),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
+        What::Guise(_) => settings::island_name(smooth_core::config::Island::Toolbox).into(),
         What::Packet => st.update.tells().map_or(String::new(), |(a, b)| format!("{a}\n{b}")),
         What::Level => st.level.as_ref().map_or(String::new(), |l| st.app_name(&l.app)),
         What::Arrival(id) => st.arrivals.shelf.get(*id).map_or(tr("Downloads").into(), |a| smooth_core::arrivals::plain(&a.name)),
@@ -147,7 +152,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Discord) => PLAYERS | CLOCK | APPS | VIEW,
         What::Island(I::ShowDesktop | I::Clips) => 0,
         What::Island(I::Keyboard) => KEYBOARD,
-        What::Island(I::Chat) => VIEW,
+        What::Island(I::Chat | I::Toolbox) => VIEW,
         What::Island(I::Spaces) => LISTS,
         What::Island(I::Mail) => PILL | VIEW | CLOCK | PRIVACY,
         What::Island(I::Trumpet) => VIEW | SOUND | TRAY,
@@ -175,7 +180,6 @@ pub fn topics(w: &What) -> u32 {
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
         What::Chat => VIEW | EDIT | CLOCK,
-        What::Shot => PILL | LISTS | ICONS | VIEW,
         What::Update => UPDATE | VIEW,
         What::Switch | What::Overview => VIEW | ICONS | APPS,
         What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER | CLOCK,
@@ -191,6 +195,7 @@ pub fn topics(w: &What) -> u32 {
         What::Desk => VIEW | ICONS,
         What::Settings(_) => VIEW | PLACES | EDIT | ICONS | UPDATE | SONGS | WALL,
         What::Arrival(_) => PLACES | ICONS,
+        What::Guise(_) => VIEW,
         What::Welcome(_) => VIEW | PLACES | APPS | ICONS | WALL | CLOCK,
         What::Asked => VIEW | WALL,
     }
@@ -285,6 +290,9 @@ pub fn key_on(st: &State, ctx: &Ctx, w: &What) -> Key {
         if *i == smooth_core::config::Island::Discord {
             k.content = bar::call_key(st);
         }
+        if *i == smooth_core::config::Island::Toolbox {
+            k.content = st.unfolds(ctx.monitor).to_string();
+        }
         if *i == smooth_core::config::Island::Mail {
             // With a code it has one more place.
             k.content = ctx.code_by_mail(st).to_string();
@@ -307,6 +315,7 @@ pub fn megabytes(n: f64) -> String {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
+        What::Guise(g) => guise::size(st, sh, ctx, *g),
         What::Home if st.cal.big => calendar::size(st, ctx),
         What::Home => home::size(st, ctx),
         What::Notes => notes::size(st, sh, ctx),
@@ -319,7 +328,6 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Start => start::size(st, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(st, ctx),
-        What::Shot => clips::shot_size(st),
         What::Chat => chat::size(st, sh, ctx),
         What::Update => update::size(st, sh, ctx),
         What::Switch => switcher::size(st, sh, ctx),
@@ -357,7 +365,7 @@ pub fn flows(a: &What, b: &What) -> bool {
 /// and what is shown while keys are held must be there at once.
 pub fn stages(w: &What) -> bool {
     use smooth_core::config::Island;
-    matches!(w, What::Island(Island::Status | Island::System | Island::Discord | Island::Spaces | Island::Mail | Island::Trumpet | Island::Keyboard | Island::Parcel))
+    matches!(w, What::Island(Island::Status | Island::System | Island::Discord | Island::Spaces | Island::Mail | Island::Trumpet | Island::Toolbox | Island::Keyboard | Island::Parcel))
         || !matches!(w, What::Island(_) | What::Tip(_) | What::Level | What::Switch | What::Overview | What::Carried(_))
 }
 /// The same as it is now on one screen: whoever stands in the place of the music moves part by part.
@@ -368,7 +376,7 @@ pub fn staged(st: &State, ctx: &Ctx, w: &What) -> bool {
 pub fn manner(m: smooth_motion::Motion, w: &What) -> smooth_motion::Manner {
     use smooth_motion::Register;
     // Below a notification that unfolds the others make room first, as in the bar.
-    if matches!(w, What::Island(_) | What::Notes) {
+    if matches!(w, What::Island(_) | What::Guise(_) | What::Notes) {
         return m.row();
     }
     let own = m.manner(if matches!(w, What::Settings(_)) { Register::Quiet } else { Register::Lively });
@@ -407,7 +415,8 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 pub fn radius(c: &Palette, w: &What, h: f32) -> f32 {
     let bend = bend(c, w);
     match w {
-        What::Island(_) => (h / 2.0).min(24.0),
+        What::Guise(g) if g.is_below() => guise::PLATE,
+        What::Island(_) | What::Guise(_) => (h / 2.0).min(24.0),
         What::Menu(_) => MENU + bend,
         What::Switch => switcher::round(h),
         What::Overview => overview::PANEL,
@@ -427,7 +436,7 @@ pub fn radius(c: &Palette, w: &What, h: f32) -> f32 {
 /// their own.
 fn bend(c: &Palette, w: &What) -> f32 {
     match w {
-        What::Island(_) | What::Windows(_) | What::Carried(_) | What::Tip(_) | What::Packet | What::Switch | What::Overview => 0.0,
+        What::Island(_) | What::Guise(_) | What::Windows(_) | What::Carried(_) | What::Tip(_) | What::Packet | What::Switch | What::Overview => 0.0,
         _ => c.bend,
     }
 }
@@ -439,6 +448,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
     }
     match w {
         What::Island(i) => bar::draw(ui, *i),
+        What::Guise(g) => guise::draw(ui, *g),
         What::Home if ui.st.cal.big => calendar::draw(ui),
         What::Home => home::draw(ui),
         What::Notes => notes::draw(ui),
@@ -453,7 +463,6 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Start => start::draw(ui),
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
-        What::Shot => clips::shot(ui),
         What::Chat => chat::draw(ui),
         What::Update => update::draw(ui),
         What::Switch => switcher::draw(ui),
@@ -552,8 +561,10 @@ mod tests {
     fn a_widget_turns_its_page_only_where_its_size_changes() {
         use smooth_core::config::{Island, Width};
         let mut st = crate::render::demo(true, None, None);
-        let (w, ctx) =
-            (What::Island(Island::Memory), Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true });
+        let (w, ctx) = (
+            What::Island(Island::Memory),
+            Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false },
+        );
         let mut wide = ctx;
         wide.widths[Island::Memory as usize] = Width::Wide;
         let was = key_on(&st, &ctx, &w);

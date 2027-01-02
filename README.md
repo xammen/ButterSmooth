@@ -23,6 +23,8 @@ there's no browser hiding in here, it's native code drawn by the compositor Wind
 - **the bar** has the widgets you pick, and every screen can have its own.
 - **start** finds apps, settings and files even if you typo, and does your sums.
 - **win+v** is everything you copied, and emojis. it hides passwords behind dots, can undo a delete, and reads the text out of a screenshot.
+- **the toolbox** is one button that unfolds inside the bar: a screenshot of an area, a window or the whole screen, the text of anything you can see, or a colour. it's in your clipboard before you've let go of the thought. then draw on it: pen, highlighter, arrows, shapes, a few words, and you can still move all of it around. crop or blur it too, and the blur really can't be undone. or pin the picture and it stays on top while you work, on any screen. the toolbox is off until you add it to your bar.
+- **dictation** is in there too: click the mic, talk, click *Write*, and the text lands where you were typing. twelve languages, all worked out on your pc.
 - **downloads** show up at the end of the bar with a pat of butter that melts its way to 100 %. then you drag the file wherever you need it.
 - **workspaces** put a bunch of windows back where they were.
 - **alt+tab** shows your windows live, right away, the ones you just used the biggest, and lines them up in the bar too. a small cross closes one right there. or keep the one from Windows if you'd rather.
@@ -42,7 +44,7 @@ there's no browser hiding in here, it's native code drawn by the compositor Wind
 
 - **music** from any player, with lyrics if you want them, and its own volume: just turn the wheel over it.
 - **your Discord call**: how long it's been going, mute, leave, who's talking.
-- **mail**, sorted so the ads stay out of the way, and a login code lands next to the clock, one click copies it.
+- **mail**, sorted so the ads stay out of the way, and a login code lands next to the clock, one click copies it. a sign-in link gets a button there too.
 - **win+y** asks an ai, with your ChatGPT plan, OpenRouter, or your own key for Claude, Gemini or ChatGPT.
 - **ai limits**: how much is left of your Claude or Codex plan, before you find out the hard way.
 - **[BetterTrumpet](https://bettertrumpet.com)**, if you have it: a volume and an output for each app.
@@ -68,6 +70,14 @@ you need **Windows 11 on a 64-bit pc (x64)**. no admin rights, nothing else to i
 3. want to keep it? right-click the bar, open the settings, and under *General* click **Install**. you can delete the download after the next restart of the pc.
 
 <p><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/images/pour.jpg"><img src="docs/images/pour.webp" width="100%" alt="the first opening: a block of butter drops, melts across the screen and turns into the bar"></picture></p>
+
+or let winget fetch it:
+
+```
+winget install xammen.ButterSmooth
+```
+
+new versions get there a little later than here.
 
 just looking? `.\ButterSmooth.exe --try` puts the bar next to your taskbar. nothing gets hidden, no keys get taken.
 
@@ -101,7 +111,7 @@ the parcel can also talk. three times per version at most, then it shuts up.
 
 ## is it safe?
 
-- it never downloads a program or an update without asking you first. that includes the OpenAI program some ChatGPT plans need.
+- it never downloads a program or an update without asking you first. that includes the OpenAI program some ChatGPT plans need, and the files dictation needs.
 - i don't collect any data. there's no server to send it to, and honestly i don't care about your data.
 - mail, Spotify, Discord, the YouTube Music extension, ChatGPT and the other assistants are all off until you turn them on. before you do, you can read what each one does and who it talks to.
 - the exe isn't signed yet, so SmartScreen will [warn you](#windows-protected-your-pc). i'm working on getting it signed, together with [BetterTrumpet](https://bettertrumpet.com), my other open source app, which is further along.
@@ -110,8 +120,10 @@ the parcel can also talk. three times per version at most, then it shuts up.
 
 no telemetry, no account, no server of mine. looking for new versions is the only thing that's on from the start, everything else goes online only once you set it up.
 
-**what never leaves your pc:** what you copy, your files, what you type in the search of start (unless you choose to search the web), your notes and events, your notifications, how long
-you use which program, and your workspaces. your microphone is never opened.
+**what never leaves your pc:** what you copy, your screenshots and the text read from them, your files, what you type in the search of start (unless you choose to search the web), your notes and events, your notifications, how long
+you use which program, and your workspaces.
+**your microphone** is only open while you dictate: it starts with a click or the key you chose, and closes when you're done. it all happens on your pc, the sound is never written to the disk, and nothing you say is sent or kept.
+the files it needs to understand you are an optional download from GitHub, and you can delete them again in *Settings → General*.
 
 passwords and keys are in Windows Credential Manager or encrypted for your Windows account. what a password manager marks as private is not kept in the list of copied things.
 
@@ -126,6 +138,7 @@ passwords and keys are in Windows Credential Manager or encrypted for your Windo
 | Spotify | Spotify | what you search, open, play and like in its panel |
 | YouTube Music | Google's picture servers | requests for covers. the extension only works on music.youtube.com and only talks to ButterSmooth on this pc |
 | Discord, once connected | Discord | a renewal of the key, and requests for the pictures of the people in your call |
+| dictation, once, when you say yes | GitHub | your ip address and which language you want, that's where its files are (34 to 39 MB). after that it works without internet |
 | lyrics | [LRCLIB](https://lrclib.net) | title, artist, album and length of the songs you play |
 | assistants | the one you choose: OpenAI, OpenRouter, Anthropic or Google | your question, that conversation, the pictures you add. some ChatGPT plans need a program of OpenAI (about 78 MB), only fetched when you say so |
 | bug reports | GitHub, through your own browser | what you wrote and the details you were shown, once you confirm on the page |

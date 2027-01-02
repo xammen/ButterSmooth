@@ -7,6 +7,7 @@ use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows::core::*;
 use windows::Foundation::Size;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
@@ -233,7 +234,14 @@ impl Gfx {
         self.known.borrow_mut().clear();
     }
     pub fn layer(self: &Rc<Self>) -> Result<Layer> {
-        Ok(Layer { visual: self.compositor.CreateSpriteVisual()?, brush: self.compositor.CreateSurfaceBrush()?, gfx: self.clone(), sheet: RefCell::new(None), dressed: Cell::new(false) })
+        Ok(Layer {
+            visual: self.compositor.CreateSpriteVisual()?,
+            brush: self.compositor.CreateSurfaceBrush()?,
+            gfx: self.clone(),
+            sheet: RefCell::new(None),
+            dressed: Cell::new(false),
+            own: RefCell::new(None),
+        })
     }
     /// Go through the motions of painting without a pixel, to learn what would be there. See `Marks`. Whatever returns the same
     /// number looks the same, down to the pixel; see `Layer::holds`.
@@ -248,10 +256,14 @@ impl Gfx {
         draw(&mut p);
         Ok(notes.all())
     }
+    /// Something to paint with that has nothing to paint on yet, on the device of all pictures.
+    pub(crate) fn context(&self) -> Result<ID2D1DeviceContext> {
+        unsafe { self.device.borrow().CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE) }
+    }
     /// Paint into memory instead of on screen. Pixels are premultiplied BGRA.
     pub fn offscreen(&self, w: u32, h: u32, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<Vec<u8>> {
         unsafe {
-            let dc = self.device.borrow().CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let dc = self.context()?;
             let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
             let mut props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
             let size = D2D_SIZE_U { width: w, height: h };
@@ -305,6 +317,62 @@ pub struct Layer {
     sheet: RefCell<Option<Rc<Sheet>>>,
     /// The visual has its brush. Later it may lie behind a mask.
     dressed: Cell<bool>,
+    /// The same pixels once more on the graphics card, for `patch`, with the generation they are of.
+    own: RefCell<Option<Box<Own>>>,
+}
+type Own = (u64, (u32, u32), ID2D1Bitmap1, ID2D1DeviceContext);
+/// Squares of one colour each, `cell` pixels large, the first of them at `at`. They are only seen in `parts`.
+pub struct Mosaic<'a> {
+    pub bgra: &'a [[u8; 4]],
+    pub across: usize,
+    pub at: (i32, i32),
+    pub cell: i32,
+    pub parts: Vec<Part>,
+}
+/// Somebody who has a picture that changes.
+pub trait Source {
+    /// Only the parts that are patched just now have to be right in it.
+    fn parts(&self) -> &[u8];
+    /// All of it is right.
+    fn whole(&mut self) -> &[u8];
+}
+impl Source for &[u8] {
+    fn parts(&self) -> &[u8] {
+        self
+    }
+    fn whole(&mut self) -> &[u8] {
+        self
+    }
+}
+/// For a test: nothing that is patched arrives.
+pub static FAILS: AtomicBool = AtomicBool::new(false);
+/// Left, top, right and bottom.
+pub type Part = (i32, i32, i32, i32);
+
+/// Each pixel of the small picture becomes a square of whole pixels.
+unsafe fn enlarge(dc: &ID2D1DeviceContext, on: &ID2D1Bitmap1, format: D2D1_PIXEL_FORMAT, squares: &[Mosaic]) -> Result<()> {
+    unsafe {
+        dc.SetTarget(on);
+        dc.BeginDraw();
+        let drawn = squares.iter().try_for_each(|q| {
+            let (w, h) = (q.across, q.bgra.len() / q.across.max(1));
+            let size = D2D_SIZE_U { width: w as u32, height: h as u32 };
+            let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+            tally::add(tally::What::Pixels, (w * h) as u64);
+            let small = dc.CreateBitmap(size, Some(q.bgra.as_ptr() as _), w as u32 * 4, &props)?;
+            let to = |v: i32| v as f32;
+            let all = D2D_RECT_F { left: to(q.at.0), top: to(q.at.1), right: to(q.at.0 + w as i32 * q.cell), bottom: to(q.at.1 + h as i32 * q.cell) };
+            for p in &q.parts {
+                dc.PushAxisAlignedClip(&D2D_RECT_F { left: to(p.0), top: to(p.1), right: to(p.2), bottom: to(p.3) }, D2D1_ANTIALIAS_MODE_ALIASED);
+                dc.DrawBitmap(&small, Some(&all), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+                dc.PopAxisAlignedClip();
+            }
+            Ok(())
+        });
+        let done = dc.EndDraw(None, None);
+        dc.SetTarget(None);
+        drawn.and(done)
+    }
 }
 
 impl Layer {
@@ -327,6 +395,114 @@ impl Layer {
             s.painted.set(true);
             Ok(())
         }
+    }
+    /// These pixels, as they are, or only the `part` of them that is new: left, top, right and bottom. Nothing is painted, so this is the
+    /// quick way for a whole screen.
+    pub fn copy(&self, (w, h): (u32, u32), bgra: &[u8], part: Option<Part>) -> Result<()> {
+        assert_eq!(bgra.len(), (w * h * 4) as usize);
+        let s = match part {
+            Some(_) if !self.stale() => self.sheet.borrow().clone().unwrap(),
+            _ => self.lay((w as i32, h as i32))?,
+        };
+        let (w, h) = (w as i32, h as i32);
+        let (l, t, r, b) = part.filter(|_| s.painted.get()).unwrap_or((0, 0, w, h));
+        let px = RECT { left: l.clamp(0, w), top: t.clamp(0, h), right: r.clamp(0, w), bottom: b.clamp(0, h) };
+        if px.right <= px.left || px.bottom <= px.top || s.size.get() != (w, h) {
+            return Ok(());
+        }
+        tally::add(tally::What::Paint, 1);
+        tally::add(tally::What::Pixels, (px.right - px.left) as u64 * (px.bottom - px.top) as u64);
+        s.holds.set(None);
+        unsafe {
+            let interop: ICompositionDrawingSurfaceInterop = s.surface.cast()?;
+            let mut at = POINT::default();
+            let dc: ID2D1DeviceContext = interop.BeginDraw(Some(&px), &mut at)?;
+            let (wide, high) = ((px.right - px.left) as u32, (px.bottom - px.top) as u32);
+            let to = D2D_RECT_U { left: at.x as u32, top: at.y as u32, right: at.x as u32 + wide, bottom: at.y as u32 + high };
+            let from = &bgra[((px.top * w + px.left) * 4) as usize..];
+            let done = (|| {
+                dc.Flush(None, None)?;
+                dc.GetTarget()?.cast::<ID2D1Bitmap>()?.CopyFromMemory(Some(&to), from.as_ptr() as _, w as u32 * 4)
+            })();
+            interop.EndDraw()?;
+            done?;
+            s.painted.set(true);
+            Ok(())
+        }
+    }
+    /// Many small parts of it are new, and that for every picture on the screen. Each time a surface is begun anew it waits for the graphics
+    /// card, for milliseconds, so it is begun only once: the parts go into a copy that is there already, and all around them comes from that.
+    /// Without any `parts` the copy is made ahead, and the first of them are as quick as the rest.
+    /// If it does not work nobody knows what has arrived, so the next time all of it goes there, whatever the parts are then.
+    ///
+    /// `squares` come first, and the parts lie over them. Only one pixel of each goes to the graphics card, and it makes them as large as
+    /// they are; `from` only has them if it is asked for all of it.
+    pub fn patch(&self, size: (u32, u32), from: &mut dyn Source, squares: &[Mosaic], parts: &[Part]) -> Result<()> {
+        let done = if FAILS.load(Relaxed) { Err(Error::empty()) } else { self.patch_with(size, from, squares, parts) };
+        if done.is_err() {
+            self.own.take();
+            if let Some(s) = &*self.sheet.borrow() {
+                s.painted.set(false);
+            }
+        }
+        done
+    }
+    fn patch_with(&self, (w, h): (u32, u32), from: &mut dyn Source, squares: &[Mosaic], parts: &[Part]) -> Result<()> {
+        let of = self.gfx.generation();
+        let mine = self.own.borrow().as_ref().filter(|o| (o.0, o.1) == (of, (w, h))).map(|o| (o.2.clone(), o.3.clone()));
+        let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+        let own = match mine {
+            Some((own, dc)) => {
+                if !squares.is_empty() {
+                    unsafe { enlarge(&dc, &own, format, squares)? };
+                }
+                let bgra = from.parts();
+                assert_eq!(bgra.len(), (w * h * 4) as usize);
+                for p in parts {
+                    let to = D2D_RECT_U { left: p.0.clamp(0, w as i32) as u32, top: p.1.clamp(0, h as i32) as u32, right: p.2.clamp(0, w as i32) as u32, bottom: p.3.clamp(0, h as i32) as u32 };
+                    if to.left < to.right && to.top < to.bottom {
+                        tally::add(tally::What::Pixels, (to.right - to.left) as u64 * (to.bottom - to.top) as u64);
+                        unsafe { own.CopyFromMemory(Some(&to), bgra[((to.top * w + to.left) * 4) as usize..].as_ptr() as _, w * 4)? };
+                    }
+                }
+                own
+            }
+            None => unsafe {
+                let bgra = from.whole();
+                assert_eq!(bgra.len(), (w * h * 4) as usize);
+                tally::add(tally::What::Pixels, w as u64 * h as u64);
+                let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
+                let dc = self.gfx.context()?;
+                let own = dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(bgra.as_ptr() as _), w * 4, &props)?;
+                self.own.replace(Some(Box::new((of, (w, h), own.clone(), dc))));
+                own
+            },
+        };
+        let (w, h) = (w as i32, h as i32);
+        let whole = self.stale();
+        let s = if whole { self.lay((w, h))? } else { self.sheet.borrow().clone().unwrap() };
+        let all = squares.iter().flat_map(|q| &q.parts).chain(parts).copied().reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+        let Some((l, t, r, b)) = (if whole { Some((0, 0, w, h)) } else { all }) else { return Ok(()) };
+        let px = RECT { left: l.clamp(0, w), top: t.clamp(0, h), right: r.clamp(0, w), bottom: b.clamp(0, h) };
+        if px.right <= px.left || px.bottom <= px.top || s.size.get() != (w, h) {
+            return Ok(());
+        }
+        tally::add(tally::What::Paint, 1);
+        s.holds.set(None);
+        unsafe {
+            let interop: ICompositionDrawingSurfaceInterop = s.surface.cast()?;
+            let mut at = POINT::default();
+            let dc: ID2D1DeviceContext = interop.BeginDraw(Some(&px), &mut at)?;
+            let from = D2D_RECT_U { left: px.left as u32, top: px.top as u32, right: px.right as u32, bottom: px.bottom as u32 };
+            let done = (|| {
+                dc.Flush(None, None)?;
+                dc.GetTarget()?.cast::<ID2D1Bitmap>()?.CopyFromBitmap(Some(&D2D_POINT_2U { x: at.x as u32, y: at.y as u32 }), &own, Some(&from))
+            })();
+            interop.EndDraw()?;
+            done?;
+            s.painted.set(true);
+        }
+        Ok(())
     }
     /// Keep room for a picture of this size that is painted later. Whoever shows it already sees nothing until then.
     pub fn room(&self, w: f32, h: f32, scale: f32) -> Result<()> {
@@ -475,5 +651,77 @@ impl Layer {
 impl Drop for Layer {
     fn drop(&mut self) {
         self.afresh();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::WinRT::*;
+
+    /// The graphics card makes the squares as large as the processor would, to the pixel, and paints nothing beside them.
+    #[test]
+    fn squares_are_as_large_as_they_are_to_be() {
+        let _queue = unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = Gfx::new().unwrap();
+        let (w, h) = (700i32, 500i32);
+        let mut px: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i / 700 % 250) as u8, 90, 255]).collect();
+        let l = gfx.layer().unwrap();
+        l.patch((w as u32, h as u32), &mut &px[..], &[], &[]).unwrap();
+        let mut r = 7u32;
+        for cell in [3, 5, 6, 7, 8, 11, 13, 15, 26] {
+            let mut made = vec![];
+            // The second lies over the first, and both are cut in the middle of squares.
+            for (l, t, r_, b) in [(13, 9, 411, 300), (200, 150, w, h - 1)] {
+                let at = (l / cell * cell, t / cell * cell);
+                let (across, down) = ((r_ - at.0 + cell - 1) / cell, (b - at.1 + cell - 1) / cell);
+                let bgra: Vec<[u8; 4]> = (0..across * down)
+                    .map(|_| {
+                        r = r.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        [(r >> 8) as u8, (r >> 16) as u8, (r >> 24) as u8, 255]
+                    })
+                    .collect();
+                made.push((bgra, across as usize, at, vec![(l, t, r_, b), (l + 40, t - 2, l + 47, t)]));
+            }
+            // Only what a square was made for has one: the small part above belongs to the first row.
+            for m in &mut made {
+                m.3.retain(|p| p.1 >= m.2 .1);
+                for p in &m.3 {
+                    for y in p.1..p.3 {
+                        for x in p.0..p.2 {
+                            let c = m.0[(y - m.2 .1) as usize / cell as usize * m.1 + (x - m.2 .0) as usize / cell as usize];
+                            px[((y * w + x) * 4) as usize..][..4].copy_from_slice(&c);
+                        }
+                    }
+                }
+            }
+            let squares: Vec<Mosaic> = made.iter().map(|m| Mosaic { bgra: &m.0, across: m.1, at: m.2, cell, parts: m.3.clone() }).collect();
+            // What is not named is not right in there, and that makes no difference.
+            let mut other = vec![1u8; px.len()];
+            let part = (300, 200, 330, 210);
+            for y in part.1..part.3 {
+                let row = ((y * w + part.0) * 4) as usize..((y * w + part.2) * 4) as usize;
+                other[row.clone()].copy_from_slice(&px[row]);
+            }
+            l.patch((w as u32, h as u32), &mut &other[..], &squares, &[part]).unwrap();
+            let own = l.own.borrow();
+            let own = own.as_ref().unwrap();
+            let there = unsafe {
+                let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+                let props =
+                    D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, ..Default::default() };
+                let read = own.3.CreateBitmap(D2D_SIZE_U { width: w as u32, height: h as u32 }, None, 0, &props).unwrap();
+                read.CopyFromBitmap(None, &own.2, None).unwrap();
+                let m = read.Map(D2D1_MAP_OPTIONS_READ).unwrap();
+                let there: Vec<u8> = (0..h as usize).flat_map(|y| std::slice::from_raw_parts(m.bits.add(y * m.pitch as usize), w as usize * 4)).copied().collect();
+                read.Unmap().unwrap();
+                there
+            };
+            let wrong = there.as_chunks::<4>().0.iter().zip(px.as_chunks::<4>().0).position(|(a, b)| a != b).map(|i| (i as i32 % w, i as i32 / w));
+            assert_eq!(wrong, None, "squares of {cell}");
+        }
     }
 }

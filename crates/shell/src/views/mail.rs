@@ -288,8 +288,10 @@ pub(super) fn draw(l: &mut List) {
     if !accounts.is_empty() {
         sorting(l);
     }
-    l.section(tr("Login codes"));
-    l.toggle(tr("Show the login codes you receive"), tr("When a mail contains a login code, copy it with one click."), st.cfg.alerts.codes, |c| c.alerts.codes ^= true);
+    l.section(tr("Login codes and links"));
+    l.toggle(tr("Show the login codes and links you receive"), tr("One click copies the code of a mail, or opens the link that signs you in or confirms your address."), st.cfg.alerts.codes, |c| {
+        c.alerts.codes ^= true
+    });
     if st.cfg.alerts.codes {
         l.toggle(tr("Copy codes as soon as they arrive"), tr("What you copied before stays in the clipboard list"), st.cfg.alerts.copy_codes, |c| c.alerts.copy_codes ^= true);
     }
@@ -297,7 +299,7 @@ pub(super) fn draw(l: &mut List) {
     l.more("mail", tr("What ButterSmooth reads and keeps"), |l| {
         l.fact(
             Mark::Sign(g::MAIL),
-            tr("It reads who wrote the last 50 mails of each mailbox and their subjects, straight from your provider. It only looks into new ones, and those of the last hour, for a login code."),
+            tr("It reads who wrote the last 50 mails of each mailbox and their subjects, straight from your provider. It only looks into new ones, and those of the last hour, for a login code or link."),
         );
         if st.cfg.mail.sort {
             l.fact(
@@ -306,6 +308,7 @@ pub(super) fn draw(l: &mut List) {
             );
         }
         if st.cfg.alerts.codes {
+            l.fact(Mark::Sign(g::LINK), tr("A link to sign in or confirm is only opened when you click it, and you always see where it leads."));
             l.fact(Mark::Sign(g::REFRESH), tr("While you are using this PC, Gmail is asked every few seconds whether a new mail has come, as it can be late to say so itself."));
         }
         l.fact(Mark::Sign(g::HIDE), tr("Your mails are never written to this PC. Pictures from the internet are not loaded, so the sender does not learn that you read it."));

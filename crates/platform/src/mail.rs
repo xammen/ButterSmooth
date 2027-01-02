@@ -5,6 +5,7 @@ use crate::{secret, util, Post};
 use smooth_core::config::Mailbox;
 use smooth_core::kinds::{Kind, Sorting};
 use smooth_core::mail::{self, Action, Kept, Mark, Order, Session, Way};
+use smooth_core::pass::Pass;
 use smooth_core::quiet::{self, Care};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
@@ -38,6 +39,8 @@ pub enum Event {
     State(Status),
     /// A code in the message with this number, which has just come, and how it got here.
     Code(u32, String, Course),
+    /// The one link such a message was sent for. It has no code in it.
+    Pass(u32, Pass, Course),
     /// What is in the inbox, or what has become of something that was asked for.
     News(Action),
 }
@@ -509,6 +512,7 @@ impl Worker {
                         self.tend(session, user);
                     }
                     Action::Code(uid, code) => self.say(Event::Code(uid, code, Course { road: if listened { Road::Told } else { Road::Missed }, heard, known: Instant::now() })),
+                    Action::Pass(uid, pass) => self.say(Event::Pass(uid, pass, Course { road: if listened { Road::Told } else { Road::Missed }, heard, known: Instant::now() })),
                     news => self.say(Event::News(news)),
                 }
             }
@@ -727,13 +731,18 @@ impl Asker {
                         (sent, answered) = (Instant::now(), false);
                         socket.write(&command)?;
                     }
-                    Action::Code(uid, code) => {
+                    Action::Code(..) | Action::Pass(..) => {
                         let road = match session.way() {
                             Way::Noop => Road::Asked,
                             Way::Opened => Road::Opened,
                             Way::Status => Road::Counted,
                         };
-                        (self.say)(Event::Code(uid, code, Course { road, heard: sent, known: Instant::now() }));
+                        let course = Course { road, heard: sent, known: Instant::now() };
+                        match action {
+                            Action::Code(uid, code) => (self.say)(Event::Code(uid, code, course)),
+                            Action::Pass(uid, pass) => (self.say)(Event::Pass(uid, pass, course)),
+                            _ => {}
+                        }
                     }
                     news @ (Action::New(_) | Action::Kinds(_)) => (self.say)(Event::News(news)),
                     _ => {}
@@ -1131,7 +1140,17 @@ mod tests {
         assert_eq!(t.hear(|e| if let Event::Code(uid, c, _) = e { Some((uid, c)) } else { None }), (5, "771204".into()));
         // And one from before, without a word to the server that would mark it.
         t.watch.order(7, Order::Glance(4));
-        assert_eq!(t.news(|a| if let Action::Glanced(4, c) = a { c } else { None }), "482913");
+        assert_eq!(t.news(|a| if let Action::Glanced(4, c, None) = a { c } else { None }), "482913");
+        // One that was sent for a link, told at once and found again later. Nobody goes there.
+        let to = "https://acme.example/in?token=eyJhbGciOiJIUzI1NiJ9";
+        let body = format!("Content-Type: text/html\r\n\r\n<p>This link expires in 10 minutes.</p><a href=\"{to}\">Sign in now</a>\r\n");
+        t.played.lock().unwrap().put("Acme <a@acme.example>", "Sign in to Acme", "27-Dec-2026 11:05:00 +0100", false, &body);
+        assert_eq!(t.hear(|e| if let Event::Pass(uid, p, _) = e { Some((uid, p.to().to_string())) } else { None }), (6, to.into()));
+        t.watch.order(7, Order::Glance(6));
+        assert_eq!(t.news(|a| if let Action::Glanced(6, None, p) = a { p } else { None }).to(), to);
+        assert!(!t.played.lock().unwrap().folders[0].2.last().unwrap().seen);
+        t.played.lock().unwrap().folders[0].2.pop();
+        assert_eq!(t.news(|a| if let Action::Gone(u) = a { Some(u) } else { None }), 6);
         assert!(!t.played.lock().unwrap().folders[0].2[1].seen);
         t.played.lock().unwrap().folders[0].2[2].seen = true;
         assert_eq!(t.news(|a| if let Action::Seen(u, s) = a { Some((u, s)) } else { None }), (5, true));

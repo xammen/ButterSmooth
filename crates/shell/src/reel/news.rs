@@ -220,12 +220,13 @@ fn the_showcase() {
     const ALL: [&str; 6] = ["clock", "screens", "themes", "clips", "call", "calendar"];
     // The name, how large everything is, the screen, whether it is dark, which scenes, and whether there is a last page.
     type Case = (&'static str, f32, (i32, i32), bool, &'static [&'static str], bool);
-    let cases: [Case; 13] = [
-        // The next version's own notes, with the page about the welcome. Each scene has its time. `-en` in English.
+    let cases: [Case; 14] = [
+        // The next version's own notes. Each scene has its time. `-en` in English, `-still` without motion.
         ("next", 1.0, (1920, 1080), true, &[], true),
         ("next-en", 1.0, (1920, 1080), true, &[], true),
         ("next-light", 1.5, (1920, 1080), false, &[], true),
         ("next-large", 1.5, (1920, 1080), true, &[], true),
+        ("next-still", 1.5, (1920, 1080), true, &[], true),
         ("next-small", 1.5, (1366, 768), true, &[], true),
         ("show", 1.0, (1920, 1080), true, &ALL[..4], true),
         ("show-six", 1.0, (1920, 1080), true, &ALL, true),
@@ -244,10 +245,10 @@ fn the_showcase() {
         let next = name.starts_with("next");
         let language = if name.ends_with("-en") { "en" } else { "fr" };
         smooth_core::i18n::set_language(language);
-        let own = include_str!("../../../../CHANGELOG.md").split("\n## ").nth(1).and_then(|t| t.split_once('\n')).unwrap().1;
+        let own = include_str!("../../../../CHANGELOG.md").split("\n## ").find(|t| t.starts_with("0.3.0")).and_then(|t| t.split_once('\n')).unwrap().1;
         let md = if next { own.into() } else { crate::render::told(scenes, rest) };
-        st.update.asks = next;
-        st.update.papers = vec![smooth_core::paper::read(Version(0, 7, 0), Some(smooth_core::date::Date::new(2026, 12, 28)), &md, language)];
+        st.update.papers =
+            vec![smooth_core::paper::read(Version(0, 7, 0), Some(if next { smooth_core::date::Date::new(2027, 1, 1) } else { smooth_core::date::Date::new(2026, 12, 28) }), &md, language)];
         if name == "show-offer" {
             offer(&mut st);
             st.update.release.as_mut().unwrap().body = md;
@@ -256,6 +257,7 @@ fn the_showcase() {
         // Only the corner in which it opens: a whole screen would be gigabytes.
         let seen = ((screen.0 as f32).min(1100.0 * k).round(), (screen.1 as f32).min(500.0 * k).round());
         let mut set = Set::part(st, k, screen, rect(screen.0 as f32 - seen.0, screen.1 as f32 - seen.1, seen.0, seen.1)).unwrap();
+        set.motion.reduced = name == "next-still";
         let mut film = vec![];
         set.o.refresh(&set.st, set.motion, &Shown::default(), topic::ALL).unwrap();
         set.roll(500, &mut film).unwrap();

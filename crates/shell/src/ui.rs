@@ -58,6 +58,7 @@ pub mod g {
     pub const DOWNLOAD: char = '\u{E896}';
     pub const DELETE: char = '\u{E74D}';
     pub const PIN: char = '\u{E718}';
+    pub const PINNED: char = '\u{E840}';
     pub const UNPIN: char = '\u{E77A}';
     pub const CLOSE: char = '\u{E711}';
     pub const MINIMIZE: char = '\u{E921}';
@@ -111,6 +112,7 @@ pub mod g {
     pub const WINDOW: char = '\u{E8A7}';
     pub const FOCUS: char = '\u{F272}';
     pub const STASH: char = '\u{F0E3}';
+    pub const TOOLBOX: char = '\u{EC7A}';
     pub const LARGER: char = '\u{E740}';
     pub const SMALLER: char = '\u{E73F}';
     pub const BOLT: char = '\u{E945}';
@@ -791,6 +793,8 @@ pub struct Ctx {
     pub runs: u32,
     /// The widget of the mail is there to say what has just come. While the bar is away only the clock comes out.
     pub mail: bool,
+    /// It lies on a dark plate of its own, whatever the theme is: the tools below a picture.
+    pub night: bool,
 }
 impl Ctx {
     /// Is this widget one with its neighbours to the eye?
@@ -855,7 +859,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             open.push((0, Marks { from: p.origin(), ..Default::default() }));
             p.swap_marks(open[0].1);
         }
-        Ui { p, st, c: st.pal, out, ctx, staged: false, scope: 0, with: 0, names: HashMap::new(), late: 0, strip: 0, whole: false, open }
+        Ui { p, st, c: if ctx.night { st.night() } else { st.pal }, out, ctx, staged: false, scope: 0, with: 0, names: HashMap::new(), late: 0, strip: 0, whole: false, open }
     }
     /// The same on glass.
     pub fn staged(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
@@ -1464,7 +1468,7 @@ pub mod tests {
         State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 })
     }
     pub fn screen(h: f32) -> Ctx {
-        Ctx { docked: false, apps: 0, monitor: 0, w: 1920.0, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true }
+        Ctx { docked: false, apps: 0, monitor: 0, w: 1920.0, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false }
     }
 
     #[test]

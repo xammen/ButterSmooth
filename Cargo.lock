@@ -122,7 +122,7 @@ dependencies = [
 
 [[package]]
 name = "smooth-compose"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "smooth-motion",
  "smooth-shapes",
@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "smooth-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -144,16 +144,17 @@ dependencies = [
 
 [[package]]
 name = "smooth-motion"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "smooth-platform"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
  "smooth-core",
+ "tinyasr",
  "windows",
  "windows-collections",
  "windows-core",
@@ -161,14 +162,14 @@ dependencies = [
 
 [[package]]
 name = "smooth-shapes"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "smooth-shell"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "smooth-compose",
@@ -202,6 +203,10 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
 
 [[package]]
 name = "toml"

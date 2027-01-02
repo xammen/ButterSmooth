@@ -226,6 +226,8 @@ pub enum Island {
     Mail,
     /// A button for what was copied. Nobody has it unless they ask for it.
     Clips,
+    /// The toolbox: a button that opens the tools beside it, in the bar. Nobody has it unless they ask for it.
+    Toolbox,
     /// How loud it is and where it plays, with the mixer behind it. Nobody has it unless they ask for it.
     Trumpet,
     /// The language of the keyboard. Only there while there is more than one to choose from.
@@ -261,6 +263,7 @@ impl Island {
         Island::Spaces,
         Island::Mail,
         Island::Clips,
+        Island::Toolbox,
         Island::Trumpet,
         Island::ShowDesktop,
     ];
@@ -277,7 +280,7 @@ impl Island {
     pub fn widths(self) -> &'static [Width] {
         use Width::*;
         match self {
-            Island::Apps | Island::Tray | Island::Start | Island::Tools | Island::ShowDesktop | Island::Chat | Island::Clips | Island::Keyboard => &[Normal],
+            Island::Apps | Island::Tray | Island::Start | Island::Tools | Island::ShowDesktop | Island::Chat | Island::Clips | Island::Toolbox | Island::Keyboard => &[Normal],
             Island::Wallpaper | Island::Spaces => &[Compact, Normal],
             Island::Parcel => &[Compact, Wide],
             _ => &[Compact, Normal, Wide],
@@ -303,6 +306,38 @@ pub struct Config {
     pub ai: Ai,
     pub chat: ChatCfg,
     pub resume: Resume,
+    pub tools: ToolsCfg,
+    pub dictation: DictationCfg,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DictationCfg {
+    /// What is spoken: `fr`. Nothing: the language of the program.
+    pub language: String,
+}
+
+/// The tools of the toolbox.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolsCfg {
+    /// A screenshot that nobody touches becomes a file before it goes. It is in the clipboard in any case.
+    pub save: bool,
+    /// It has been said that the picture can be carried away.
+    pub hinted: bool,
+    /// Where. Nothing: the folder Windows has for them.
+    pub folder: String,
+    /// Keys of somebody's own, as `hotkey.rs` writes them. Nothing: none, and that is how it begins.
+    pub shot_key: String,
+    pub text_key: String,
+    pub talk_key: String,
+    /// Win+Shift+S takes a screenshot with the bar, and not with the Snipping Tool of Windows.
+    pub snip_key: bool,
+}
+impl Default for ToolsCfg {
+    fn default() -> Self {
+        Self { save: true, hinted: false, folder: String::new(), shot_key: String::new(), text_key: String::new(), talk_key: String::new(), snip_key: false }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -544,6 +579,22 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+}
+
+/// How a tray icon without a GUID is remembered: by its owner, such as `app:chat`, and the number it has there. Some programs take
+/// the handle of a window or an address in memory for that number, and have another one after every start. Nobody counts that far, so a
+/// large number is left out.
+pub fn tray_key(owner: &str, number: u32) -> String {
+    if number > 0xFFFF {
+        format!("{owner}:any")
+    } else {
+        format!("{owner}:{number}")
+    }
+}
+/// The same for one that was written down with such a number. All others stay as they are.
+pub fn lasting_tray_key(key: String) -> String {
+    let named = !key.starts_with("guid:");
+    key.rsplit_once(':').filter(|_| named).and_then(|(owner, n)| Some(tray_key(owner, n.parse().ok()?))).unwrap_or(key)
 }
 
 impl std::ops::Deref for Bar {
@@ -1269,6 +1320,8 @@ impl Config {
             ai: section(&t, "ai"),
             chat: section(&t, "chat"),
             resume: section(&t, "resume"),
+            tools: section(&t, "tools"),
+            dictation: section(&t, "dictation"),
         };
         // 0.1.0 showed nothing while nothing plays. Whoever knows their bar like that keeps it, and can choose the button.
         let said = t.get("music").and_then(|m| m.as_table()).is_some_and(|m| m.contains_key("idle"));
@@ -1307,6 +1360,8 @@ impl Config {
         }
         self.bar.row.repair(true);
         self.bar.repair_screens();
+        let mut pins = std::collections::HashSet::new();
+        self.bar.tray_pins = std::mem::take(&mut self.bar.tray_pins).into_iter().map(lasting_tray_key).filter(|k| pins.insert(k.clone())).collect();
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 22.0 };
         // Nothing at all is what every file said before there was butter, whoever never chose a colour. Following the
         // wallpaper has a word of its own since, so this happens once and a choice stays one.
@@ -1329,6 +1384,15 @@ impl Config {
             self.alerts.downloads_seconds = self.alerts.downloads_seconds.clamp(5, 3600);
         }
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        for k in [&mut self.tools.shot_key, &mut self.tools.text_key, &mut self.tools.talk_key] {
+            *k = crate::hotkey::Combo::read(k).map_or(String::new(), |c| c.write());
+        }
+        if self.tools.text_key == self.tools.shot_key {
+            self.tools.text_key.clear();
+        }
+        if [&self.tools.shot_key, &self.tools.text_key].contains(&&self.tools.talk_key) {
+            self.tools.talk_key.clear();
+        }
         // Every path ends with nothing, so an empty line would make each window a game.
         self.games.exes.retain(|e| !e.trim().is_empty());
     }
@@ -1495,6 +1559,21 @@ mod tests {
         "#;
         let c = Config::parse(text);
         assert_eq!(c.music.pins, [Pin { uri: "spotify:playlist:a".into(), name: "A".into(), cover: String::new() }]);
+    }
+    #[test]
+    fn a_tray_icon_is_known_again_after_a_restart() {
+        assert_eq!((tray_key("app:chat", 1), tray_key("app:chat", 0xFFFF)), ("app:chat:1".into(), "app:chat:65535".into()));
+        assert_eq!(tray_key("app:synth", 0x000A_04D2), tray_key("app:synth", 0x0021_0B3C), "the handle of a window");
+        // What earlier versions have written down, with a number for every start.
+        let c = Config::parse(
+            r#"[bar]
+            tray_pins = ["app:synth:656594", "app:chat:1", "guid:00000000000000000000000000656594", "app:synth:2165564", "app:chat:2", "class:Some:Window:7340038"]"#,
+        );
+        assert_eq!(
+            c.bar.tray_pins,
+            [tray_key("app:synth", u32::MAX), "app:chat:1".into(), "guid:00000000000000000000000000656594".into(), "app:chat:2".into(), tray_key("class:Some:Window", u32::MAX)]
+        );
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]
     fn tray_pins_keep_their_order_and_their_place_on_the_bar() {

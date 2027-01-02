@@ -232,6 +232,100 @@ fn by_hand() {
 }
 
 #[test]
+#[ignore = "needs a desktop"]
+fn after_the_lock() {
+    let Some(mut h) = start(true) else { return };
+    h.a.st.seen = h.a.st.notes.iter().map(|n| n.id).collect();
+    let mut more = h.a.st.notes.clone();
+    let mut comes = |h: &mut Hand, id: u32, body: &str| {
+        let n = smooth_platform::notify::Note { id, title: format!("Nouveau {id}"), body: body.into(), ..more[0].clone() };
+        more.insert(0, n);
+        h.tell(Event::All(more.clone(), vec![id]));
+    };
+    let lock = |h: &mut Hand, on: bool| {
+        win::push(Ev::Locked(on));
+        win::push(Ev::Visible(!on));
+        h.wait(100);
+    };
+    let shown = |h: &Hand| h.a.st.toast.as_ref().map(|t| (t.note.id, t.to.clone()));
+
+    // One: nothing behind the lock screen, and after it the message itself, for its full time.
+    lock(&mut h, true);
+    comes(&mut h, 31, "Coucou");
+    assert!(h.a.st.toast.is_none() && h.a.missed == [31]);
+    h.wait(1500);
+    lock(&mut h, false);
+    h.wait(1500);
+    assert_eq!(shown(&h), Some((31, To::Sender)));
+    let left = h.a.st.toast.as_ref().unwrap().until.duration_since(std::time::Instant::now()).as_secs_f32();
+    assert!(left > h.a.st.cfg.alerts.seconds as f32 - 2.0, "{left}");
+    h.a.st.toast = None;
+
+    // Several, over two times locked: one line, once, and a click opens the list.
+    lock(&mut h, true);
+    comes(&mut h, 32, "Un");
+    comes(&mut h, 33, "Deux");
+    lock(&mut h, false);
+    lock(&mut h, true);
+    h.wait(1500);
+    assert!(h.a.st.toast.is_none(), "locked again before it was said");
+    comes(&mut h, 34, "Trois");
+    lock(&mut h, false);
+    h.wait(1500);
+    assert_eq!(shown(&h), Some((0, To::List)));
+    assert!(h.a.st.toast.as_ref().unwrap().note.title.starts_with("3 messages") && h.a.missed.is_empty());
+    h.click(Button::Left, Slot::Bar(Island::Status), |s| s.chip == Some(smooth_core::centre::Thing::Message));
+    assert!(h.a.panel() == Some(&What::Notes) && h.a.st.toast.is_none());
+    h.a.close(false);
+    h.wait(400);
+    lock(&mut h, true);
+    lock(&mut h, false);
+    h.wait(1500);
+    assert!(h.a.st.toast.is_none(), "told once only");
+
+    // A login code stays with its own rules: offered when it comes, and not counted or shown again.
+    h.a.st.cfg.alerts.codes = true;
+    lock(&mut h, true);
+    comes(&mut h, 35, "Your verification code is 482913");
+    assert!(h.a.st.code.is_some() && h.a.missed.is_empty());
+    h.a.st.code = None;
+    lock(&mut h, false);
+    h.wait(1500);
+    assert!(h.a.st.toast.is_none() && h.a.st.code.is_none());
+
+    // What has left the list is forgotten, and its number can be used again.
+    lock(&mut h, true);
+    comes(&mut h, 36, "Parti");
+    let left = h.a.st.notes.iter().filter(|n| n.id != 36).cloned().collect();
+    h.tell(Event::All(left, vec![]));
+    assert!(h.a.missed.is_empty());
+    lock(&mut h, false);
+
+    // A balloon and its copy, in either order: the click still goes to the icon.
+    for (id, first) in [(37, true), (38, false)] {
+        lock(&mut h, true);
+        let filed = smooth_platform::notify::Note { id, title: format!("Bulle {id}"), body: "Là".into(), at: smooth_platform::util::now(), ..h.a.st.notes[0].clone() };
+        let mut icon = smooth_platform::tray::Icon::default();
+        icon.hwnd = id as isize;
+        let balloon = smooth_platform::notify::Note { id: 0, tray: Some(icon), ..filed.clone() };
+        let mut all = h.a.st.notes.clone();
+        all.insert(0, filed);
+        if first {
+            h.a.toast(balloon.clone());
+        }
+        h.tell(Event::All(all, vec![id]));
+        if !first {
+            h.a.toast(balloon);
+        }
+        lock(&mut h, false);
+        h.wait(1500);
+        assert_eq!(h.a.st.toast.as_ref().and_then(|t| Some((t.note.id, t.note.tray.as_ref()?.hwnd))), Some((id, id as isize)), "balloon first: {first}");
+        assert!(h.a.balloons.is_empty());
+        h.a.st.toast = None;
+    }
+}
+
+#[test]
 #[ignore = "needs a desktop; writes a film"]
 fn the_film() {
     let Ok(dir) = std::env::var("SMOOTH_FILM") else { return };

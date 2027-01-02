@@ -710,6 +710,15 @@ impl Glass {
     pub fn tie(&self, v: &impl Interface, name: &HSTRING, e: &str) -> Result<()> {
         v.cast::<CompositionObject>()?.StartAnimation(name, &self.expr(&HSTRING::from(e))?)
     }
+    /// What does not lie on the glass is not to be seen of this either: a clip as large as the shape is at the moment.
+    pub fn hem(&self) -> Result<CompositionGeometricClip> {
+        let c = &self.gfx.compositor;
+        let g = c.CreateRoundedRectangleGeometry()?;
+        self.tie(&g, h!("Offset"), "Vector2(g.px - g.w * g.ax, g.py - g.h * g.ay)")?;
+        self.tie(&g, h!("Size"), "Vector2(g.w, g.h)")?;
+        self.tie(&g, h!("CornerRadius"), "Vector2(g.r, g.r)")?;
+        c.CreateGeometricClipWithGeometry(&g)
+    }
     /// The point that stays while the glass grows, for expressions about it.
     pub fn rest(&self, v: &Visual) -> Result<()> {
         let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(h!("Vector3(g.px, g.py, 0)"))?;

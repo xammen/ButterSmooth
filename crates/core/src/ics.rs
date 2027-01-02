@@ -118,7 +118,7 @@ fn stamp(v: &str, to_local: &dyn Fn(i64) -> i64) -> Option<(i64, bool)> {
         return None;
     }
     let t = d.days() * DAY + h * 3600 + m * 60 + s;
-    Some((if v.ends_with('Z') { to_local(t) } else { t }, false))
+    Some((if v.ends_with(['Z', 'z']) { to_local(t) } else { t }, false))
 }
 
 /// `PT1H30M`, `P2D`, `P1W` → seconds. Negative lengths and months are not lengths an event can have.
@@ -149,9 +149,25 @@ fn length(v: &str) -> Option<i64> {
     (any && num.is_empty()).then_some(total.min(LONGEST))
 }
 
+/// Editors of Windows may save as UTF-16: the same as UTF-8, or `None` if it is no such text.
+fn narrow(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (little, rest) = match bytes {
+        [0xff, 0xfe, rest @ ..] => (true, rest),
+        [0xfe, 0xff, rest @ ..] => (false, rest),
+        // Without the mark. It begins with a B.
+        [b'B' | b'b', 0, ..] => (true, bytes),
+        [0, b'B' | b'b', ..] => (false, bytes),
+        _ => return None,
+    };
+    let units = rest.as_chunks::<2>().0.iter().map(|c| if little { u16::from_le_bytes(*c) } else { u16::from_be_bytes(*c) });
+    Some(char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect::<String>().into_bytes())
+}
 /// The text of a calendar as it came. Long lines are broken after so many bytes, also in the middle of a letter, so they are put
 /// together before anything is taken for one.
 pub fn text(bytes: &[u8]) -> String {
+    let narrow = narrow(bytes);
+    let bytes = narrow.as_deref().unwrap_or(bytes);
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let mut whole = Vec::with_capacity(bytes.len());
     let mut rest = bytes;
     while let Some(at) = rest.iter().position(|b| *b == b'\n') {
@@ -211,7 +227,7 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
     // zone nobody knows is taken as a local one, which is said.
     let read = |params: &str, val: &str| {
         let (t, day) = stamp(val, &|u| u)?;
-        let name = if val.ends_with('Z') { Some("UTC") } else { tzid(params) };
+        let name = if val.ends_with(['Z', 'z']) { Some("UTC") } else { tzid(params) };
         Some((t, day, zones.iter().find(|z| !day && name == Some(z.name.as_str()))))
     };
     let here = |t: i64, zone: Option<&Zone>| zone.map_or(t, |z| to_local(z.utc(t)));
@@ -357,6 +373,38 @@ mod tests {
     fn list(body: &str, from: Date, days: i64) -> Vec<(String, String)> {
         let t = format!("BEGIN:VCALENDAR\r\n{}\r\nEND:VCALENDAR", body.replace('\n', "\r\n"));
         events(&t, from, from.add(days), &|u| u + 3600).into_iter().map(|e| (e.title, format!("{} {}", Date::of(e.start).key(), crate::date::clock(crate::date::minutes(e.start), true)))).collect()
+    }
+    #[test]
+    fn a_small_z_is_the_time_of_greenwich_too() {
+        let day = Date::new(2026, 12, 28);
+        let of =
+            |z: &str| events(&format!("BEGIN:VEVENT\nDTSTART:20261228T090000{z}\nDTEND:20261228T100000{z}\nRRULE:FREQ=DAILY;UNTIL=20261229T090000{z}\nEND:VEVENT"), day, day.add(5), &|u| u + 330 * 60);
+        for (z, at) in [("Z", 870), ("z", 870), ("", 540)] {
+            let all = of(z);
+            assert_eq!(all.iter().map(|e| (e.start, e.end)).collect::<Vec<_>>(), [0, 1].map(|d| (day.add(d).at(at), day.add(d).at(at + 60))), "{z:?}");
+        }
+    }
+    #[test]
+    fn a_calendar_saved_by_an_editor_of_windows() {
+        let says = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:École\r\nBEGIN:VEVENT\r\nSUMMARY:Un long titre 🗓 et sa sui\r\n te\r\nDTSTART:20261224T130000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let wide = |mark: bool, of: fn(u16) -> [u8; 2]| mark.then_some(0xfeff).into_iter().chain(says.encode_utf16()).flat_map(of).collect::<Vec<u8>>();
+        let plain = text(says.as_bytes());
+        for (what, b) in [
+            ("UTF-8 with a mark", [&[0xef, 0xbb, 0xbf], says.as_bytes()].concat()),
+            ("little", wide(true, u16::to_le_bytes)),
+            ("big", wide(true, u16::to_be_bytes)),
+            ("little without a mark", wide(false, u16::to_le_bytes)),
+            ("big without a mark", wide(false, u16::to_be_bytes)),
+        ] {
+            let t = text(&b);
+            assert_eq!(t, plain, "{what}");
+            assert!(whole(&t) && name(&t).as_deref() == Some("École"), "{what}");
+        }
+        // Broken in the middle of a letter: the rest is still there, and nothing falls over.
+        let mut cut = wide(true, u16::to_le_bytes);
+        cut.pop();
+        assert!(text(&cut).starts_with("BEGIN:VCALENDAR"));
+        assert_eq!((text(&[0xff, 0xfe]), text(&[0xff]).chars().count()), (String::new(), 1));
     }
     #[test]
     fn a_calendar_that_never_ends() {

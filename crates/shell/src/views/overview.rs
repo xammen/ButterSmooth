@@ -180,7 +180,7 @@ mod tests {
     }
     #[test]
     fn a_line_at_the_foot_moves_nothing() {
-        let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+        let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         let mut st = state_with(8);
         let at = |st: &State| {
             let p = plan(st, ctx);
@@ -195,7 +195,7 @@ mod tests {
     fn it_fits_any_screen_and_lies_on_its_pixels() {
         // Wide, small, upright and very wide, each as large as Windows makes things there.
         for (w, h, k) in [(1920.0, 1080.0, 1.0), (1366.0, 768.0, 1.25), (1080.0, 1920.0, 1.25), (3840.0, 2160.0, 1.5), (3440.0, 1440.0, 1.0)] {
-            let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: w / k, h: h / k, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+            let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: w / k, h: h / k, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
             for (n, top) in [(1, false), (2, true), (8, false), (30, true), (80, false)] {
                 let st = state_with(n);
                 let (p, bar) = (plan(&st, ctx), 60.0);

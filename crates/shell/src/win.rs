@@ -6,6 +6,7 @@ use smooth_platform::util::{hwnd, id};
 use smooth_platform::{before, package};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
+use std::time::Instant;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -49,6 +50,10 @@ pub enum Ev {
     /// The same to the side.
     Aside(isize, i32, i32, i32),
     Key(u16),
+    /// The same while a key for a tool is being chosen: nobody else gets it.
+    Heard(u16),
+    /// Somebody's own key for the tool with this number.
+    Hotkey(usize),
     Char(char),
     Ime(Ime),
     Active(isize, bool),
@@ -65,6 +70,8 @@ pub enum Ev {
     Display,
     /// Woke up from sleep.
     Resumed,
+    /// Nobody sits here any more: the computer goes to sleep, or shows somebody else.
+    Away,
     /// Somebody has set the clock, or it is another time zone.
     Time,
     /// The screen went on or off, or the session was locked or unlocked.
@@ -128,6 +135,18 @@ struct MinRequest {
     bounds: [i16; 4],
 }
 
+/// What it means that something happened to the session.
+fn session(what: u32) -> &'static [Ev] {
+    match what {
+        WTS_SESSION_LOCK => &[Ev::Locked(true), Ev::Visible(false)],
+        WTS_SESSION_UNLOCK => &[Ev::Locked(false), Ev::Visible(true)],
+        // Here again, or from far away: what may shine through is another question then.
+        WTS_REMOTE_DISCONNECT => &[Ev::Away, Ev::Settings(0)],
+        WTS_REMOTE_CONNECT | WTS_CONSOLE_CONNECT => &[Ev::Settings(0)],
+        WTS_CONSOLE_DISCONNECT | WTS_SESSION_LOGOFF => &[Ev::Away],
+        _ => &[],
+    }
+}
 unsafe fn min_rect(host: isize, param: LPARAM) -> LRESULT {
     unsafe {
         if host != SHELL_HOST.get() || InSendMessageEx(None) != ISMEX_SEND {
@@ -182,7 +201,21 @@ fn line_up(q: &mut VecDeque<Ev>, e: Ev) {
     }
     q.push_back(e);
 }
+thread_local! {
+    static STEPS: std::cell::RefCell<Option<Vec<(i32, i32, Instant)>>> = const { std::cell::RefCell::new(None) };
+}
+/// Somebody draws a line, and every place the pointer is at counts from now on, or not any more.
+pub fn steps(on: bool) {
+    STEPS.set(on.then(Vec::new));
+}
+/// Where it was since this was asked for last. The queue only keeps the last one.
+pub fn steps_so_far() -> Vec<(i32, i32, Instant)> {
+    STEPS.with_borrow_mut(|s| s.as_mut().map(std::mem::take)).unwrap_or_default()
+}
 pub fn push(e: Ev) {
+    if let Ev::Move(_, x, y) = e {
+        STEPS.with_borrow_mut(|s| _ = s.as_mut().map(|s| s.push((x, y, Instant::now()))));
+    }
     QUEUE.with_borrow_mut(|q| line_up(q, e));
     // Many messages are sent, not posted, and `GetMessageW` handles those without returning. A
     // posted one makes it return, so that the event is not left until something else happens.
@@ -208,6 +241,14 @@ pub enum Cursor {
     /// What is under it can be moved: anywhere, or to the side.
     Move,
     Side,
+    /// A point of the screen is to be chosen.
+    Cross,
+    /// It can be taken.
+    Hand,
+    /// An edge can be pulled up and down, or a corner either way.
+    Tall,
+    Fall,
+    Rise,
 }
 impl Cursor {
     fn put(self) {
@@ -216,6 +257,11 @@ impl Cursor {
             Cursor::Text => IDC_IBEAM,
             Cursor::Move => IDC_SIZEALL,
             Cursor::Side => IDC_SIZEWE,
+            Cursor::Cross => IDC_CROSS,
+            Cursor::Hand => IDC_HAND,
+            Cursor::Tall => IDC_SIZENS,
+            Cursor::Fall => IDC_SIZENWSE,
+            Cursor::Rise => IDC_SIZENESW,
         };
         unsafe {
             if let Ok(c) = LoadCursorW(None, id) {
@@ -238,8 +284,33 @@ fn follow_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("ButterSmoothShellFollow")) }
 }
 
+/// Until this is over every key that is pressed is one that somebody chooses.
+pub fn hear(on: bool) {
+    HEARS.set(on);
+}
+thread_local!(static HEARS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+/// Whether that was such a key.
+fn heard(m: u32, w: WPARAM) -> bool {
+    let key = w.0 as u16;
+    // Of Print Screen a window only hears that it comes up again.
+    let down = matches!(m, WM_KEYDOWN | WM_SYSKEYDOWN) || m == WM_KEYUP && key == VK_SNAPSHOT.0;
+    if HEARS.get() && down && key != VK_PROCESSKEY.0 {
+        push(Ev::Heard(key));
+    }
+    HEARS.get() && (down || matches!(m, WM_CHAR | WM_SYSCHAR))
+}
+/// Which of the tools a hotkey is for is told by its number, and that begins here.
+pub const HOTKEYS: i32 = 0x100;
+
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
+        if heard(m, w) {
+            return LRESULT(0);
+        }
+        if m == WM_HOTKEY {
+            push(Ev::Hotkey((w.0 as i32 - HOTKEYS).max(0) as usize));
+            return LRESULT(0);
+        }
         let me = id(h);
         let (x, y) = ((l.0 & 0xffff) as i16 as i32, (l.0 >> 16 & 0xffff) as i16 as i32);
         let screen = |x: i32, y: i32| {
@@ -354,11 +425,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 return DefWindowProcW(h, m, w, l);
             }
             WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
-            WM_SETTINGCHANGE => push(Ev::Settings(w.0 as u32)),
+            WM_SETTINGCHANGE => {
+                // Its name stands there for as long as Windows waits for us.
+                if l.0 != 0 && PCWSTR(l.0 as _).as_wide() == w!("Environment").as_wide() {
+                    smooth_platform::environment::changed();
+                }
+                push(Ev::Settings(w.0 as u32))
+            }
             WM_TIMECHANGE => push(Ev::Time),
             WM_DISPLAYCHANGE | WM_DPICHANGED => push(Ev::Display),
             WM_POWERBROADCAST => match w.0 as u32 {
                 PBT_APMRESUMEAUTOMATIC => push(Ev::Resumed),
+                PBT_APMSUSPEND => [Ev::Away, Ev::Power].into_iter().for_each(push),
                 PBT_POWERSETTINGCHANGE => {
                     let s = &*(l.0 as *const POWERBROADCAST_SETTING);
                     if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
@@ -369,19 +447,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 _ => push(Ev::Power),
             },
-            WM_WTSSESSION_CHANGE => match w.0 as u32 {
-                WTS_SESSION_LOCK => [Ev::Locked(true), Ev::Visible(false)].into_iter().for_each(push),
-                // Here again, or from far away: what may shine through is another question then.
-                WTS_REMOTE_CONNECT | WTS_REMOTE_DISCONNECT | WTS_CONSOLE_CONNECT => push(Ev::Settings(0)),
-                WTS_SESSION_UNLOCK => [Ev::Locked(false), Ev::Visible(true)].into_iter().for_each(push),
-                _ => {}
-            },
+            WM_WTSSESSION_CHANGE => session(w.0 as u32).iter().cloned().for_each(push),
             WM_QUERYENDSESSION => {
+                smooth_platform::clipboard::lend::hurry();
                 push(Ev::Ending);
                 return LRESULT(1);
             }
             WM_ENDSESSION if w.0 != 0 => {
-                let time = std::time::Duration::from_secs(2);
+                let (time, since) = (std::time::Duration::from_secs(2), std::time::Instant::now());
                 // It may also be only the package that has to go. Then its guard has to hear of it too, and nothing comes after this.
                 if package::inside() {
                     smooth_platform::leaving::give_back(time)
@@ -389,6 +462,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     smooth_platform::taskbar::give_back(time)
                 }
                 crate::disk::finish_for_shutdown();
+                // Windows ends whoever takes five seconds.
+                smooth_platform::clipboard::lend::all_back(std::time::Duration::from_millis(4500).saturating_sub(since.elapsed()));
             }
             WM_GETOBJECT => {
                 if let Some(r) = crate::uia::answer(h, w, l) {
@@ -459,6 +534,9 @@ fn edge(h: HWND) -> i32 {
 /// happens inside goes the way of all others.
 unsafe extern "system" fn own_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
+        if heard(m, w) {
+            return LRESULT(0);
+        }
         let me = id(h);
         match m {
             // No frame: all of the window is ours. Maximised it hangs over the edges of the screen by the width of one.
@@ -548,7 +626,19 @@ unsafe extern "system" fn own_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
     }
 }
 
+/// For the pictures that float over the screens. Whatever is said to all windows the bar hears itself, and that one of these is on a screen
+/// with another scale now is no news about the screens.
+unsafe extern "system" fn afloat_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        match m {
+            WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_TIMECHANGE | WM_POWERBROADCAST | WM_QUERYENDSESSION | WM_ENDSESSION | WM_ACTIVATE | WM_GETOBJECT => DefWindowProcW(h, m, w, l),
+            _ => proc(h, m, w, l),
+        }
+    }
+}
+
 pub const CLASS: PCWSTR = w!("ButterSmoothShell");
+const AFLOAT: PCWSTR = w!("ButterSmoothPicture");
 const OWN: PCWSTR = w!("ButterSmoothSettings");
 pub const HOST: PCWSTR = w!("ButterSmoothShellHost");
 
@@ -556,8 +646,14 @@ pub fn register() -> Result<()> {
     unsafe {
         let hi = GetModuleHandleW(None)?;
         IDS.set([RegisterWindowMessageW(w!("SHELLHOOK")), RegisterWindowMessageW(w!("TaskbarCreated")), call_message(), follow_message()]);
-        for name in [CLASS, HOST, OWN] {
-            let proc = if name == OWN { own_proc } else { proc };
+        for name in [CLASS, HOST, OWN, AFLOAT] {
+            let proc = if name == OWN {
+                own_proc
+            } else if name == AFLOAT {
+                afloat_proc
+            } else {
+                proc
+            };
             let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
             if RegisterClassW(&wc) == 0 {
                 return Err(Error::from_thread());
@@ -571,6 +667,30 @@ pub fn register() -> Result<()> {
 fn home() -> HSTRING {
     smooth_platform::util::data_dir().as_os_str().into()
 }
+/// Whether changes of the session are told to us.
+static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the session is locked. Asked once, after `host`, so that no change falls between. Not locked where Windows does not say,
+/// or would not tell of the unlock.
+pub fn locked_now() -> bool {
+    if !TOLD.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let (mut buf, mut bytes) = (PWSTR::null(), 0);
+    unsafe {
+        if WTSQuerySessionInformationW(Some(WTS_CURRENT_SERVER_HANDLE), WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut buf, &mut bytes).is_err() {
+            return false;
+        }
+        let info = buf.0.cast::<WTSINFOEXW>();
+        let flags = (!info.is_null() && bytes as usize >= size_of::<WTSINFOEXW>() && (*info).Level == 1).then(|| (*info).Data.WTSInfoExLevel1.SessionFlags);
+        WTSFreeMemory(buf.0.cast());
+        says_locked(flags)
+    }
+}
+/// What `SessionFlags` says: 0 is locked, 1 is not, anything else is that it does not know.
+fn says_locked(flags: Option<i32>) -> bool {
+    flags == Some(0)
+}
 /// The window that hears about the system. Never shown.
 pub fn host() -> Result<isize> {
     unsafe {
@@ -580,7 +700,7 @@ pub fn host() -> Result<isize> {
         for what in [GUID_CONSOLE_DISPLAY_STATE, GUID_ACTIVE_POWERSCHEME] {
             let _ = RegisterPowerSettingNotification(h.into(), &what, DEVICE_NOTIFY_WINDOW_HANDLE);
         }
-        let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
+        TOLD.store(WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION).is_ok(), std::sync::atomic::Ordering::Relaxed);
         // Another instance may run without our rights, or with more.
         for m in [call_message(), follow_message()] {
             let _ = ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, None);
@@ -612,6 +732,82 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
             let _ = DwmSetWindowAttribute(h, DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
         }
         Ok((id(show), id(input)))
+    }
+}
+/// One window over a whole screen that takes every click there, for as long as something of that screen is chosen. Not shown yet.
+pub fn veil(x: i32, y: i32, w: i32, h: i32) -> Result<isize> {
+    unsafe {
+        let hi = GetModuleHandleW(None)?;
+        let how = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED;
+        let v = CreateWindowExW(how, CLASS, w!(""), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None)?;
+        let _ = SetLayeredWindowAttributes(v, COLORREF(0), 255, LWA_ALPHA);
+        // As for the windows of the bar.
+        let _ = SetPropW(v, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
+        let on = BOOL(1);
+        let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(v, windows::Win32::Graphics::Dwm::DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
+        Ok(id(v))
+    }
+}
+/// What the pictures that float over a screen are seen in: it covers the screen and lets every click through. Not shown yet.
+pub fn air(x: i32, y: i32, w: i32, h: i32) -> Result<isize> {
+    unsafe {
+        let v = afloat(WS_EX_TRANSPARENT | WS_EX_LAYERED, (x, y, w, h))?;
+        let _ = SetLayeredWindowAttributes(hwnd(v), COLORREF(0), 255, LWA_ALPHA);
+        Ok(v)
+    }
+}
+/// And what one of them is taken hold of by, no larger than that. Nothing is seen in it. Not shown yet.
+pub fn handle() -> Result<isize> {
+    unsafe {
+        let h = afloat(Default::default(), (0, 0, 1, 1))?;
+        SetWindowRgn(hwnd(h), Some(CreateRectRgn(0, 0, 0, 0)), false);
+        Ok(h)
+    }
+}
+unsafe fn afloat(more: WINDOW_EX_STYLE, (x, y, w, h): (i32, i32, i32, i32)) -> Result<isize> {
+    unsafe {
+        let hi = GetModuleHandleW(None)?;
+        let how = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | more;
+        let v = CreateWindowExW(how, AFLOAT, w!(""), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None)?;
+        // As for the windows of the bar.
+        let _ = SetPropW(v, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
+        let on = BOOL(1);
+        let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(v, windows::Win32::Graphics::Dwm::DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
+        Ok(id(v))
+    }
+}
+/// Right under the lower one of these, or above all others.
+pub fn below(h: isize, over: &[isize]) {
+    unsafe {
+        let mut at = GetTopWindow(None).ok();
+        let mut last = HWND_TOPMOST;
+        let mut left = over.len();
+        while let Some(w) = at.filter(|_| left > 0) {
+            if over.contains(&id(w)) {
+                (last, left) = (w, left - 1);
+            }
+            at = GetWindow(w, GW_HWNDNEXT).ok();
+        }
+        let _ = SetWindowPos(hwnd(h), Some(last), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+}
+/// Nobody who takes a picture of the screen gets this window on it, from the first moment it is seen, or that is over again. Whether
+/// Windows does that.
+pub fn unseen(h: isize, on: bool) -> bool {
+    unsafe { SetWindowDisplayAffinity(hwnd(h), if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) }.is_ok()
+}
+/// Clicks end at it again, see `through`.
+pub fn solid(h: isize) {
+    unsafe {
+        let was = GetWindowLongW(hwnd(h), GWL_EXSTYLE);
+        SetWindowLongW(hwnd(h), GWL_EXSTYLE, was & !(WS_EX_TRANSPARENT.0 as i32));
+    }
+}
+/// From now on every click goes through it.
+pub fn through(h: isize) {
+    unsafe {
+        let how = GetWindowLongW(hwnd(h), GWL_EXSTYLE);
+        SetWindowLongW(hwnd(h), GWL_EXSTYLE, how | WS_EX_TRANSPARENT.0 as i32);
     }
 }
 /// An ordinary window: it can be moved, covered, minimised and closed, and is in the lists of open windows. Not shown yet.
@@ -735,6 +931,10 @@ pub fn place_of(h: isize) -> Option<(i32, i32, i32, i32)> {
 }
 /// Let the window take clicks in these rounded boxes (`left, top, right, bottom, radius`) only.
 pub fn region(input: isize, origin: (i32, i32), boxes: &[(i32, i32, i32, i32, i32)]) {
+    region_in(input, origin, boxes, None);
+}
+/// The same, and only as far as they lie in these (`left, top, right, bottom`).
+pub fn region_in(input: isize, origin: (i32, i32), boxes: &[(i32, i32, i32, i32, i32)], within: Option<&[(i32, i32, i32, i32)]>) {
     let (ox, oy) = origin;
     unsafe {
         let all = CreateRectRgn(0, 0, 0, 0);
@@ -743,13 +943,38 @@ pub fn region(input: isize, origin: (i32, i32), boxes: &[(i32, i32, i32, i32, i3
             CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
             let _ = DeleteObject(one.into());
         }
+        if let Some(within) = within {
+            let bounds = CreateRectRgn(0, 0, 0, 0);
+            for (l, t, r, b) in within {
+                let one = CreateRectRgn(*l - ox, *t - oy, *r - ox, *b - oy);
+                CombineRgn(Some(bounds), Some(bounds), Some(one), RGN_OR);
+                let _ = DeleteObject(one.into());
+            }
+            CombineRgn(Some(all), Some(all), Some(bounds), RGN_AND);
+            let _ = DeleteObject(bounds.into());
+        }
         SetWindowRgn(hwnd(input), Some(all), false);
+    }
+}
+/// Whether a click at this point of the desktop would be for that window, if nothing lay over it.
+#[cfg(test)]
+pub fn takes(input: isize, (x, y): (i32, i32)) -> bool {
+    unsafe {
+        let mut r = RECT::default();
+        let rgn = CreateRectRgn(0, 0, 0, 0);
+        let there = is_visible(input) && GetWindowRect(hwnd(input), &mut r).is_ok() && GetWindowRgn(hwnd(input), rgn) != RGN_ERROR;
+        let takes = there && x >= r.left && x < r.right && y >= r.top && y < r.bottom && PtInRegion(rgn, x - r.left, y - r.top).as_bool();
+        let _ = DeleteObject(rgn.into());
+        takes
     }
 }
 pub fn visible(h: isize, on: bool) {
     unsafe {
         let _ = ShowWindow(hwnd(h), if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
     }
+}
+pub fn is_visible(h: isize) -> bool {
+    unsafe { IsWindowVisible(hwnd(h)).as_bool() }
 }
 /// In front of everything but an open menu.
 pub fn raise(h: isize) {
@@ -805,6 +1030,15 @@ pub fn focus(h: isize) {
     unsafe {
         smooth_platform::util::foreground(hwnd(h));
         let _ = SetFocus(Some(hwnd(h)));
+    }
+}
+/// How many milliseconds ago Windows was told of what is being done now.
+pub fn waited() -> u32 {
+    let ago = unsafe { windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(GetMessageTime() as u32) };
+    if ago > i32::MAX as u32 {
+        0
+    } else {
+        ago
     }
 }
 pub fn held(k: VIRTUAL_KEY) -> bool {
@@ -970,6 +1204,19 @@ pub fn tell(h: isize, c: Call) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nobody_is_listened_to_who_has_left_the_session() {
+        for how in [WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOGOFF] {
+            assert!(session(how).contains(&Ev::Away), "{how}");
+        }
+        assert!(session(WTS_SESSION_LOCK).contains(&Ev::Locked(true)) && session(WTS_SESSION_UNLOCK).contains(&Ev::Locked(false)));
+    }
+    #[test]
+    fn only_a_clear_answer_means_locked() {
+        assert!(says_locked(Some(0)));
+        assert!(!says_locked(Some(1)) && !says_locked(Some(-1)) && !says_locked(None));
+    }
     #[test]
     fn an_open_menu_stays_in_front_and_nothing_else_does() {
         // Far off the screen, and never active.

@@ -13,8 +13,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// The longer side of the small one. It is as large as the preview of a screenshot.
-const SMALL: u32 = crate::jobs::BIG;
+/// The longer side of the small one.
+const SMALL: u32 = 720;
 /// So long a copy for another program stays: a browser may read it only when a letter is sent.
 const LENT: Duration = Duration::from_secs(24 * 3600);
 

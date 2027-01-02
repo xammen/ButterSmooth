@@ -8,6 +8,8 @@
 @days_short = Mon|Tue|Wed|Thu|Fri|Sat|Sun
 @units = d|h|m|s
 @add_today = today
+@add_tonight = tonight, this evening
+@add_for = for
 @add_tomorrow = tomorrow
 @add_days = monday, mon | tuesday, tue | wednesday, wed | thursday, thu | friday, fri | saturday, sat | sunday, sun
 @add_short = mon, tue, wed, thu, fri, sat, sun

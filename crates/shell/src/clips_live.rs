@@ -74,7 +74,7 @@ fn a_password_stays_behind_its_dots() {
     a.run_for(1200);
     a.st.cfg.feeds.clipboard = true;
     for t in ["Bonjour", "kT7#wZ4&nBq9$Lx2"] {
-        a.copied(Copied { source: None, kind: StashKind::Text(t.into()), picture: None, small: None });
+        a.copied(Copied { source: None, kind: StashKind::Text(t.into()), picture: None });
     }
     a.st.cfg.feeds.clipboard = false;
     let id = a.st.stash.items[0].id;
@@ -193,7 +193,7 @@ fn a_hand_and_the_keys_in_the_row() {
     key(&mut a, VK_RIGHT);
     // Only told so: the clipboard of the user is not listened to.
     a.st.cfg.feeds.clipboard = true;
-    a.copied(Copied { source: None, kind: StashKind::Text("Tout neuf".into()), picture: None, small: None });
+    a.copied(Copied { source: None, kind: StashKind::Text("Tout neuf".into()), picture: None });
     a.st.cfg.feeds.clipboard = false;
     a.run_for(700);
     assert_eq!(a.st.clips.len(), all.len() + 1);

@@ -4,6 +4,7 @@ use crate::before;
 use crate::image::{self, Pixels};
 use crate::util::{hwnd, id, text};
 use crate::Post;
+use smooth_core::config::tray_key;
 use smooth_core::progress::{self, Load, Loads};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -69,12 +70,12 @@ fn pin_key(r: &Request, by_guid: bool) -> String {
     }
     let h = hwnd(r.hwnd);
     if let Some(path) = crate::util::process_path(crate::wins::pid(h)) {
-        return format!("app:{}:{}", crate::util::file_stem(&path).to_lowercase(), r.uid);
+        return tray_key(&format!("app:{}", crate::util::file_stem(&path).to_lowercase()), r.uid);
     }
     // A higher-integrity process may not allow a query for its executable.
     let mut name = [0u16; 256];
     let len = unsafe { GetClassNameW(h, &mut name) };
-    format!("class:{}:{}", String::from_utf16_lossy(&name[..len as usize]), r.uid)
+    tray_key(&format!("class:{}", String::from_utf16_lossy(&name[..len as usize])), r.uid)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -500,6 +501,17 @@ fn question(m: u32, w: WPARAM, l: LPARAM, data: Option<(usize, &[u8])>) -> Optio
     all.get_mut(..says.len())?.copy_from_slice(says);
     Some((m + data.map_or(0, |d| d.0 as u32), all))
 }
+/// Windows Terminal asks whether a bar that hides itself waits at the edge, and leaves a gap for it when maximised. Explorer then names its
+/// own taskbar, which is set to hide while it is `ours` to stand in for and never comes back there. Bars of other programs do.
+fn without_hidden(q: &Question, answer: LRESULT, ours: bool, bars: impl FnOnce() -> Vec<HWND>) -> LRESULT {
+    let message = u32::from_le_bytes([q.1[40], q.1[41], q.1[42], q.1[43]]);
+    let asked = q.0 == WM_COPYDATA && matches!(message, ABM_GETAUTOHIDEBAR | ABM_GETAUTOHIDEBAREX);
+    // Only the lower half of a handle counts, and an answer may bring no more along.
+    if asked && ours && answer.0 != 0 && bars().iter().any(|b| id(*b) as u32 == answer.0 as u32) {
+        return LRESULT(0);
+    }
+    answer
+}
 thread_local!(static ANSWERS: RefCell<Vec<(Question, Instant, LRESULT)>> = const { RefCell::new(vec![]) });
 /// The answer of Explorer to a question, or what it said a moment ago.
 fn ask(q: Question, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -509,6 +521,7 @@ fn ask(q: Question, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     });
     known.unwrap_or_else(|| {
         let (at, Some(answer)) = (Instant::now(), explorer().and_then(|h| heard(h, m, w, l))) else { return LRESULT(0) };
+        let answer = without_hidden(&q, answer, crate::taskbar::is_ours(), crate::taskbar::explorer_bars);
         ANSWERS.with_borrow_mut(|all| all.push((q, at, answer)));
         answer
     })
@@ -1187,6 +1200,23 @@ mod tests {
         assert_eq!(told.due(&first), None, "it is again what it was");
     }
 
+    #[test]
+    fn only_the_hidden_taskbar_is_no_bar_that_waits() {
+        let asks = |message: u32| {
+            let mut b = [0u8; 64];
+            b[40..44].copy_from_slice(&message.to_le_bytes());
+            question(WM_COPYDATA, WPARAM(0), LPARAM(0), Some((0, &b))).unwrap()
+        };
+        let bars = || vec![hwnd(0x1_04D2), hwnd(-0x7FFF_FF00)];
+        let hears = |message, answer, ours| without_hidden(&asks(message), LRESULT(answer), ours, bars).0;
+        for m in [ABM_GETAUTOHIDEBAR, ABM_GETAUTOHIDEBAREX] {
+            assert_eq!(hears(m, 0x1_04D2, true), 0);
+            assert_eq!(hears(m, 0x8000_0100, true), 0, "without the sign");
+            assert_eq!(hears(m, 0x1_04D3, true), 0x1_04D3, "the bar of another program");
+            assert_eq!(hears(m, 0x1_04D2, false), 0x1_04D2, "it can come back while it is not ours");
+        }
+        assert_eq!(hears(ABM_GETSTATE, 0x1_04D2, true), 0x1_04D2, "another question");
+    }
     #[test]
     fn an_icon_by_number_leaves_the_one_by_guid_alone() {
         let mut l = vec![];

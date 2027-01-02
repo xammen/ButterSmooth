@@ -16,3 +16,5 @@ windows-core.workspace = true
 windows-collections.workspace = true
 # What OpenAI publishes is packed that way, a quarter smaller than as a zip. Written in Rust, MIT, and small.
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+# It turns speech into text, for dictation, on this computer. Not a crate from a registry: see vendor/tinyasr/README.md.
+tinyasr.workspace = true

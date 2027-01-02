@@ -211,7 +211,7 @@ mod tests {
     use windows::Win32::System::WinRT::*;
 
     fn ctx(w: f32) -> Ctx {
-        Ctx { docked: false, apps: 0, monitor: 1, w, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true }
+        Ctx { docked: false, apps: 0, monitor: 1, w, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false }
     }
     fn state_with(n: usize) -> State {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 };

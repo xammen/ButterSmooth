@@ -6,7 +6,7 @@ use crate::icons::SIZE;
 use crate::state::{State, What};
 use crate::views::topic;
 use smooth_compose::Bitmap;
-use smooth_core::config::Island;
+use smooth_core::config::{lasting_tray_key, Island};
 use smooth_core::kept::{Kept, Picture};
 use smooth_core::store::write_atomic;
 use smooth_core::writer::DISK;
@@ -60,7 +60,7 @@ pub fn put(st: &mut State, (k, px): Bar) {
         icons.insert(p.key, Some(Bitmap::new(b.w, b.h, b.bgra)));
     }
     drop(icons);
-    st.tray = k.tray.into_iter().zip(px).map(|(p, b)| Icon::kept(p.key, b)).collect();
+    st.tray = k.tray.into_iter().zip(px).map(|(p, b)| Icon::kept(lasting_tray_key(p.key), b)).collect();
     show_tray(st);
 }
 /// The pictures of the notification area go by their place in the list.

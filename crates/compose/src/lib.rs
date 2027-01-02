@@ -3,12 +3,15 @@
 pub mod butter;
 #[cfg(test)]
 mod costs;
+pub mod curtain;
 mod cut;
 pub mod effect;
 pub mod flick;
 pub mod flip;
+pub mod float;
 pub mod gfx;
 pub mod glass;
+pub mod letters;
 pub mod melt;
 pub mod pace;
 pub mod painter;
@@ -26,8 +29,9 @@ pub mod thumbs;
 #[cfg(test)]
 mod told;
 pub mod track;
+pub mod voice;
 
-pub use gfx::{Begun, Gfx, Layer};
+pub use gfx::{Begun, Gfx, Layer, Mosaic, Part, Source, FAILS};
 pub use glass::{Backdrop, Glass, GlassStyle, Shape};
 pub use painter::{Align, Bitmap, Drawing, Painter, TextStyle};
 pub use rich::{Rich, Run, Voice};

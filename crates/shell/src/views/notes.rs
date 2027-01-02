@@ -316,7 +316,7 @@ mod tests {
     use super::*;
     #[test]
     fn it_is_as_tall_as_what_waits_and_then_it_scrolls() {
-        let ctx = |h| Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+        let ctx = |h| Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         let sh = smooth_compose::Gfx::fonts().unwrap();
         let mut st = crate::render::demo(true, None, None);
         let one = st.notes[0].clone();

@@ -450,7 +450,7 @@ fn a_rough_day() {
         let gui = |what| unsafe { GetGuiResources(GetCurrentProcess(), what) };
         [n, gui(0), gui(1)]
     };
-    const PLACES: [&str; 32] = [
+    const PLACES: [&str; 31] = [
         "home",
         "month",
         "calendar",
@@ -475,7 +475,6 @@ fn a_rough_day() {
         "menu",
         "tip",
         "level",
-        "shot",
         "general",
         "look",
         "bar",

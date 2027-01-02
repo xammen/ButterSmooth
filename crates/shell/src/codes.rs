@@ -8,13 +8,16 @@ use crate::jobs::Copying;
 use crate::post::TAKEN;
 use crate::state::*;
 use crate::views::topic;
+use smooth_core::codes::WANTED;
 use smooth_core::i18n::tr;
 use smooth_core::mail::MISSED;
+use smooth_core::pass::Pass;
 use smooth_core::quiet;
 use smooth_core::stash::StashKind;
 use smooth_platform::mail::{Course, Road};
 use smooth_platform::{notify, trace, util, wins};
 use std::collections::VecDeque;
+use std::hash::{BuildHasher, RandomState};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long a code is offered.
@@ -58,9 +61,21 @@ struct Told {
     from: From,
     when: Instant,
 }
+/// For so long a click on a link that has taken the place of another offer does nothing.
+const CALM: std::time::Duration = std::time::Duration::from_millis(700);
+
+/// A link that was offered. The link itself is not kept for this, only a number made of it, which means nothing outside of this run.
+struct Led {
+    link: u64,
+    user: String,
+    uid: u32,
+    at: i64,
+}
 #[derive(Default)]
 pub struct Codes {
     told: VecDeque<Told>,
+    led: VecDeque<Led>,
+    salt: RandomState,
     count: u32,
     /// The code with this number has not been painted yet.
     unseen: Option<(u32, Instant)>,
@@ -134,7 +149,7 @@ impl App {
         // Nobody has to ask any longer.
         self.enough_codes();
         let last = self.codes.told.back().map_or(0, |t| t.from.at());
-        let on_show = self.st.code.as_ref().is_some_and(|c| c.until > now);
+        let on_show = self.st.code.as_ref().is_some_and(|c| c.until > now && c.way.is_none());
         let older = on_show && from.at() > 0 && from.at() < last;
         let (mail, at) = (matches!(from, From::Mail(..)), from.at());
         self.codes.told.push_back(Told { n, digits: digits.clone(), from, when: now });
@@ -153,8 +168,60 @@ impl App {
         if self.st.cfg.alerts.copy_codes && fresh && !self.locked {
             self.copy_by_itself(&digits);
         }
-        self.st.code = Some(Code { digits, from: name, copied: false, by_itself: false, until: now + CODE, mail });
+        self.st.code = Some(Code { digits, from: name, copied: false, by_itself: false, until: now + CODE, mail, way: None });
         self.codes.unseen = Some((n, course.known));
+        self.dirty |= topic::PILL;
+    }
+    /// The one link a mail was sent for. It is offered as a code is, and by mails only: a notification does not say where its words lead.
+    /// `name`: who wrote. Nothing about it is written anywhere, and nothing goes there before somebody clicks.
+    pub fn offer_way(&mut self, pass: Pass, name: String, user: String, uid: u32, at: i64) {
+        let now = Instant::now();
+        let link = self.codes.salt.hash_one(pass.to());
+        // The other connection and the second mailbox tell of it too. And no mail offers anything twice.
+        if self.codes.led.iter().any(|l| l.link == link || l.uid == uid && l.user == user) {
+            return;
+        }
+        let newest = self.codes.led.iter().map(|l| l.at).max().unwrap_or(0);
+        self.codes.led.push_back(Led { link, user: user.clone(), uid, at });
+        if self.codes.led.len() > 20 {
+            self.codes.led.pop_front();
+        }
+        let shown = self.st.code.as_ref().filter(|c| c.until > now);
+        // A code that nobody has copied yet is what somebody waits for, and an older mail does not push a newer one away. In the list it is there all the same.
+        let waits = shown.is_some_and(|c| if c.way.is_some() { at > 0 && at < newest } else { !c.copied });
+        if waits || at > 0 && util::now() - at >= WANTED {
+            return;
+        }
+        self.st.code = Some(Code {
+            digits: String::new(),
+            from: name,
+            copied: false,
+            by_itself: false,
+            until: now + CODE,
+            mail: true,
+            way: Some(Way { pass, user, uid, calm: shown.is_some().then(|| now + CALM) }),
+        });
+        self.dirty |= topic::PILL;
+    }
+    /// Somebody has clicked for the link that is offered.
+    pub fn follow_offer(&mut self) {
+        let Some(c) = self.st.code.as_mut().filter(|c| !c.copied) else { return };
+        let Some(w) = c.way.clone() else { return };
+        // It took the place of another one a moment ago, and that is the one the hand was on its way to.
+        if w.calm.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        self.open_way(&w.pass, &w.user, w.uid);
+    }
+    /// The only place from which such a link is opened, and only for a click. Every place that shows it says so, and it is offered no more.
+    pub fn open_way(&mut self, pass: &Pass, user: &str, uid: u32) {
+        self.expect();
+        (self.browse)(pass.to().into());
+        if let Some(c) = self.st.code.as_mut().filter(|c| c.way.as_ref().is_some_and(|w| w.uid == uid && w.user == user)) {
+            (c.copied, c.until) = (true, Instant::now() + TAKEN);
+        }
+        self.way_used(user, uid);
+        crate::uia::announce(self, tr("Opened"));
         self.dirty |= topic::PILL;
     }
     fn copy_by_itself(&mut self, digits: &str) {

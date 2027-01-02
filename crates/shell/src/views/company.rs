@@ -728,7 +728,8 @@ pub(crate) mod tests {
     }
     pub fn rehearse(st: &State, w: f32, h: f32, f: impl FnOnce(&mut Ui)) -> Out {
         let gfx = smooth_compose::Gfx::new().unwrap();
-        let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: [Width::Wide; Island::Tools as usize + 1], room: Default::default(), lines: 0, runs: 0, mail: true };
+        let ctx =
+            Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: [Width::Wide; Island::Tools as usize + 1], room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         let mut out = Out::default();
         gfx.rehearse(w, h, 1.0, rect(0.0, 0.0, w, h), |p| {
             let mut ui = Ui::new(p, st, ctx);
@@ -743,7 +744,19 @@ pub(crate) mod tests {
         crate::reel::on_stage();
         let wide = |st: &State| {
             let gfx = smooth_compose::Gfx::new().unwrap();
-            let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: [Width::Wide; Island::Tools as usize + 1], room: Default::default(), lines: 0, runs: 0, mail: true };
+            let ctx = Ctx {
+                docked: false,
+                apps: 0,
+                monitor: 1,
+                w: 1920.0,
+                h: 1080.0,
+                widths: [Width::Wide; Island::Tools as usize + 1],
+                room: Default::default(),
+                lines: 0,
+                runs: 0,
+                mail: true,
+                night: false,
+            };
             super::super::bar::size(st, &gfx.shared, ctx, Island::Discord).0
         };
         let mut last = 0.0;

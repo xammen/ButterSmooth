@@ -3,7 +3,10 @@ use crate::acts::At;
 use crate::app::{App, Tick};
 use crate::cards::Swipe;
 use crate::dial::{self, Form};
+use crate::dictation::Speak;
+use crate::guise::Guise;
 use crate::overlay::{Cargo, Panel, Side, Slot};
+use crate::shoot::Shooting;
 use crate::state::*;
 use crate::surface::{Cx, Place, Poke};
 use crate::ui::{Role, Spot, Zone};
@@ -67,6 +70,8 @@ pub enum Grab {
     Pin,
     /// A window hanging on the pointer by its picture.
     Window,
+    /// A picture that floats over the screens. What the hand does with it is kept with that.
+    Float,
     /// The picture that is being cut.
     Crop(crate::backs::Hold),
     /// An end of the part of a film, or all of it: where the pointer was, how it was, and how many seconds one unit is.
@@ -117,7 +122,7 @@ impl App {
     }
 
     pub fn input(&mut self, e: Ev) {
-        if self.first_input(&e) {
+        if self.first_input(&e) || self.over_float(&e) || self.over_sheet(&e) {
             return;
         }
         match e {
@@ -139,6 +144,8 @@ impl App {
                 self.aside_wheel(h, d, x, y);
             }
             Ev::Key(k) => self.key_down(k),
+            Ev::Heard(k) => self.key_chosen(k),
+            Ev::Hotkey(n) => self.tool_called(n),
             Ev::Char(c) => self.typed(c),
             Ev::Ime(ime) => self.ime(ime),
             _ => {}
@@ -163,7 +170,14 @@ impl App {
         self.after(Tick::Reveal, 30);
     }
     pub fn moved(&mut self, h: isize, sx: i32, sy: i32) {
-        let Some(n) = self.index(h) else { return };
+        // Between two pictures it comes from here, and not with the other news.
+        if self.over_float(&Ev::Move(h, sx, sy)) {
+            return;
+        }
+        let Some(n) = self.index(h) else {
+            self.over_sheet(&Ev::Move(h, sx, sy));
+            return;
+        };
         let pos = (sx, sy);
         self.last = pos;
         if self.switch_cursor.is_some() && pointer_moved(&mut self.switch_cursor, pos) && matches!(self.hover, Some((_, Slot::Sheet | Slot::Centre, _))) {
@@ -309,7 +323,7 @@ impl App {
                     self.pull_edge(n, i, to);
                 }
             }
-            Grab::Window => {}
+            Grab::Window | Grab::Float => {}
             Grab::Crop(_) => {
                 // Not in the hand while it moves: what follows looks at the hand.
                 let Grab::Crop(mut hold) = std::mem::replace(&mut self.grab, Grab::None) else { return };
@@ -538,6 +552,8 @@ impl App {
         if self.reads_packet() && self.over_packet() {
             return;
         }
+        // Whoever reads the names of the tools goes from one to the next.
+        let reads = self.shown.tip.is_some();
         self.hide_tip();
         // Whoever has just called the bar is still looking for something, not pointing at it.
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
@@ -562,9 +578,8 @@ impl App {
             if windows.is_none() && spot.as_ref().is_some_and(|s| s.1.is_some()) {
                 self.rested(rest);
             }
-        } else if self.shown.panel.is_none() && matches!(spot, Some((Act::Open(What::Shot), _))) {
-            // Long enough for a pointer that only passes by.
-            self.rested(140);
+        } else if let Some((Act::Use(_) | Act::Shoot(_), Some(_))) = spot {
+            self.rested(if reads { 60 } else { 320 });
         } else if windows.is_some() && self.shown.panel.is_none() {
             // Pictures of windows are what was asked for by pointing there; a name can wait.
             self.rested(if calling { rest } else { 320 });
@@ -636,9 +651,6 @@ impl App {
                 self.dirty |= topic::PLACES;
             }
             return;
-        }
-        if matches!(s.act, Act::Open(What::Shot)) && self.shown.panel.is_none() {
-            return self.open_soft(What::Shot, mon, r);
         }
         if let Act::Tray(i) = s.act {
             if self.meet_icon(i, mon, r) {
@@ -734,6 +746,10 @@ impl App {
         if matches!(hit, Some((Slot::Table, _))) && !self.on_tour() {
             // What was opened from the bar lies on the welcome, and closes as over any other window.
             return self.close(true);
+        }
+        if self.st.toolbox.open.is_some_and(|m| m != monitor || !matches!(hit, Some((Slot::Bar(Island::Toolbox) | Slot::Menu, _)))) {
+            // A click anywhere else puts the tools away, and does what it would have done.
+            self.fold_tools(false);
         }
         let Some((slot, place)) = hit else {
             // Between the islands of a solid bar: the right button means the bar, any other nothing in particular.
@@ -1022,6 +1038,7 @@ impl App {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Float => self.float_let_go(false),
             Grab::Text(..) | Grab::Words(_) => {}
             Grab::Crop(_) => self.crop_rests(),
             Grab::Part(..) => self.round(),
@@ -1434,6 +1451,9 @@ impl App {
 
     /// The field that has the caret when nothing else does.
     pub fn home_field(&self) -> Option<Field> {
+        if self.writes() {
+            return Some(Field::Caption);
+        }
         if self.in_window() {
             return None;
         }
@@ -1503,7 +1523,7 @@ impl App {
         self.dirty |= topic::EDIT;
     }
     /// Typing into a field; `true` when it changed the text.
-    fn edit_key(&mut self, f: Field, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
+    pub fn edit_key(&mut self, f: Field, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
         let host = self.link_host();
         if ctrl && k == VK_V {
             // It says so itself when something has come.
@@ -1654,6 +1674,18 @@ impl App {
             }
             return self.end_arrange(true);
         }
+        if k == VK_ESCAPE && self.st.toolbox.open.is_some() && self.shown.menu.is_none() {
+            return self.fold_tools(true);
+        }
+        if self.st.guise.is_some() && self.shown.menu.is_none() {
+            // Letters are letters while somebody writes on a picture.
+            self.key_used = !self.writes();
+            if self.writes() {
+                return self.caption_key(k, ctrl, shift);
+            }
+            self.guise_key(k, ctrl, shift);
+            return;
+        }
         let own = self.in_window();
         if self.walking && self.shown.panel.is_none() && self.shown.menu.is_none() {
             return self.bar_key(k, shift);
@@ -1777,12 +1809,38 @@ impl App {
             _ => {}
         }
     }
+    /// While the bar is something else all keys are for that.
+    fn guise_key(&mut self, k: VIRTUAL_KEY, ctrl: bool, shift: bool) {
+        let Some((monitor, g)) = self.st.guise else { return };
+        match k {
+            VK_ESCAPE if g == Guise::Edit && self.step_out() => {}
+            VK_ESCAPE if matches!(g, Guise::Dictate(_)) => self.speak(Speak::Cancel, monitor),
+            VK_ESCAPE => self.shoot(Shooting::Cancel, monitor),
+            VK_TAB | VK_F6 => self.step(if shift { -1 } else { 1 }),
+            VK_LEFT => self.step(-1),
+            VK_RIGHT => self.step(1),
+            // What is chosen already is taken by choosing it once more.
+            VK_RETURN if g == Guise::Pick && self.on_aim() => self.shoot_by_keys(),
+            VK_RETURN | VK_SPACE if self.focus.is_some() => self.press_focus(false),
+            VK_RETURN if g == Guise::Edit => self.shoot(Shooting::Keep, monitor),
+            VK_Z if ctrl && !shift && g == Guise::Edit => self.shoot(Shooting::Undo, monitor),
+            VK_Y | VK_Z if ctrl && g == Guise::Edit => self.shoot(Shooting::Redo, monitor),
+            VK_DELETE | VK_BACK if g == Guise::Edit => self.shoot(Shooting::Delete, monitor),
+            _ => {}
+        }
+    }
+    /// The keys are nowhere yet, or on what is to be taken anyway.
+    fn on_aim(&self) -> bool {
+        let Some((win, slot, place)) = self.focus else { return true };
+        let spot = self.index(win).and_then(|n| self.screens[n].spot(slot, place));
+        spot.is_some_and(|(s, _)| matches!(s.act, Act::Shoot(Shooting::Aim(a)) if a == self.st.shoot.aim))
+    }
     /// An action started from the keyboard happens on the open panel.
     pub fn keyboard(&self) -> At {
         if let Some(s) = self.screens.own.as_ref().filter(|_| self.in_window()) {
             return At { monitor: s.m.id, slot: Slot::Sheet, from: Rect::default(), x: 0.0, y: 0.0 };
         }
-        let monitor = self.shown.panel.as_ref().map_or(self.st.monitor, |p| p.monitor);
+        let monitor = self.st.guise.map(|g| g.0).or(self.shown.panel.as_ref().map(|p| p.monitor)).unwrap_or(self.st.monitor);
         let r = self.screens.iter().find(|s| s.m.id == monitor).and_then(|s| s.island(Island::Status)).unwrap_or_default();
         let slot = if matches!(self.panel(), Some(What::Welcome(_))) { Slot::Table } else { Slot::Pop };
         At { monitor, slot, from: r, x: r.cx(), y: r.y }
@@ -1792,6 +1850,9 @@ impl App {
         // The switcher is used with the keys, but does not have the keyboard.
         if self.in_window() && self.shown.menu.is_none() && !matches!(self.panel(), Some(What::Switch)) {
             return Some((self.screens.len(), Slot::Sheet));
+        }
+        if let Some((m, _)) = self.st.guise.filter(|_| self.shown.menu.is_none()) {
+            return self.screens.iter().position(|s| s.m.id == m).map(|n| (n, Slot::Guise));
         }
         let p = self.shown.menu.as_ref().or(self.shown.panel.as_ref())?;
         let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
@@ -1998,6 +2059,7 @@ impl App {
                 }
             }
         }
+        self.set_words();
         if self.st.field.is_some() {
             if let Some((n, slot)) = self.front() {
                 let s = &self.screens[n];
@@ -2044,6 +2106,7 @@ impl App {
                 self.focus_tray = true;
             }
             Key::Tools => self.tools_key(),
+            Key::Snip => self.snip_by_key(),
             Key::Space(n) => self.space_key(n),
             Key::App(n, with) => self.numbered(n, with),
             Key::Bar(back) => self.onto_bar(back),
@@ -2075,6 +2138,7 @@ impl App {
             Key::Native(k, shift) => self.native(VIRTUAL_KEY(k), shift),
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
             Key::SwitchCancel => self.end_switch(true),
+            Key::Leave => self.speak(Speak::Cancel, self.st.monitor),
             Key::SwitchDone => {
                 let to = self.window_chosen();
                 self.end_switch(to.is_none());
@@ -2085,7 +2149,7 @@ impl App {
         }
     }
     /// What Windows does with Win and a letter. Only asked for when Windows did not get to see the keys.
-    fn native(&mut self, k: VIRTUAL_KEY, shift: bool) {
+    pub fn native(&mut self, k: VIRTUAL_KEY, shift: bool) {
         let program = match k {
             VK_L => return util::session::lock(),
             VK_UP | VK_DOWN => return wins::resize(wins::foreground(), k == VK_UP),

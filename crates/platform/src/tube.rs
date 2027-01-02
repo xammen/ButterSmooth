@@ -223,7 +223,8 @@ pub enum Event {
     Gone(u64),
 }
 struct Shared {
-    lines: Mutex<Vec<(u64, Arc<End>)>>,
+    /// With each the process at its other end, or 0: the copy of this program that the browser has started.
+    lines: Mutex<Vec<(u64, Arc<End>, u32)>>,
     over: AtomicBool,
 }
 /// Listens for the extension. It sleeps unless something comes, and stops when it is dropped.
@@ -268,7 +269,9 @@ impl Listener {
                     let id = COUNT.fetch_add(1, SeqCst);
                     let mut lines = mine.lines.lock().unwrap();
                     if lines.len() < LINES {
-                        lines.push((id, end.clone()));
+                        let mut process = 0;
+                        let _ = unsafe { GetNamedPipeClientProcessId(end.0, &mut process) };
+                        lines.push((id, end.clone(), process));
                         drop(lines);
                         let (all, post) = (mine.clone(), post.clone());
                         util::thread("tube-line", move || {
@@ -286,6 +289,10 @@ impl Listener {
         });
         Listener(all, tx)
     }
+    /// Which process is at the other end of this line. The browser is above it.
+    pub fn process(&self, line: u64) -> Option<u32> {
+        self.0.lines.lock().unwrap().iter().find(|l| l.0 == line).map(|l| l.2).filter(|p| *p != 0)
+    }
     /// Say something over this line.
     pub fn send(&self, line: u64, v: &serde_json::Value) {
         let _ = self.1.send((line, v.to_string().into_bytes()));
@@ -296,7 +303,7 @@ impl Drop for Listener {
         self.0.over.store(true, SeqCst);
         // Whoever waits at the door wakes up, sees that it is over and closes it.
         drop(knock());
-        for (_, l) in self.0.lines.lock().unwrap().drain(..) {
+        for (_, l, _) in self.0.lines.lock().unwrap().drain(..) {
             l.let_go();
         }
     }
@@ -484,6 +491,7 @@ mod tests {
         give(&mut &end, br#"{"t":"hello","v":"1.0.0"}"#).unwrap();
         let Ok(Event::Said(id, Said::Hello(v, _))) = rx.recv_timeout(soon) else { panic!() };
         assert_eq!(v, "1.0.0");
+        assert_eq!((l.process(id), l.process(id + 9)), (Some(std::process::id()), None));
         l.send(id, &json!({ "do": "again" }));
         assert_eq!(take(&mut &end).unwrap(), br#"{"do":"again"}"#);
         // Somebody else comes while the first is still there.

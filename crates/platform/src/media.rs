@@ -1,4 +1,8 @@
 //! What is playing, from whichever app plays it.
+mod kept;
+#[cfg(test)]
+mod race;
+use self::kept::Kept;
 use crate::image::{self, Pixels};
 use crate::Post;
 use smooth_core::lyrics::clock::{Clock, Told};
@@ -229,8 +233,9 @@ struct Transport {
     key: u64,
     app: String,
     session: Session,
-    tokens: [i64; 2],
+    token: i64,
     said: Said,
+    kept: Arc<Kept>,
 }
 /// Title, artist and album.
 type Said = Arc<Mutex<(String, String, String)>>;
@@ -238,21 +243,16 @@ impl Transport {
     fn new(key: u64, session: Session, tx: &Sender<Cmd>) -> Result<Self> {
         let app = session.SourceAppUserModelId()?.to_string();
         let said = Arc::new(Mutex::default());
-        let (a, b, to) = (tx.clone(), tx.clone(), said.clone());
-        let tokens = [
-            session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = a.send(Cmd::Players);
-                Ok(())
-            }))?,
-            session.MediaPropertiesChanged(&TypedEventHandler::new(move |s: Ref<Session>, _| {
-                if let Some(s) = s.as_ref() {
-                    Self::ask(s, &to, &b);
-                }
-                Ok(())
-            }))?,
-        ];
+        let kept = Arc::new(Kept::new(&session, tx)?);
+        let (tell, to) = (tx.clone(), said.clone());
+        let token = session.MediaPropertiesChanged(&TypedEventHandler::new(move |s: Ref<Session>, _| {
+            if let Some(s) = s.as_ref() {
+                Self::ask(s, &to, &tell);
+            }
+            Ok(())
+        }))?;
         Self::ask(&session, &said, tx);
-        Ok(Self { key, app, session, tokens, said })
+        Ok(Self { key, app, session, token, said, kept })
     }
     /// What it plays. Nobody waits for the answer: one that hangs must not hold up the others.
     fn ask(s: &Session, to: &Said, tx: &Sender<Cmd>) {
@@ -271,9 +271,7 @@ impl Transport {
     }
 
     fn state(&self) -> Result<Player> {
-        let info = self.session.GetPlaybackInfo()?;
-        let c = info.Controls()?;
-        let playing = info.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+        let p = self.kept.playback()?;
         let (title, artist, album) = self.said.lock().unwrap().clone();
         let (title, artist) = tidy(&title, &artist);
         Ok(Player {
@@ -282,32 +280,30 @@ impl Transport {
             title,
             artist,
             album: !album.trim().is_empty(),
-            playing,
-            can_play_pause: c.IsPlayPauseToggleEnabled()? || if playing { c.IsPauseEnabled()? } else { c.IsPlayEnabled()? },
-            can_prev: c.IsPreviousEnabled()?,
-            can_next: c.IsNextEnabled()?,
+            playing: p.playing,
+            can_play_pause: p.can_toggle || if p.playing { p.can_pause } else { p.can_play },
+            can_prev: p.can_prev,
+            can_next: p.can_next,
         })
     }
 
     fn press(&self, button: Button) -> Result<()> {
         let s = &self.session;
-        let info = s.GetPlaybackInfo()?;
-        let c = info.Controls()?;
-        let playing = info.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+        let p = self.kept.playback()?;
         match button {
-            Button::Previous if c.IsPreviousEnabled()? => {
+            Button::Previous if p.can_prev => {
                 s.TrySkipPreviousAsync()?;
             }
-            Button::Next if c.IsNextEnabled()? => {
+            Button::Next if p.can_next => {
                 s.TrySkipNextAsync()?;
             }
-            Button::Pause if playing && c.IsPauseEnabled()? => {
+            Button::Pause if p.playing && p.can_pause => {
                 s.TryPauseAsync()?;
             }
-            Button::Play if !playing && c.IsPlayEnabled()? => {
+            Button::Play if !p.playing && p.can_play => {
                 s.TryPlayAsync()?;
             }
-            Button::Play | Button::Pause if playing == (button == Button::Pause) && c.IsPlayPauseToggleEnabled()? => {
+            Button::Play | Button::Pause if p.playing == (button == Button::Pause) && p.can_toggle => {
                 s.TryTogglePlayPauseAsync()?;
             }
             _ => {}
@@ -317,8 +313,7 @@ impl Transport {
 }
 impl Drop for Transport {
     fn drop(&mut self) {
-        let _ = self.session.RemovePlaybackInfoChanged(self.tokens[0]);
-        let _ = self.session.RemoveMediaPropertiesChanged(self.tokens[1]);
+        let _ = self.session.RemoveMediaPropertiesChanged(self.token);
     }
 }
 
@@ -378,10 +373,6 @@ impl Song {
 const TICKS: f64 = 1e7;
 /// So long after a press on next or previous the song that comes may be the one.
 const ASKED: std::time::Duration = std::time::Duration::from_secs(8);
-
-fn plays(s: &Session) -> bool {
-    s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|p| p == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
-}
 
 /// The player answers these itself, and one that hangs or was put to sleep never does. Without an end to the waiting it would hold
 /// up all others: no song of theirs would be shown any more, and no button would do anything.
@@ -451,63 +442,45 @@ pub(crate) fn square(b: &[u8], most: u32) -> Option<Pixels> {
 
 struct Watch {
     session: Session,
-    tokens: [i64; 3],
+    token: i64,
+    kept: Arc<Kept>,
 }
 impl Watch {
-    fn new(session: Session, tx: &Sender<Cmd>) -> Result<Watch> {
-        let send = |c: Cmd| {
-            let tx = tx.clone();
-            move || {
-                let _ = tx.send(c.clone());
-                Ok(())
-            }
-        };
-        let (a, b, c) = (send(Cmd::Song), send(Cmd::Changed), send(Cmd::Changed));
-        let tokens = [
-            session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| a()))?,
-            session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| b()))?,
-            session.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| c()))?,
-        ];
-        Ok(Watch { session, tokens })
+    fn new(t: &Transport, tx: &Sender<Cmd>) -> Result<Watch> {
+        let (session, tx) = (t.session.clone(), tx.clone());
+        let token = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = tx.send(Cmd::Song);
+            Ok(())
+        }))?;
+        t.kept.watch(true);
+        Ok(Watch { session, token, kept: t.kept.clone() })
+    }
+    fn plays(&self) -> bool {
+        self.kept.playback().is_ok_and(|p| p.playing)
     }
 }
 impl Drop for Watch {
     fn drop(&mut self) {
-        let _ = self.session.RemoveMediaPropertiesChanged(self.tokens[0]);
-        let _ = self.session.RemovePlaybackInfoChanged(self.tokens[1]);
-        let _ = self.session.RemoveTimelinePropertiesChanged(self.tokens[2]);
+        self.kept.watch(false);
+        let _ = self.session.RemoveMediaPropertiesChanged(self.token);
     }
-}
-
-fn repeat(s: &Session) -> Repeat {
-    match s.GetPlaybackInfo().and_then(|i| i.AutoRepeatMode()).and_then(|m| m.Value()) {
-        Ok(Mode::List) => Repeat::All,
-        Ok(Mode::Track) => Repeat::One,
-        _ => Repeat::Off,
-    }
-}
-
-fn shuffled(s: &Session) -> bool {
-    s.GetPlaybackInfo().and_then(|i| i.IsShuffleActive()).and_then(|m| m.Value()).unwrap_or(false)
 }
 
 /// `new`: it is another song than the last time.
-fn read(key: u64, s: &Session, song: &Song, chosen: bool, others: Vec<Other>, clock: &mut Clock, new: bool) -> Result<Track> {
-    let i = s.GetPlaybackInfo()?;
-    let c = i.Controls()?;
-    let t = s.GetTimelineProperties()?;
-    let playing = i.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-    let end = t.EndTime()?.Duration as f64 / TICKS - t.StartTime()?.Duration as f64 / TICKS;
+fn read(key: u64, w: &Watch, song: &Song, chosen: bool, others: Vec<Other>, clock: &mut Clock, new: bool) -> Result<Track> {
+    let (p, t) = (w.kept.playback()?, w.kept.line()?);
+    let playing = p.playing;
+    let end = t.end as f64 / TICKS - t.start as f64 / TICKS;
     let (duration, live) = length(end);
     // The position is as old as its timestamp says.
-    let stamp = t.LastUpdatedTime()?.UniversalTime as f64 / TICKS - 11_644_473_600.0;
+    let stamp = t.stamp as f64 / TICKS - 11_644_473_600.0;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     // Some say 0 while they play.
-    let rate = i.PlaybackRate().and_then(|r| r.Value()).ok().filter(|r| (0.1..=8.0).contains(r)).unwrap_or(1.0);
-    let position = clock.hear(&Told { position: t.Position()?.Duration as f64 / TICKS, stamp, now, playing, rate }, new);
+    let rate = p.rate.filter(|r| (0.1..=8.0).contains(r)).unwrap_or(1.0);
+    let position = clock.hear(&Told { position: t.position as f64 / TICKS, stamp, now, playing, rate }, new);
     Ok(Track {
         key,
-        app: s.SourceAppUserModelId()?.to_string(),
+        app: w.session.SourceAppUserModelId()?.to_string(),
         title: song.title.clone(),
         artist: song.artist.clone(),
         album: song.album.clone(),
@@ -518,11 +491,11 @@ fn read(key: u64, s: &Session, song: &Song, chosen: bool, others: Vec<Other>, cl
         duration,
         at: Instant::now(),
         rate,
-        can_next: c.IsNextEnabled()?,
-        can_prev: c.IsPreviousEnabled()?,
-        can_seek: c.IsPlaybackPositionEnabled()? && duration > 0.0,
-        repeat: c.IsRepeatEnabled().is_ok_and(|on| on).then(|| repeat(s)),
-        shuffle: c.IsShuffleEnabled().is_ok_and(|on| on).then(|| shuffled(s)),
+        can_next: p.can_next,
+        can_prev: p.can_prev,
+        can_seek: p.can_seek && duration > 0.0,
+        repeat: p.can_repeat.then_some(p.repeat),
+        shuffle: p.can_shuffle.then_some(p.shuffled),
         live,
         chosen,
         others,
@@ -667,7 +640,7 @@ pub fn listen(post: Post<Option<Track>>, post_players: Post<Vec<Player>>, only: 
                 due = pick.due;
                 match pick.shown.filter(|k| *k != TAB).map(|k| transports.iter().find(|t| t.key == k)) {
                     Some(Some(t)) if watch.as_ref().is_none_or(|w| w.session != t.session) => {
-                        watch = Watch::new(t.session.clone(), &own).ok();
+                        watch = Watch::new(t, &own).ok();
                         cmd = Cmd::Song;
                     }
                     // It has just gone, and may be back in a moment.
@@ -691,13 +664,13 @@ pub fn listen(post: Post<Option<Track>>, post_players: Post<Vec<Player>>, only: 
                     Cmd::Next => s.TrySkipNextAsync().map(|_| ()),
                     Cmd::Prev => s.TrySkipPreviousAsync().map(|_| ()),
                     Cmd::Repeat => s
-                        .TryChangeAutoRepeatModeAsync(match repeat(s) {
+                        .TryChangeAutoRepeatModeAsync(match w.kept.playback().map_or(Repeat::Off, |p| p.repeat) {
                             Repeat::Off => Mode::List,
                             Repeat::All => Mode::Track,
                             Repeat::One => Mode::None,
                         })
                         .map(|_| ()),
-                    Cmd::Shuffle => s.TryChangeShuffleActiveAsync(!shuffled(s)).map(|_| ()),
+                    Cmd::Shuffle => s.TryChangeShuffleActiveAsync(!w.kept.playback().is_ok_and(|p| p.shuffled)).map(|_| ()),
                     Cmd::Seek(t) => s.TryChangePlaybackPositionAsync((t * TICKS) as i64).map(|_| ()),
                     _ => Ok(()),
                 };
@@ -762,7 +735,7 @@ pub fn listen(post: Post<Option<Track>>, post_players: Post<Vec<Player>>, only: 
                 let other = last.is_none() || app != shown.0;
                 let turn = last.as_ref().filter(|l| !other && !smooth_core::music::is_spotify(&l.app) && (&next.title, &next.artist) != (&song.title, &song.artist)).map(|l| Turn {
                     other: true,
-                    playing: !next.title.is_empty() && next.title != smooth_core::sites::TUBE && watch.as_ref().is_some_and(|w| plays(&w.session)),
+                    playing: !next.title.is_empty() && next.title != smooth_core::sites::TUBE && watch.as_ref().is_some_and(|w| w.plays()),
                     was_playing: l.playing,
                     asked: asked.is_some_and(|a| a.elapsed() < ASKED),
                     ..Default::default()
@@ -781,7 +754,7 @@ pub fn listen(post: Post<Option<Track>>, post_players: Post<Vec<Player>>, only: 
             }
             if look.is_none() && !away && !on_tab {
                 let new = last.as_ref().is_none_or(|l| (&l.app, &l.title, &l.artist) != (&shown.0, &song.title, &song.artist));
-                let now = watch.as_ref().and_then(|w| read(pick.shown.unwrap_or(0), &w.session, &song, pick.chosen, others(), &mut clock, new).ok()).filter(|t| !t.title.is_empty());
+                let now = watch.as_ref().and_then(|w| read(pick.shown.unwrap_or(0), w, &song, pick.chosen, others(), &mut clock, new).ok()).filter(|t| !t.title.is_empty());
                 let turn = last.as_ref().filter(|l| watch.is_some() && !smooth_core::music::is_spotify(&l.app)).and_then(|l| match &now {
                     Some(n) => (!new).then(|| Turn { playing: n.playing, was_playing: l.playing, length: l.duration > 0.0 && (n.duration - l.duration).abs() > 1.5, ..Default::default() }),
                     // It does not answer: Windows will say in a moment that it has gone, or it is back.

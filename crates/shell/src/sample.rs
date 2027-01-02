@@ -228,7 +228,7 @@ mod tests {
         st
     }
     fn ctx() -> Ctx {
-        Ctx { docked: false, apps: 0, monitor: 1, w: 2560.0, h: 1440.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true }
+        Ctx { docked: false, apps: 0, monitor: 1, w: 2560.0, h: 1440.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false }
     }
     fn does(s: &Act, a: Spacing) -> bool {
         matches!(s, Act::Space(b) if *b == a)

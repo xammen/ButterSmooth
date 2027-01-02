@@ -1,4 +1,5 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
+use crate::shoot::{Shot, Snip};
 use smooth_core::agents::Agent;
 use smooth_core::closing::{Program, Rows};
 use smooth_core::color::Color;
@@ -17,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -57,6 +58,11 @@ pub enum Msg {
     /// The sound of the call.
     Line(smooth_platform::line::Tell),
     Company(os::company::Event),
+    /// What is heard of this dictation, how its text has landed, and what becomes of the files for it.
+    Dictation(u64, os::dictate::Tell),
+    Landed(u64, Result<(), os::landing::Left>),
+    Voice(u64, crate::dictation::fetch::Step),
+    VoiceFiles,
     /// The words in a picture of the list.
     Read(u64, Result<String, os::ocr::Failed>),
     Levels(os::audio::Levels),
@@ -221,6 +227,12 @@ impl Link {
             }
         }
     }
+    /// Go on right after this turn, as something is left.
+    pub fn again(&self) {
+        unsafe {
+            let _ = PostMessageW(Some(hwnd(self.host)), crate::win::WAKE, WPARAM(0), LPARAM(0));
+        }
+    }
     /// Call before reading the messages.
     pub fn awake(&self) {
         self.woken.store(false, SeqCst);
@@ -278,8 +290,6 @@ pub struct Copied {
     pub source: Option<Source>,
     pub kind: StashKind,
     pub picture: Option<Picture>,
-    /// A small version of a screenshot, to show at once.
-    pub small: Option<Pixels>,
 }
 
 pub enum Copying {
@@ -295,7 +305,8 @@ pub fn clips(link: &Link) -> Sender<Copying> {
     let link = link.clone();
     thread("clipboard", move || {
         let (reader, mut sequence) = (os::clipboard::reader(), 0);
-        let mut look = |link: &Link| {
+        let mut look = |link: &Link, rest: &mut dyn FnMut(Duration) -> bool| {
+            let at = SystemTime::now();
             // Some programs clear it first and open it again to fill it, and would find us in the way.
             std::thread::sleep(Duration::from_millis(20));
             // What we copied ourselves is already where it belongs.
@@ -303,25 +314,54 @@ pub fn clips(link: &Link) -> Sender<Copying> {
                 return;
             }
             // Asked first: the program may be gone once its picture has been read.
-            let from = os::clipboard::owner_program().unwrap_or_default();
-            let plain = |kind| Some(Copied { source: None, kind, picture: None, small: None });
+            let mut from = os::clipboard::owner_program().unwrap_or_default();
+            let (found, mut rested) = (Instant::now(), None);
+            if is_shot(&from, os::keys::since_snip()) {
+                os::clipboard::settle(rest);
+                rested = Some(found.elapsed());
+                // Something else may have been copied meanwhile, also by us.
+                if os::clipboard::owner() == link.host {
+                    return;
+                }
+                from = os::clipboard::owner_program().unwrap_or(from);
+            }
+            let (plain, mut shot) = (|kind| Some(Copied { source: None, kind, picture: None }), false);
+            // Many programs are described at length: what one says of itself is good to have, and is read here because it is slow.
+            let source = || (!from.is_empty()).then(|| Source { name: os::wins::describe(&from), program: from.clone() });
+            let mut picture = |(p, png): (Pixels, Option<Vec<u8>>)| {
+                shot = is_shot(&from, os::keys::since_snip());
+                if shot {
+                    keep_snip(link, p, png, at, source);
+                    return None;
+                }
+                let png = png.or_else(|| os::image::png(&p).ok())?;
+                keep_as(&p, &png, false)
+            };
             let c = os::clipboard::read_changed(reader, &mut sequence).and_then(|c| match c {
                 os::clipboard::Clip::Text(t) => plain(StashKind::Text(t)),
                 os::clipboard::Clip::Files(f) => plain(StashKind::Files(f)),
-                os::clipboard::Clip::Image(p) => keep_picture(&p, None, &from),
-                os::clipboard::Clip::Png(b) => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), &from),
+                os::clipboard::Clip::Image(p) => Some((p, None)).and_then(&mut picture),
+                os::clipboard::Clip::Png(b) => Some((os::image::decode(&b, 0).ok()?, Some(b))).and_then(&mut picture),
             });
             if let Some(mut c) = c {
-                // Many programs are described at length: what one says of itself is good to have, and is read here because it is slow.
-                c.source = (!from.is_empty()).then(|| Source { name: os::wins::describe(&from), program: from });
+                c.source = source();
                 link.send(Msg::Copied(c));
+            }
+            if let Some(r) = rested.filter(|_| shot) {
+                let all = found.elapsed();
+                os::trace::late(&format!(
+                    "screenshot by Windows: copied {} ms after the keys, left alone for {} ms, read, shown and kept in {} ms",
+                    os::keys::snip_ms().map_or(0, |t| t.saturating_sub(all.as_millis() as u64)),
+                    r.as_millis(),
+                    (all - r).as_millis()
+                ));
             }
         };
         while let Ok(first) = rx.recv() {
             // Of several in a row only the last is still there.
-            let all: Vec<Copying> = std::iter::once(first).chain(rx.try_iter()).collect();
+            let mut all: Vec<Copying> = std::iter::once(first).chain(rx.try_iter()).collect();
             if all.iter().any(|c| matches!(c, Copying::Look | Copying::Put(_, true))) {
-                look(&link);
+                look(&link, &mut |time| rests(&rx, &mut all, time));
             }
             if let Some(Copying::Put(text, _)) = all.into_iter().rfind(|c| matches!(c, Copying::Put(..))) {
                 let done = os::clipboard::write_secret(link.host, &text).wait();
@@ -331,24 +371,37 @@ pub fn clips(link: &Link) -> Sender<Copying> {
     });
     tx
 }
-/// The longer side of a picture that is looked at closely.
-pub const BIG: u32 = 720;
-/// Save a picture that was copied. It gets a name that says something wherever it is dragged to, in a
-/// folder of its own.
-fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
-    let shot = is_shot(from, os::keys::since_snip());
+/// Nothing is done for this long, unless a login code is to be copied: somebody wants to paste it now. Says whether to go on waiting.
+fn rests(rx: &Receiver<Copying>, all: &mut Vec<Copying>, time: Duration) -> bool {
+    let (end, puts) = (Instant::now() + time, |all: &[Copying]| all.iter().any(|c| matches!(c, Copying::Put(..))));
+    while !puts(all) {
+        match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(c) => all.push(c),
+            Err(RecvTimeoutError::Timeout) => return true,
+            Err(RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+    false
+}
+/// A screenshot of another program. It is shown at once, as it is, and packed and written down for the list only then. There may be no
+/// room for it there, but it is shown all the same.
+pub fn keep_snip(link: &Link, p: Pixels, png: Option<Vec<u8>>, at: SystemTime, source: impl FnOnce() -> Option<Source>) {
+    let picture = Arc::new(p);
+    let keeps = Shot::shown(link, picture.clone(), Snip::new(at, &picture));
+    let png = png.or_else(|| os::image::png(&picture).ok());
+    let kept = png.as_ref().and_then(|png| keep_as(&picture, png, true)).map(|k| Copied { source: source(), ..k });
+    keeps.done(link, png, kept);
+}
+/// For the list, a screenshot of our own.
+pub fn keep_shot(p: &Pixels, png: &[u8]) -> Option<Copied> {
+    keep_as(p, png, true)
+}
+/// It gets a name that says something wherever it is dragged to, in a folder of its own.
+fn keep_as(p: &Pixels, png: &[u8], shot: bool) -> Option<Copied> {
     let all = crate::pictures::ours();
     // The same picture gets the same name, so copying it twice keeps it once.
     let sum = p.bgra.as_chunks::<8>().0.iter().fold(p.w as u64 * 31 + p.h as u64, |h, c| (h.rotate_left(5) ^ u64::from_le_bytes(*c)).wrapping_mul(0x517c_c1b7_2722_0a95));
     let own = all.folder().join(format!("{sum:016x}"));
-    let made;
-    let png = match png {
-        Some(b) => b,
-        None => {
-            made = os::image::png(p).ok()?;
-            &made
-        }
-    };
     let path = match all.find(&own) {
         Some(p) => p,
         None => {
@@ -358,13 +411,7 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
             path
         }
     };
-    let k = (BIG as f32 / p.w.max(p.h) as f32).min(1.0);
-    Some(Copied {
-        source: None,
-        picture: Some(Picture { w: p.w, h: p.h, bytes: png.len() as u64, shot }),
-        small: shot.then(|| p.shrink((p.w as f32 * k) as u32, (p.h as f32 * k) as u32)),
-        kind: StashKind::Image(path.to_string_lossy().into_owned()),
-    })
+    Some(Copied { source: None, picture: Some(Picture { w: p.w, h: p.h, bytes: png.len() as u64, shot }), kind: StashKind::Image(path.to_string_lossy().into_owned()) })
 }
 
 /// For the thread that measures.
@@ -985,6 +1032,21 @@ pub fn certificate(link: &Link) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_login_code_does_not_wait_for_a_screenshot() {
+        let (tx, rx) = channel();
+        let mut all = vec![Copying::Look];
+        let step = Duration::from_millis(40);
+        let begun = Instant::now();
+        tx.send(Copying::Look).unwrap();
+        assert!(rests(&rx, &mut all, step) && begun.elapsed() >= step && all.len() == 2, "being told once more is no reason to hurry");
+        let begun = Instant::now();
+        tx.send(Copying::Put("123456".into(), true)).unwrap();
+        assert!(!rests(&rx, &mut all, Duration::from_secs(5)) && begun.elapsed() < Duration::from_secs(1));
+        assert!(matches!(all.last(), Some(Copying::Put(t, true)) if t == "123456"));
+        // It is there already, so there is no wait at all.
+        assert!(!rests(&rx, &mut all, Duration::from_secs(5)) && begun.elapsed() < Duration::from_secs(1));
+    }
     #[test]
     fn a_calendar_keeps_its_last_whole_copy() {
         let dir = std::env::temp_dir().join(format!("buttersmooth-ics-{}", std::process::id()));

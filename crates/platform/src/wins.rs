@@ -62,7 +62,8 @@ pub fn class(h: HWND) -> String {
     let n = unsafe { GetClassNameW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
-fn cloaked(h: HWND) -> bool {
+/// It is there for Windows, and nobody sees it: on another desktop, or a program that sleeps.
+pub(crate) fn cloaked(h: HWND) -> bool {
     cloak(h) != 0
 }
 /// Who hides it, if anybody does.
@@ -137,7 +138,8 @@ fn main_window(h: HWND) -> bool {
         if !GetPropW(h, w!("ITaskList_Deleted")).is_invalid() {
             return false;
         }
-        !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+        // The last one is what Windows keeps of a file dialog: without any size, and with the icon of nothing.
+        !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Shell_SystemDialogProxy")
     }
 }
 
@@ -1076,6 +1078,29 @@ mod tests {
     use super::*;
     /// Taken for the window in front when `watch` begins: a test has nothing to do with the real one.
     pub static FRONT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+    /// On a desktop of its own, where nobody sees it.
+    #[test]
+    fn what_a_file_dialog_leaves_behind_is_no_app() {
+        windows_core::link!("user32.dll" "system" fn CreateDesktopW(name: PCWSTR, device: PCWSTR, mode: *const u8, flags: u32, access: u32, security: *const u8) -> HANDLE);
+        windows_core::link!("user32.dll" "system" fn SetThreadDesktop(desk: HANDLE) -> BOOL);
+        let counts = std::thread::spawn(|| unsafe {
+            let name = HSTRING::from(format!("ButterSmoothDialog{}", std::process::id()));
+            let desk = CreateDesktopW(PCWSTR(name.as_ptr()), PCWSTR::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+            assert!(SetThreadDesktop(desk).as_bool());
+            [w!("Shell_SystemDialogProxy"), w!("ButterSmoothTestApp")].map(|class| {
+                unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+                    unsafe { DefWindowProcW(h, m, w, l) }
+                }
+                RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), lpszClassName: class, ..Default::default() });
+                let h = CreateWindowExW(WS_EX_APPWINDOW, class, w!("Open"), WS_POPUP | WS_VISIBLE, 0, 0, 0, 0, None, None, None, None).unwrap();
+                let is = main_window(h);
+                let _ = DestroyWindow(h);
+                is
+            })
+        });
+        assert_eq!(counts.join().unwrap(), [false, true]);
+    }
 
     /// A window of another program that nobody sees. For each line it is told: it moves, or its caret begins or stops to blink madly.
     fn restless() {

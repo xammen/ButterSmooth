@@ -66,6 +66,7 @@ if you speak one of them, that's probably the easiest way in, btw. at the top of
 - `@long_date`, `@month_year`, `@months` (as in a date), `@months_nominative` (on their own), `@days`, `@days_short`, `@units`.
 - `@add_…`: words that are understood when somebody adds an appointment or starts a timer, with commas between them. `@add_short` are those names of days that are also
   ordinary words, `@add_joiners` the words in front of a day or a time ("on", "at"), `@add_at` those of them that only stand before a time.
+  `@add_tonight` is the evening of today ("tonight", "heute Abend"), and `@add_for` a word like "for" where it isn't one of the joiners already.
 
 look at the result with `ButterSmooth --render settings-general out.png fr`, and at narrow places such as `quick`, `home`, `settings-bar` and `settings-ai`. the command names
 the texts that were cut.

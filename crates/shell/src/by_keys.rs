@@ -80,6 +80,7 @@ impl App {
     pub fn onto_bar(&mut self, back: bool) {
         let on = self.walking && self.shown.panel.is_none() && self.shown.menu.is_none();
         if !on {
+            self.drawing_waits();
             self.make_room();
             // Not from a window of ours that is open beside the bar either.
             self.leave_window();

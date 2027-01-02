@@ -174,6 +174,10 @@ const AGAIN_AFTER: Duration = Duration::from_secs(300);
 
 pub fn start(post: Post<Vec<Device>>) -> Sender<Cmd> {
     let (tx, rx) = channel();
+    if crate::util::testing() {
+        // The mouse of whoever sits here has nothing to do with a test, and what the bar says of its battery moves everything in it.
+        return tx;
+    }
     let own = tx.clone();
     crate::util::thread("devices", move || {
         let file = crate::util::data_dir().join("battery-told.txt");

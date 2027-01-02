@@ -7,7 +7,7 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::*;
 use windows::Win32::System::Power::*;
-use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::Shutdown::*;
 use windows::Win32::System::Threading::*;
@@ -120,8 +120,24 @@ pub fn sign_out() -> bool {
 }
 /// With `recovery`, Windows shows its recovery options before it starts again.
 pub fn restart(recovery: bool) -> bool {
-    let how = EWX_REBOOT | EWX_RESTARTAPPS;
-    leave(if recovery { how | EWX_BOOTOPTIONS } else { how })
+    leave(starts_again(recovery, reopens()))
+}
+/// "Automatically save my restartable apps and restart them when I sign back in", among the sign-in options of Windows. It is off until
+/// somebody switches it on.
+fn reopens() -> bool {
+    reg_u32(HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon", "RestartApps") == Some(1)
+}
+fn starts_again(recovery: bool, reopen: bool) -> EXIT_WINDOWS_FLAGS {
+    let none = EXIT_WINDOWS_FLAGS(0);
+    EWX_REBOOT | if reopen { EWX_RESTARTAPPS } else { none } | if recovery { EWX_BOOTOPTIONS } else { none }
+}
+fn installs(again: bool, reopen: bool) -> SHUTDOWN_FLAGS {
+    SHUTDOWN_INSTALL_UPDATES
+        | match (again, reopen) {
+            (true, true) => SHUTDOWN_RESTART | SHUTDOWN_RESTARTAPPS,
+            (true, false) => SHUTDOWN_RESTART,
+            _ => SHUTDOWN_POWEROFF,
+        }
 }
 pub fn shut_down() -> bool {
     leave(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN)
@@ -129,7 +145,7 @@ pub fn shut_down() -> bool {
 /// Install what waits, then start again or switch off.
 pub fn update(again: bool) -> bool {
     let _ = allow();
-    let how = SHUTDOWN_INSTALL_UPDATES | if again { SHUTDOWN_RESTART | SHUTDOWN_RESTARTAPPS } else { SHUTDOWN_POWEROFF };
+    let how = installs(again, reopens());
     let done = unsafe { InitiateShutdownW(PCWSTR::null(), PCWSTR::null(), 0, how, SHTDN_REASON_FLAG_PLANNED) };
     // It refuses while somebody else is signed in. The other way Windows asks about them, and updates are installed at the next start.
     done == ERROR_SUCCESS.0 || if again { restart(false) } else { shut_down() }
@@ -148,6 +164,17 @@ mod tests {
         assert_eq!([none, old, new].map(|c| (sleeps(&c), modern(&c))), [(false, false), (true, false), (true, true)]);
         assert_eq!([none, old, new, small, off].map(|c| hibernates(&c)), [false, true, false, false, false]);
         println!("this one: {:?}, with a picture: {}", can(), portrait().is_some());
+    }
+    #[test]
+    fn programs_only_come_back_if_somebody_wants_that() {
+        for recovery in [false, true] {
+            assert!(!starts_again(recovery, false).contains(EWX_RESTARTAPPS) && starts_again(recovery, true).contains(EWX_RESTARTAPPS));
+            assert_eq!([false, true].map(|r| starts_again(recovery, r).contains(EWX_BOOTOPTIONS)), [recovery; 2]);
+            assert!(starts_again(recovery, false).contains(EWX_REBOOT));
+        }
+        assert_eq!(installs(true, false), SHUTDOWN_INSTALL_UPDATES | SHUTDOWN_RESTART);
+        assert_eq!(installs(true, true), SHUTDOWN_INSTALL_UPDATES | SHUTDOWN_RESTART | SHUTDOWN_RESTARTAPPS);
+        assert_eq!([false, true].map(|r| installs(false, r)), [SHUTDOWN_INSTALL_UPDATES | SHUTDOWN_POWEROFF; 2]);
     }
     #[test]
     fn who_is_a_person() {

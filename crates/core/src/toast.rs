@@ -94,13 +94,46 @@ pub fn link(xml: &str) -> Option<String> {
     }
     attr(tag, "launch").filter(|l| is_link(l))
 }
-/// `ms-settings:…` or `https://…`, but no file and nothing that starts a program by its path.
+/// `ms-settings:…` or `https://…`, but no file and nothing that starts a program by its path. What belongs to a program that somebody has
+/// installed only opens that program. Windows and Office have addresses of their own that do more: `search-ms:` shows folders of another
+/// computer, `ms-msdt:` runs what it is told. Nobody has a whole list of those, so of theirs only the ones known to be harmless count.
+/// For all others a click brings the window of the sender, as if the notification had said nothing.
 fn is_link(s: &str) -> bool {
     let Some((scheme, _)) = s.split_once(':') else { return false };
     // One letter is a drive.
     let named = scheme.len() > 1 && scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-    named && !["file", "shell"].iter().any(|n| scheme.eq_ignore_ascii_case(n))
+    // A quote could end the argument of whoever opens it and begin another one. No address has one.
+    if !named || s.contains(|c: char| c == '"' || c.is_control()) {
+        return false;
+    }
+    let scheme = scheme.to_ascii_lowercase();
+    match scheme.strip_prefix("ms-") {
+        Some(of) => MS.contains(&of) || of.starts_with("settings-") || of.starts_with("xbl-"),
+        None => !NEVER.contains(&scheme.as_str()),
+    }
 }
+/// Those that begin with `ms-` and only show something: settings, the Store, a picture, a chat.
+const MS: [&str; 17] = [
+    "settings",
+    "windows-store",
+    "teams",
+    "outlook",
+    "todo",
+    "photos",
+    "screenclip",
+    "screensketch",
+    "clock",
+    "calendar",
+    "people",
+    "chat",
+    "phone",
+    "actioncenter",
+    "gamebar",
+    "gamingoverlay",
+    "get-started",
+];
+const NEVER: [&str; 20] =
+    ["file", "shell", "search", "search-ms", "javascript", "vbscript", "data", "about", "res", "mk", "its", "mhtml", "hcp", "jar", "blob", "view-source", "ldap", "ldaps", "telnet", "rlogin"];
 
 /// What the sender wants to hear when it is clicked. Only that program understands it, so it is for nobody else. `None`: nothing is
 /// said about it, or a click is no business of the program.
@@ -110,6 +143,34 @@ pub fn launch(xml: &str) -> Option<String> {
     let kind = attr(tag, "activationType");
     let told = tag.starts_with(char::is_whitespace) && kind.is_none_or(|k| ["foreground", "background"].iter().any(|n| k.eq_ignore_ascii_case(n)));
     attr(tag, "launch").filter(|l| told && !l.is_empty())
+}
+/// What its program is told when it is clicked.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Click {
+    /// The words it has written into the notification for that, see `launch`.
+    Tell(String),
+    /// It has said nothing about clicks, but the notification has this name. Programs made with Electron remember by it which one leads
+    /// where. To all others it means nothing.
+    Named(String),
+}
+impl Click {
+    /// As the program gets it. Electron takes the words apart at `&` and `=`.
+    pub fn words(&self) -> String {
+        match self {
+            Click::Tell(words) => words.clone(),
+            Click::Named(name) => format!("type=click&tag={name}"),
+        }
+    }
+}
+/// `tag`: the name its program has given it, if any.
+pub fn click(xml: &str, tag: &str) -> Option<Click> {
+    launch(xml).map(Click::Tell).or_else(|| {
+        let rest = &xml[xml.find("<toast")? + 6..];
+        let head = &rest[..end_of_tag(rest)?];
+        let silent = (head.is_empty() || head.starts_with(|c: char| c == '/' || c.is_whitespace())) && attr(head, "activationType").is_none();
+        // A name with one of these signs would not arrive whole, or as something else.
+        (silent && !tag.is_empty() && !tag.contains(['&', '='])).then(|| Click::Named(tag.into()))
+    })
 }
 /// The class a packaged program wants to be told by when its notification is clicked, from the manifest of the package. A package may
 /// hold several programs.
@@ -253,6 +314,64 @@ mod tests {
         }
     }
     #[test]
+    fn a_click_opens_nothing_that_runs_what_it_is_told() {
+        let to = |l: &str| link(&format!(r#"<toast activationType="protocol" launch="{}"/>"#, l.replace('&', "&amp;").replace('"', "&quot;")));
+        for l in [
+            "search-ms:query=a&crumb=location:\\\\server\\b",
+            "Search-MS:query=a",
+            "search:query=a",
+            "ms-msdt:/id PCWDiagnostic /skip force",
+            "MS-MSDT:-id PCWDiagnostic",
+            "ms-officecmd:{}",
+            "ms-appinstaller:?source=https://example.com/a.msix",
+            "ms-word:ofe|u|https://example.com/a.docm",
+            "ms-its:a.chm::/b.htm",
+            "ms-something-new:a",
+            "javascript:alert(1)",
+            "vbscript:a",
+            "data:text/html,a",
+            "about:blank",
+            "res://a.dll/b",
+            "mhtml:https://example.com",
+            "ldap://example.com",
+            "telnet://example.com",
+            // Out of its quotes and into the arguments of whoever opens it.
+            "chat://a\" --run b",
+            "https://example.com/\"a",
+            "https://example.com/\na",
+        ] {
+            assert_eq!(to(l), None, "{l}");
+        }
+        for l in [
+            "https://example.com/?a=1&b=2#c",
+            "http://example.com",
+            "mailto:ola@example.com",
+            "tel:123",
+            "ms-settings:printers",
+            "MS-Settings:windowsupdate",
+            "ms-settings-bluetooth:",
+            "ms-windows-store://pdp/?ProductId=9",
+            "ms-screenclip:edit?a=b",
+            "ms-gamingoverlay://a",
+            "ms-xbl-3d8b930f:a",
+            "msteams:/l/chat/0/0?users=a",
+            "ms-teams:a",
+            "microsoft-edge:https://example.com",
+            "windowsdefender://threat",
+            "discord://-/channels/1/2",
+            "slack://channel?team=A&id=B",
+            "spotify:track:1",
+            "steam://open/friends",
+            "tg://resolve?domain=a",
+            "whatsapp://send?phone=1",
+            "outlookcal:a",
+            "claude://code/continue?session=a",
+            "com.example.app:/a b",
+        ] {
+            assert_eq!(to(l).as_deref(), Some(l));
+        }
+    }
+    #[test]
     fn finds_what_only_the_sender_understands() {
         let to = |l: &str| Some(l.to_string());
         assert_eq!(launch(r#"<toast launch="chat=7&amp;at=&quot;a b&quot;"><visual/></toast>"#), to("chat=7&at=\"a b\""));
@@ -271,6 +390,30 @@ mod tests {
         ] {
             assert_eq!(launch(x), None, "{x}");
         }
+    }
+    #[test]
+    fn a_name_will_do_when_nothing_is_said_about_clicks() {
+        let (named, told) = (|t: &str| Some(Click::Named(t.into())), |t: &str| Some(Click::Tell(t.into())));
+        assert_eq!(click("<toast><visual/></toast>", "7c1e-4b"), named("7c1e-4b"));
+        assert_eq!(click(r#"<toast launch=""/>"#, "a"), named("a"));
+        assert_eq!(click("<toast scenario='reminder'/>", "a"), named("a"));
+        assert_eq!(click(r#"<toast launch="chat=7"/>"#, "a"), told("chat=7"), "its own words come first");
+        for (xml, tag) in [
+            ("<toast/>", ""),
+            // These would arrive as something else than a name.
+            ("<toast/>", "a&type=reply"),
+            ("<toast/>", "a=b"),
+            ("", "a"),
+            ("<toasts/>", "a"),
+            // It does say something about clicks.
+            (r#"<toast activationType="protocol" launch="calc.exe"/>"#, "a"),
+            (r#"<toast activationType="protocol" launch="https://example.com"/>"#, "a"),
+            (r#"<toast activationType="system"/>"#, "a"),
+        ] {
+            assert_eq!(click(xml, tag), None, "{xml} {tag}");
+        }
+        assert_eq!(Click::Named("n#https://a.b#07".into()).words(), "type=click&tag=n#https://a.b#07");
+        assert_eq!(Click::Tell("a=b".into()).words(), "a=b");
     }
     #[test]
     fn finds_who_is_told_in_a_package() {

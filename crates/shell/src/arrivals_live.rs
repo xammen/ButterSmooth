@@ -791,7 +791,7 @@ impl Film {
 fn ground(st: &State, gfx: &smooth_compose::Gfx, photo: &smooth_compose::Bitmap, dropped: bool) -> Vec<u8> {
     use smooth_core::color::rgb;
     use smooth_core::rect;
-    let ctx = crate::ui::Ctx { docked: false, apps: 0, monitor: 1, w: SHOT.0, h: SHOT.1, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+    let ctx = crate::ui::Ctx { docked: false, apps: 0, monitor: 1, w: SHOT.0, h: SHOT.1, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
     let ground = |p: &mut smooth_compose::Painter| {
         let dark = st.pal.dark;
         let ui = crate::ui::Ui::new(p, st, ctx);

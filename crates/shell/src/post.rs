@@ -16,6 +16,7 @@ use smooth_core::i18n::tr;
 use smooth_core::kinds::Kind;
 use smooth_core::letter::{Head, Letter};
 use smooth_core::mail::{self, Action, Order, Place};
+use smooth_core::pass::{Deed, Pass};
 use smooth_core::stash::StashKind;
 use smooth_platform::mail::Status;
 use smooth_platform::{clipboard, util};
@@ -90,6 +91,9 @@ pub enum Post {
     Copy(String),
     /// The code of a mail in the list, without opening it.
     Take(String, u32),
+    /// Open the one link the mail on show was sent for, or one in the list.
+    Follow,
+    Lead(String, u32),
     /// Ask all mailboxes for what there is now.
     Refresh,
     /// Yes or no to having the mail on the bar.
@@ -112,6 +116,9 @@ pub struct Shelf {
     pub spam: Spam,
     /// What is known about codes in them. A message that was not looked into is not in here.
     codes: BTreeMap<u32, Option<String>>,
+    /// The one link some of them were sent for, until it was opened or has run out, and which of them were opened.
+    ways: BTreeMap<u32, Pass>,
+    led: BTreeSet<u32>,
     /// Those that are being looked into.
     looking: BTreeSet<u32>,
     /// When it was known for certain that this is all.
@@ -158,7 +165,7 @@ pub struct Open {
     pub junk: bool,
     pub letter: Option<Letter>,
     pub failed: bool,
-    /// Its code was copied.
+    /// Its code was copied, or its link opened.
     pub copied: bool,
 }
 /// Put away, but the mailbox does not know yet.
@@ -209,6 +216,8 @@ pub struct Postbox {
     pub apart: bool,
     /// The one in the list whose code was just copied.
     pub taken_code: Option<(String, u32)>,
+    /// The one whose link was just opened, and what its button said.
+    pub taken_way: Option<(String, u32, Deed)>,
     /// The boxes that were asked for news and have not answered yet, and since when that goes on.
     asking: BTreeSet<String>,
     pub since: Option<Instant>,
@@ -249,9 +258,9 @@ impl Postbox {
         self.list(|b| &b.heads, |u, h| !self.away.iter().any(|(a, i)| *i == h.uid && a == u) && !self.waits(u, h))
     }
     /// The server is just saying what sort of mail this is. That takes the blink of an eye, and until then it stands nowhere: it would
-    /// go to another list at once. One with a code nobody keeps waiting.
+    /// go to another list at once. One with a code or a link to sign in nobody keeps waiting.
     fn waits(&self, user: &str, h: &Head) -> bool {
-        self.rules.sort && h.waits && self.code(user, h.uid).is_none()
+        self.rules.sort && h.waits && self.code(user, h.uid).is_none() && self.way(user, h.uid).is_none()
     }
     /// Somebody has said that this address belongs to the main ones.
     pub fn always_main(&self, address: &str) -> bool {
@@ -260,7 +269,7 @@ impl Postbox {
     }
     /// Among which this one stands. With a code that somebody may be waiting for it is always a main one.
     pub fn kind_of(&self, user: &str, h: &Head) -> Kind {
-        let awaited = || self.code(user, h.uid).is_some() && worth(h.at, self.now.unwrap_or_else(util::now)) != Worth::Nothing;
+        let awaited = || (self.code(user, h.uid).is_some() || self.way(user, h.uid).is_some()) && worth(h.at, self.now.unwrap_or_else(util::now)) != Worth::Nothing;
         match h.kind {
             Kind::Junk => Kind::Junk,
             _ if !self.rules.sort => Kind::Main,
@@ -350,11 +359,36 @@ impl Postbox {
         let worth = worth(h.at, now);
         self.code(user, h.uid).filter(|_| worth != Worth::Nothing).map(|c| (c, worth))
     }
+    /// The one link this message was sent for, if it is known to have one and nobody has opened it yet.
+    pub fn way(&self, user: &str, uid: u32) -> Option<&Pass> {
+        self.boxes.get(user)?.ways.get(&uid)
+    }
+    /// Its link was opened already.
+    pub fn was_led(&self, user: &str, uid: u32) -> bool {
+        self.boxes.get(user).is_some_and(|b| b.led.contains(&uid))
+    }
     /// It is known what there is in this message.
-    pub fn found(&mut self, user: &str, uid: u32, code: Option<String>) {
+    pub fn found(&mut self, user: &str, uid: u32, code: Option<String>, pass: Option<Pass>) {
         if let Some(b) = self.boxes.get_mut(user) {
             b.looking.remove(&uid);
             b.codes.insert(uid, code);
+        }
+        self.led(user, uid, pass);
+    }
+    /// A link is offered once, and the newest message that says nothing about one has none.
+    pub fn led(&mut self, user: &str, uid: u32, pass: Option<Pass>) {
+        if let Some(b) = self.boxes.get_mut(user) {
+            match pass.filter(|_| !b.led.contains(&uid)) {
+                Some(p) => drop(b.ways.insert(uid, p)),
+                None => drop(b.ways.remove(&uid)),
+            }
+        }
+    }
+    /// Links nobody will want any more are not kept.
+    fn forget_ways(&mut self, now: i64) {
+        for b in self.boxes.values_mut().filter(|b| !b.ways.is_empty()) {
+            let heads = &b.heads;
+            b.ways.retain(|uid, _| heads.iter().any(|h| h.uid == *uid && worth(h.at, now) != Worth::Nothing));
         }
     }
     /// The messages that may hold a code somebody still wants, and that nobody has looked into yet: the last ones of each box.
@@ -462,6 +496,8 @@ impl Postbox {
                     heads.extend(b.heads.drain(..).filter(|h| h.uid < b.first && keep.contains(&h.uid)));
                 }
                 b.codes.retain(|uid, _| !other && heads.iter().any(|h| h.uid == *uid));
+                b.ways.retain(|uid, _| !other && heads.iter().any(|h| h.uid == *uid));
+                b.led.retain(|_| !other);
                 b.looking.retain(|uid| !other && heads.iter().any(|h| h.uid == *uid));
                 (b.series, b.heads, b.known) = (series, heads, true);
                 if other {
@@ -547,9 +583,9 @@ impl Postbox {
             Action::Seen(uid, on) => self.seen(user, uid, on),
             Action::Gone(uid) | Action::Done(Order::Move(uid, _)) => self.gone(user, uid),
             Action::Fresh => b.at = Some(util::now()),
-            Action::Glanced(uid, code) => self.found(user, uid, code),
+            Action::Glanced(uid, code, pass) => self.found(user, uid, code, pass),
             Action::Letter(uid, l) => {
-                self.found(user, uid, l.code.clone());
+                self.found(user, uid, l.code.clone(), l.pass.clone());
                 if let Some(o) = self.open.as_mut().filter(|o| !o.junk && o.uid == uid && o.user == user) {
                     (o.letter, o.failed) = (Some(l), false);
                 }
@@ -606,6 +642,7 @@ impl App {
                 | Action::Failed(Order::Glance(_) | Order::Open(_))
         ) || matches!(&a, Action::Done(o) | Action::Failed(o) if o.away());
         self.st.post.hear(user, a);
+        self.st.post.forget_ways(util::now());
         if self.in_post() || !quiet && self.st.anywhere(Island::Mail) {
             self.dirty |= topic::VIEW;
         }
@@ -635,6 +672,17 @@ impl App {
             let series = self.st.post.series(&user, false);
             self.order(&user, series, Order::Glance(uid));
         }
+    }
+    /// The link of this mail was opened: the list says so for a moment, and then has nothing to offer there.
+    pub fn way_used(&mut self, user: &str, uid: u32) {
+        let post = &mut self.st.post;
+        let Some(b) = post.boxes.get_mut(user) else { return };
+        b.led.insert(uid);
+        if let Some(p) = b.ways.remove(&uid) {
+            post.taken_way = Some((user.into(), uid, p.deed));
+            self.later(Tick::Taken, TAKEN.as_millis() as u64);
+        }
+        self.dirty |= topic::VIEW;
     }
     /// This code was copied, wherever it stood: every place that shows it says so.
     pub fn code_copied(&mut self, digits: &str) {
@@ -960,6 +1008,17 @@ impl App {
                     self.st.post.taken_code = Some((user, uid));
                     crate::uia::announce(self, tr("Copied"));
                 }
+            }
+            Post::Follow => {
+                let Some(o) = self.st.post.open.as_mut().filter(|o| !o.junk) else { return };
+                let Some(pass) = o.letter.as_ref().and_then(|l| l.pass.clone()) else { return };
+                o.copied = true;
+                let (user, uid) = (o.user.clone(), o.uid);
+                self.open_way(&pass, &user, uid);
+            }
+            Post::Lead(user, uid) => {
+                let Some(pass) = self.st.post.way(&user, uid).cloned() else { return };
+                self.open_way(&pass, &user, uid);
             }
             Post::Refresh => self.post_refresh(),
             Post::OnBar(yes) => self.set(|c| {
@@ -1615,7 +1674,81 @@ mod tests {
         assert!(!a.st.stash.items.iter().any(|i| matches!(&i.kind, StashKind::Text(t) if t.contains("482913"))));
         until(&mut a, "copied is over", &|a| a.st.post.taken_code.is_none());
 
+        // A mail that was sent for one link: offered in the same place, opened by a click and by nothing else, and then over.
+        static LED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+        a.browse = |url| LED.lock().unwrap().push(url);
+        let led = || LED.lock().unwrap().len();
+        a.close(false);
+        let mail = |n: u32, subject: &str, words: &str| {
+            let html = format!("Content-Type: text/html; charset=utf-8\r\n\r\n<div style=\"font-size:0px\"><p style=\"font-size:16px\">{words}</p><a href=\"https://app.acme.example/in?token=eyJhbGciOiJIUzI1NiJ{n}\" style=\"font-size:15px\">Sign in now</a></div>\r\n");
+            server.lock().unwrap().put("Acme <no-reply@acme.example>", subject, &at, false, &html)
+        };
+        let uid = mail(1, "Sign in to Acme", "This link expires in 10 minutes.");
+        until(&mut a, "a link by mail", &|a| a.st.code.as_ref().is_some_and(|c| c.way.as_ref().is_some_and(|w| w.uid == uid)));
+        // Both mailboxes are the same one here, so both tell of it.
+        until(&mut a, "the other one knows it too", &|a| [user, two].iter().all(|u| a.st.post.way(u, uid).is_some()));
+        a.run_for(300);
+        assert!(a.st.code_by_mail(a.st.monitor) && a.st.code.as_ref().is_some_and(|c| c.from == "Acme" && !c.copied) && led() == 0);
+        // Somebody records the screen: it is not there, and then it is again.
+        a.st.in_use.screen.push(Default::default());
+        assert!(!a.st.code_by_mail(a.st.monitor) && a.st.offer().is_none());
+        a.st.in_use.screen.clear();
+        let offer = a.st.code.as_ref().and_then(|c| c.way.as_ref()).map(|w| w.user.clone()).unwrap();
+        a.act(Act::Follow, a.keyboard());
+        a.act(Act::Follow, a.keyboard());
+        assert_eq!(*LED.lock().unwrap(), ["https://app.acme.example/in?token=eyJhbGciOiJIUzI1NiJ1"]);
+        assert!(a.st.code.as_ref().is_some_and(|c| c.copied) && a.st.post.way(&offer, uid).is_none());
+        until(&mut a, "opened is over", &|a| a.st.code.is_none());
+        // Looked into again, it has nothing to offer.
+        a.st.post.boxes.get_mut(&offer).unwrap().codes.remove(&uid);
+        click(&mut a);
+        until(&mut a, "looked into once more", &|a| a.st.post.boxes[&offer].codes.contains_key(&uid));
+        assert!(a.st.post.way(&offer, uid).is_none() && a.st.code.is_none());
+        // Another one, from the list, without the mail being opened or marked.
+        let uid = mail(2, "Your magic link", "It expires in 10 minutes.");
+        until(&mut a, "another link", &|a| a.st.post.way(user, uid).is_some());
+        act(&mut a, Post::Lead(user.into(), uid));
+        assert_eq!((led(), a.st.post.taken_way.as_ref().map(|t| t.1)), (2, Some(uid)));
+        assert!(a.st.post.open.is_none() && server.lock().unwrap().folders[0].2.iter().any(|m| m.uid == uid && !m.seen));
+        until(&mut a, "nothing is left in the row", &|a| a.st.post.taken_way.is_none());
+        // And from the mail itself.
+        let uid = mail(3, "Sign in to Acme", "This link expires in 10 minutes.");
+        until(&mut a, "a third one", &|a| a.st.post.head(user, uid).is_some());
+        act(&mut a, Post::Read(user.into(), uid));
+        until(&mut a, "the mail with the link", &|a| a.st.post.open.as_ref().is_some_and(|o| o.letter.as_ref().is_some_and(|l| l.pass.is_some())));
+        act(&mut a, Post::Follow);
+        assert!(led() == 3 && a.st.post.open.as_ref().is_some_and(|o| o.copied) && a.st.post.was_led(user, uid));
+        // A code that nobody has copied stays where it is, and what frightens is no offer.
+        act(&mut a, Post::Back);
+        a.st.code = None;
+        let uid = server.lock().unwrap().put("Acme <no-reply@acme.example>", "Your login code is 771204", &at, false, "\r\nHello\r\n");
+        until(&mut a, "a code again", &|a| a.st.code.as_ref().is_some_and(|c| c.digits == "771204"));
+        let next = mail(4, "Sign in to Acme", "This link expires in 10 minutes.");
+        until(&mut a, "a link beside it", &|a| a.st.post.way(user, next).is_some());
+        assert!(next > uid && a.st.code.as_ref().is_some_and(|c| c.digits == "771204"));
+        a.st.code = None;
+        let bad = mail(5, "New sign-in to your account", "If this was not you, review your activity.");
+        until(&mut a, "one without an offer", &|a| [user, two].iter().all(|u| a.st.post.head(u, bad).is_some()));
+        a.run_for(300);
+        assert!(a.st.code.is_none() && a.st.post.way(user, bad).is_none() && led() == 3);
+
         // Asking for news: however often it is clicked, each mailbox is asked once, and it ends by itself.
+        // One that takes the place of another just before the click is not what the hand was on its way to.
+        let first = mail(6, "Sign in to Acme", "This link expires in 10 minutes.");
+        let shows = |a: &App, uid: u32| a.st.code.as_ref().is_some_and(|c| c.way.as_ref().is_some_and(|w| w.uid == uid));
+        until(&mut a, "a link alone", &|a| shows(a, first));
+        let second = mail(7, "Sign in to Acme", "This link expires in 10 minutes.");
+        until(&mut a, "another in its place", &|a| shows(a, second));
+        a.act(Act::Follow, a.keyboard());
+        a.act(Act::CopyCode, a.keyboard());
+        assert!(led() == 3 && a.st.code.as_ref().is_some_and(|c| !c.copied));
+        a.run_for(800);
+        a.act(Act::Follow, a.keyboard());
+        assert!(led() == 4 && a.st.code.as_ref().is_some_and(|c| c.copied));
+        a.st.code = None;
+
+        // Without codes nobody asks for one besides, or those questions would be counted as well.
+        a.st.cfg.alerts.codes = false;
         server.lock().unwrap().slow = Duration::from_millis(150);
         let asked = |from: usize| server.lock().unwrap().said[from..].iter().filter(|s| *s == "NOOP").count();
         let was = server.lock().unwrap().said.len();
@@ -1626,6 +1759,7 @@ mod tests {
         assert!(a.st.post.since.is_some());
         until(&mut a, "up to date", &|a| a.st.post.since.is_none());
         assert_eq!((asked(was), a.st.post.failed), (2, None));
+        a.st.cfg.alerts.codes = true;
         // They say nothing more, and nobody waits for that for ever.
         server.lock().unwrap().slow = Duration::from_secs(4);
         act(&mut a, Post::Refresh);
@@ -1647,7 +1781,7 @@ mod tests {
         crate::disk::finish();
         let mut kept = ["config.toml", "stash.json", "log.txt"].map(|f| std::fs::read_to_string(file(f)).unwrap_or_default());
         kept[1] += &format!("{:?}", crate::sealed::load().items);
-        assert!(kept.iter().all(|f| !f.contains("482913")));
+        assert!(kept.iter().all(|f| !f.contains("482913") && !f.contains("eyJhbG") && !f.contains("acme.example")));
         assert!(!kept[2].contains("Perso") && !kept[2].contains("Travail") && !kept[2].contains("camille"));
         // The one that is looked at goes: the other is there again, and no filter is left.
         a.act(Act::Open(What::Mail), a.keyboard());
@@ -1717,7 +1851,7 @@ mod tests {
         assert_eq!(list(&p), [4, 2]);
         // A code somebody may be waiting for stands with the main ones, for as long as that.
         (p.now, p.kind) = (Some(460), Kind::Main);
-        p.found(A, 4, Some("482913".into()));
+        p.found(A, 4, Some("482913".into()), None);
         assert_eq!((list(&p), p.count()), (vec![4, 1], 2));
         p.now = Some(400 + 86_400);
         assert_eq!(list(&p), [1]);
@@ -1794,7 +1928,7 @@ mod tests {
         assert_eq!((p.count(), p.new_of(Kind::Updates)), (0, 1));
         // Nobody waits for a code because of this.
         p.hear(A, new(2));
-        p.found(A, 2, Some("482913".into()));
+        p.found(A, 2, Some("482913".into()), None);
         assert_eq!(p.count(), 1);
         // The line breaks before it was said: what it says of itself has to do.
         p.hear(A, new(3));
@@ -2053,9 +2187,9 @@ mod tests {
         p.hear(b, Action::List(9, vec![head(3, now - 30, false)]));
         // The old one is never asked for. The same number in another box is another mail.
         assert_eq!(unknown(&p, now), "a3 a2 b3");
-        p.hear(a, Action::Glanced(3, Some("482913".into())));
-        p.hear(a, Action::Glanced(2, Some("70418265".into())));
-        p.hear(b, Action::Glanced(3, None));
+        p.hear(a, Action::Glanced(3, Some("482913".into()), None));
+        p.hear(a, Action::Glanced(2, Some("70418265".into()), None));
+        p.hear(b, Action::Glanced(3, None, None));
         assert_eq!(unknown(&p, now), "");
         let offered = |p: &Postbox, uid, ago| p.offered(a, &head(uid, now - ago, false), now).map(|(c, w)| (c.to_string(), w));
         assert_eq!(offered(&p, 3, 60), Some(("482913".into(), Worth::Now)));
@@ -2067,7 +2201,7 @@ mod tests {
         // One that comes in was looked through on the way, so the mailbox is not asked again.
         p.hear(a, Action::New(head(4, now, false)));
         assert_eq!((unknown(&p, now), p.code(a, 4)), (String::new(), None));
-        p.found(a, 4, Some("1234".into()));
+        p.found(a, 4, Some("1234".into()), None);
         assert_eq!(p.code(a, 4), Some("1234"));
         // What is gone takes its code along, and after the numbers have changed there are none.
         p.hear(a, Action::List(7, vec![head(3, now - 60, false)]));
@@ -2088,7 +2222,7 @@ mod tests {
         p.lost("a@x.fr");
         assert_eq!(p.unknown(now).len(), GLANCES);
         // Known ones do not make room for older ones.
-        (31..=40).for_each(|uid| p.found("a@x.fr", uid, None));
+        (31..=40).for_each(|uid| p.found("a@x.fr", uid, None, None));
         assert!(p.unknown(now).is_empty());
     }
     #[test]

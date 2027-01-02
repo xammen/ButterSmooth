@@ -129,7 +129,7 @@ fn nothing_holds_up_what_moves() {
     let (audio, _heard) = std::sync::mpsc::channel();
     a.to.audio = audio;
     let [mut opens, mut again, mut closes, mut turns, mut types, mut days] = ["a panel opens", "and once more", "it closes", "a page is turned", "a key is hit", "in the calendar"].map(Kind::new);
-    let places = PLACES.iter().filter(|p| !["themes", "arranging", "screens", "covers", "typing", "menu", "shot"].contains(p) && !p.starts_with("settings"));
+    let places = PLACES.iter().filter(|p| !["themes", "arranging", "screens", "covers", "typing", "menu"].contains(p) && !p.starts_with("settings"));
     for name in places {
         let was = a.st.cfg.clone();
         let track = a.st.track.clone();

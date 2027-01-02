@@ -48,7 +48,16 @@ impl App {
     /// Ctrl+V in a field.
     pub fn paste_in(&mut self, f: Field) {
         let read = if f.secret() { clipboard::paste_password } else { clipboard::read_text };
-        self.ask_clipboard(read, move |a, t| a.pasted(f, t));
+        self.paste_with(f, read);
+    }
+    pub fn paste_with(&mut self, f: Field, read: impl FnOnce(isize) -> Option<String> + Send + 'static) {
+        // Every caption on a picture is written in the same field.
+        let which = (f == Field::Caption).then(|| self.caption());
+        self.ask_clipboard(read, move |a, t| {
+            if which.is_none_or(|n| n == a.caption()) {
+                a.pasted(f, t);
+            }
+        });
     }
     /// Whoever has gone somewhere else in the meantime does not want it there any more.
     pub fn pasted(&mut self, f: Field, text: Option<String>) {

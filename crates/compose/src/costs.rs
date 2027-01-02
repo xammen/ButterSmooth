@@ -148,3 +148,84 @@ fn what_each_thing_costs() -> Result<()> {
     }
     Ok(())
 }
+
+/// Whether a spring that has come to rest still wakes this thread, as an open pull request to Smooth (#2123) has seen on Windows 10. In
+/// windows that show nothing: none at all, one beside the screens, and one of a few empty pixels on it.
+/// `cargo test -p smooth-compose what_a_spring_at_rest_costs -- --ignored --nocapture`
+#[test]
+#[ignore = "needs a desktop; measures"]
+fn what_a_spring_at_rest_costs() -> Result<()> {
+    use crate::glass::{drive, go, put};
+    use smooth_motion::{Animated, Spring};
+    use windows::Win32::Graphics::Gdi::*;
+    unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
+        let gfx = Gfx::new()?;
+        let c = &gfx.compositor;
+        let dc = GetDC(None);
+        println!("the screen has {} pictures a second", GetDeviceCaps(Some(dc), VREFRESH));
+        ReleaseDC(None, dc);
+        let per = per_ms();
+        // How often the thread is woken, how many messages that is, and how long the process works, each for a second.
+        let look = |what: &str, time: u64| {
+            let (begun, was, mut woke, mut heard) = (Instant::now(), cycles(), 0u32, 0u32);
+            let time = Duration::from_millis(time);
+            while let Some(left) = time.checked_sub(begun.elapsed()).filter(|l| l.as_millis() > 0) {
+                if MsgWaitForMultipleObjectsEx(None, left.as_millis() as u32, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_TIMEOUT {
+                    break;
+                }
+                woke += 1;
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    heard += 1;
+                    DispatchMessageW(&m);
+                }
+            }
+            let s = begun.elapsed().as_secs_f64();
+            println!("  {what:<34} woken {:>6.1}, messages {:>6.1}, {:>6.2} ms of work, each second", woke as f64 / s, heard as f64 / s, (cycles() - was) / per / s);
+        };
+        let on = Spring::new(18.0, 0.9);
+        for (place, at) in [("no window", None), ("a window beside the screens", Some((-30000, 400))), ("a window on the screen", Some((0, 8)))] {
+            println!("{place}");
+            let v = c.CreateSpriteVisual()?;
+            let _shown = match at {
+                Some((x, size)) => {
+                    let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+                    let h = CreateWindowExW(ex, w!("STATIC"), w!(""), WS_POPUP, x, 0, size, size, None, None, None, None)?;
+                    let _ = ShowWindow(h, SW_SHOWNA);
+                    let t = c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(h, false)?;
+                    let root = c.CreateContainerVisual()?;
+                    t.SetRoot(&root)?;
+                    v.SetSize(Vector2 { X: 4.0, Y: 4.0 })?;
+                    root.Children()?.InsertAtTop(&v)?;
+                    Some((t, h))
+                }
+                None => None,
+            };
+            look("before", 1000);
+            go(&v, h!("Offset.X"), Some(0.0), 60.0, Some(on), Duration::ZERO)?;
+            look("a spring moves", 400);
+            look("(it comes to rest)", 1600);
+            look("one spring at rest", 1500);
+            put(&v, h!("Offset.X"), 60.0)?;
+            look("(put)", 200);
+            look("after put", 1000);
+            let props = c.CreatePropertySet()?;
+            let names = [h!("a"), h!("b"), h!("c"), h!("d"), h!("e"), h!("f"), h!("g"), h!("h")];
+            for n in names {
+                props.InsertScalar(n, 0.0)?;
+                drive(c, &props, n, &mut Animated::new(0.0), 60.0, Some(on), Instant::now())?;
+            }
+            look("(eight more move)", 2000);
+            look("eight springs at rest", 1500);
+            names.iter().try_for_each(|n| props.StopAnimation(n))?;
+            look("(stopped)", 200);
+            look("after they were stopped", 1000);
+            if let Some((_, h)) = _shown {
+                let _ = DestroyWindow(h);
+            }
+        }
+    }
+    Ok(())
+}

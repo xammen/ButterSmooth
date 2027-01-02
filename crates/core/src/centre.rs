@@ -11,8 +11,6 @@ pub enum Thing {
     Code,
     /// A message that has just come.
     Message,
-    /// A screenshot to drag somewhere.
-    Shot,
     Timer,
     /// What is about to begin.
     Event,
@@ -147,14 +145,14 @@ mod tests {
         // Somebody is about to click it.
         assert_eq!(chips(&[Event, Timer, Message, Code], Some(Timer)), [Code, Timer]);
         assert_eq!(chips(&[Timer, Code], Some(Timer)), [Code, Timer]);
-        assert_eq!(chips(&[Timer, Code], Some(Shot)), [Code, Timer], "it is over");
+        assert_eq!(chips(&[Timer, Code], Some(Agents)), [Code, Timer], "it is over");
         assert_eq!(chips(&[Event, Message, Code], Some(Event)), [Code, Event]);
     }
     #[test]
     fn a_timer_that_runs_can_always_be_seen() {
         for held in [None, Some(Message), Some(Code), Some(Timer), Some(Agents)] {
             for room in [Room::Full, Room::Short, Room::One] {
-                let v = chips(&[Agents, Event, Timer, Shot, Message, Code], held, room);
+                let v = chips(&[Agents, Event, Timer, Message, Code], held, room);
                 assert!(v.contains(&Timer) && v.len() == 2, "{held:?} {room:?}: {v:?}");
                 assert!(held.is_none_or(|h| v.contains(&h)));
             }

@@ -423,7 +423,9 @@ fn what_goes_on() {
     // The apps have the same colours on both sides, so these are enough.
     let row = [("a0", color(0)), ("a7", color(7)), ("cover", rgb(0xc84060))];
     let timer = |st: &mut State| st.timer = Some(Timer::new(1500, Duration::from_secs(1112), true, st.now));
-    let code = |st: &mut State| st.code = Some(Code { digits: "482913".into(), from: "GitHub".into(), copied: false, by_itself: false, until: Instant::now() + Duration::from_secs(60), mail: false });
+    let code = |st: &mut State| {
+        st.code = Some(Code { digits: "482913".into(), from: "GitHub".into(), copied: false, by_itself: false, until: Instant::now() + Duration::from_secs(60), mail: false, way: None })
+    };
     let message = |st: &mut State| {
         let note = st.notes[0].clone();
         st.seen.remove(&note.id);
@@ -631,11 +633,18 @@ fn a_mail() {
             ms,
             topic::VIEW | topic::PILL,
             Box::new(move |st: &mut State| {
-                st.code = copied.map(|copied| Code { digits: "482913".into(), from: "Mail".into(), copied, by_itself: false, until: Instant::now() + Duration::from_secs(60), mail: true });
+                st.code = copied.map(|copied| Code { digits: "482913".into(), from: "Mail".into(), copied, by_itself: false, until: Instant::now() + Duration::from_secs(60), mail: true, way: None });
             }),
         )
     };
+    let link = |ms: u64, opened: Option<bool>| -> Cue {
+        let way = crate::render::sample_link(false, false);
+        (ms, topic::VIEW | topic::PILL, Box::new(move |st: &mut State| st.code = opened.map(|copied| Code { copied, until: Instant::now() + Duration::from_secs(60), ..way.clone() })))
+    };
     for size in ["compact", "wide"] {
+        let film = Set::new(bar(size)).unwrap().play(&[link(30, Some(false)), link(900, Some(true)), link(1300, None)]).unwrap();
+        one_movement(&format!("a link by mail, {size}"), &film, &row);
+        assert_eq!(film[0].edges(), film.last().unwrap().edges(), "the bar is as before");
         let film = Set::new(bar(size)).unwrap().play(&[mail(30, 900, "Marie-Christine de La Rochefoucauld", "Compte rendu de la réunion")]).unwrap();
         one_movement(&format!("a mail comes, {size}"), &film, &row);
         let film = Set::new(bar(size)).unwrap().play(&[code(30, Some(false)), code(900, Some(true)), code(1300, None)]).unwrap();
@@ -654,6 +663,38 @@ fn a_mail() {
         ])
         .unwrap();
     raw("mail-widget", &s, &film);
+    drop(s);
+    let mut s = Set::close(bar("wide"), 1.5).unwrap();
+    // It comes, the pointer rests on it, a click, and it goes.
+    let (motion, shown) = (s.motion, Shown::default());
+    let mut film = vec![];
+    s.o.refresh(&s.st, motion, &shown, topic::ALL).unwrap();
+    s.roll(1000, &mut film).unwrap();
+    film.drain(..film.len().saturating_sub(1));
+    let point = |s: &mut Set, on: bool| {
+        let slot = Slot::Bar(Island::Mail);
+        let chip = s.o.surface(slot).unwrap().page.out.spots.iter().position(|s| s.chip.is_some()).filter(|_| on);
+        s.o.with(&s.st, motion, slot, |cx, f| f.page.hover(cx, chip.map(Place::Chrome))).unwrap().unwrap();
+    };
+    for (cue, at) in [
+        (mail(400, 902, "Acme", "Connexion à Acme"), None),
+        (link(60, Some(false)), None),
+        (link(1500, Some(false)), Some(true)),
+        (link(1100, Some(true)), None),
+        (link(1400, Some(true)), Some(false)),
+        (link(400, None), None),
+    ] {
+        s.roll(cue.0, &mut film).unwrap();
+        cue.2(&mut s.st);
+        s.o.refresh(&s.st, motion, &shown, cue.1).unwrap();
+        if let Some(on) = at {
+            point(&mut s, on);
+        }
+    }
+    s.roll(900, &mut film).unwrap();
+    let t = film.get(1).map_or(0.0, |f| f.ms);
+    film.iter_mut().for_each(|f| f.ms -= t);
+    raw("mail-link", &s, &film);
 }
 /// A bar with a call in it, whose panel can be opened.
 fn calling(islands: bool) -> State {
@@ -2274,7 +2315,7 @@ fn shadows() {
                 g.show().unwrap();
                 if let Some(what) = what {
                     let l = gfx.layer().unwrap();
-                    let ctx = Ctx { docked: false, apps: 9, monitor: 1, w: 1400.0, h: 800.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+                    let ctx = Ctx { docked: false, apps: 9, monitor: 1, w: 1400.0, h: 800.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
                     l.paint(r.w, r.h, k, |p| drop(crate::render::view(p, &st, ctx, &what, p.area()))).unwrap();
                     l.visual.SetOffset(Vector3 { X: at.x, Y: at.y, Z: 0.0 }).unwrap();
                     g.content.Children().unwrap().InsertAtTop(&l.visual).unwrap();

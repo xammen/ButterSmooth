@@ -114,6 +114,8 @@ pub fn sample(st: &mut State, who: &str, l: Loud) -> Option<()> {
     let t = st.track.as_mut()?;
     let app = match who {
         "own" => "Tidal.exe",
+        // A program nobody knows.
+        "any" => "Player.exe",
         "browser" | "tab" => "Chrome",
         _ => "Spotify.exe",
     };

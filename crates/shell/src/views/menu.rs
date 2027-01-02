@@ -87,6 +87,7 @@ pub(super) fn island_glyph(i: Island) -> char {
         Island::Mail => g::MAIL,
         Island::Trumpet => g::SPEAKER,
         Island::Keyboard => g::KEYBOARD,
+        Island::Toolbox => g::TOOLBOX,
         Island::Tools => g::EDIT,
         Island::Parcel => g::FILE,
     }
@@ -588,12 +589,17 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                         v.push(i(g::HIDE, tr("Hide it like a password"), Act::StashSecret(x.id, true)));
                     }
                 }
-                StashKind::Image(p) => v.extend([
-                    i(g::WINDOW, tr("Open"), Act::Url(p.clone())),
-                    i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())),
-                    i(g::TEXT, tr("Copy the text"), Act::StashRead(x.id)),
-                    i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone())),
-                ]),
+                StashKind::Image(p) => {
+                    if let Some((_, id)) = st.shoot.drafts.iter().find(|d| d.0 == *p) {
+                        v.push(i(g::EDIT, tr("Go on drawing"), Act::Shoot(crate::shoot::Shooting::Resume(*id))));
+                    }
+                    v.extend([
+                        i(g::WINDOW, tr("Open"), Act::Url(p.clone())),
+                        i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())),
+                        i(g::TEXT, tr("Copy the text"), Act::StashRead(x.id)),
+                        i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone())),
+                    ])
+                }
                 _ => {}
             }
             if v.last().is_some_and(|l| l.is_some()) {
@@ -762,7 +768,7 @@ mod tests {
         let tasks = made.sections.last_mut().unwrap();
         tasks.1[0] = Rc::new(Jump { title: task.into(), icon: None, go: Go::Link(Default::default()) });
         st.jumps = Some(made);
-        let ctx = Ctx { docked: false, apps: 9, monitor: 1, w: 1400.0, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+        let ctx = Ctx { docked: false, apps: 9, monitor: 1, w: 1400.0, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         let rows = rows(&st, ctx, &Menu::App("Notes".into()));
         assert!(rows.iter().map(Row::high).sum::<f32>() < h, "it does not fit");
         // Another app has nothing of this.
@@ -821,7 +827,7 @@ mod tests {
         let mut st = crate::render::demo(true, None, None);
         st.can = smooth_platform::util::session::Can { sleep: true, hibernate: true, update: true, ..Default::default() };
         let of = |st: &State, h: f32| {
-            let ctx = Ctx { docked: false, apps: 9, monitor: 1, w: 1400.0, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+            let ctx = Ctx { docked: false, apps: 9, monitor: 1, w: 1400.0, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
             let v = rows(st, ctx, &Menu::Tools);
             assert!(v.iter().map(Row::high).sum::<f32>() + 2.0 * EDGE + 84.0 <= h, "it does not fit into {h}");
             assert!(matches!((v.first(), v.last()), (Some(Row::Item(_)), Some(Row::Item(_)))));

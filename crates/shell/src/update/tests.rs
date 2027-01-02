@@ -481,3 +481,10 @@ fn what_earlier_versions_left_goes() {
     assert!(is_setup(&exe, &one) && one != setup(&exe).unwrap() && !is_setup(&exe, &exe.with_extension("setup.exe")));
     tidy(&exe);
 }
+
+/// Nothing that lies about in `PATH` takes part in an update: only our own program is started, by its full path.
+#[test]
+fn an_update_starts_nobody_else() {
+    let all: Vec<&str> = include_str!("../update.rs").split("Command::new(").skip(1).map(|t| t.split(')').next().unwrap()).collect();
+    assert!(all.len() >= 4 && all.iter().all(|a| ["exe", "&exe", "&old"].contains(a)), "{all:?}");
+}

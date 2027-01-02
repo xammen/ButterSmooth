@@ -125,12 +125,12 @@ impl App {
         }
     }
     /// Tell whoever sent it that it was clicked, with the words they left for that. If nobody listens, their window comes forward.
-    pub fn answer(&mut self, n: &notify::Note, launch: String) {
+    pub fn answer(&mut self, n: &notify::Note, what: smooth_core::toast::Click) {
         let (aumid, app) = (n.aumid.clone(), self.st.sender(n));
         self.expect();
         self.close(false);
         let link = self.link.clone();
-        smooth_platform::answer::click(aumid, launch, move |heard| {
+        smooth_platform::answer::click(aumid, what, move |heard| {
             if !heard {
                 link.send(crate::jobs::Msg::Unheard(app));
             }

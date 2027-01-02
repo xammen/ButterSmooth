@@ -181,7 +181,7 @@ mod tests {
     use smooth_core::config::{Controls, TILES as MOST};
 
     fn ctx() -> Ctx {
-        Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true }
+        Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false }
     }
     fn wants(st: &mut State, t: &[Tile]) {
         st.cfg.look.tiles = t.to_vec();

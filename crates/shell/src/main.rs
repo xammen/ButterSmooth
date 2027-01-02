@@ -34,6 +34,7 @@ mod codes;
 mod company;
 mod covers;
 mod dial;
+mod dictation;
 mod disk;
 mod drop;
 mod emoji;
@@ -49,6 +50,7 @@ mod fold;
 mod frames;
 mod gallery;
 mod guard;
+mod guise;
 mod heir;
 mod hold;
 mod hungry;
@@ -69,6 +71,7 @@ mod logo;
 mod loud;
 mod lyrics;
 mod marks;
+mod missed;
 mod moving;
 mod music;
 mod newer;
@@ -104,6 +107,9 @@ mod services;
 #[cfg(test)]
 mod several;
 mod sheet;
+mod shoot;
+#[cfg(test)]
+mod shoot_film;
 mod showcase;
 mod shuffle;
 mod spaces;
@@ -119,6 +125,11 @@ mod switching;
 mod take;
 mod theirs;
 mod tips;
+mod toolbox;
+#[cfg(test)]
+mod toolbox_film;
+#[cfg(test)]
+mod toolbox_live;
 mod tools;
 mod tour;
 mod trumpet;
@@ -322,6 +333,8 @@ fn run(first: &str, trial: bool) {
         let _ = std::fs::write(report::crash_file(), text);
         before(p);
     }));
+    // What ends it without a panic says where as well.
+    smooth_platform::fall::prepare(&report::crash_file(), &format!("{} {}", smooth_core::NAME, env!("CARGO_PKG_VERSION")));
     match std::panic::catch_unwind(|| app::start(how)) {
         // Its guard waits for the other copy.
         Ok(Ok(app::End::Relieved)) => std::process::exit(guard::RELIEVED as i32),

@@ -50,6 +50,8 @@ fn mail_replies_and_mime() {
         &[
             "Subject: =?utf-8?Q?login_code?=\r\nContent-type: multipart/alternative; boundary=x\r\n\r\n--x\r\nContent-Type: text/html\r\n\r\n<p>&#49;23456</p>",
             "Content-Transfer-Encoding: quoted-printable\n\n=FF=00",
+            "From: Acme <a@acme.example>\r\nSubject: Verify your e-mail\r\nContent-Type: text/html\r\n\r\n<div style=\"font-size:0px\"><p style=\"font-size:16px\">Please verify your email address.</p><a href=\"https://acme.example/v?token=eyJhbGciOiJIUzI1NiJ9&amp;a=b\">Verify email</a></div>",
+            "From: Żółw <a@acme.example>\r\nSubject: メールアドレスの確認\r\n\r\nメールアドレスを確認する:\r\nhttps://acme.example/v?token=eyJhbGciOiJIUzI1NiJ9 (https://acme.example/é)\r\n",
         ],
         |value| {
             let mut session = mail::Session::default();
@@ -57,6 +59,10 @@ fn mail_replies_and_mime() {
             let pos = dice.roll(body.len() + 1);
             body.insert(pos, dice.roll(256) as u8);
             let prefix = format!("* OK\nL OK\nC OK\n* OK [UIDNEXT 1]\nE OK\n* 1 EXISTS\n* 1 FETCH (UID 1 BODY[] {{{}}}\n", body.len());
+            if let Some(p) = letter::Letter::read(&body).pass {
+                // Whatever becomes of it, it leads to a house that can be shown.
+                assert!(p.to().starts_with("https://") && p.short(20).chars().count() <= 20 && p.house().contains('.') && p.house().is_ascii(), "{value}");
+            }
             let _ = session.receive(prefix.as_bytes());
             let _ = session.receive(&body);
             let _ = session.receive(b")\nF OK\n");

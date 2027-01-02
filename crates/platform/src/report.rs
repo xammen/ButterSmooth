@@ -30,7 +30,8 @@ fn graphics() -> Vec<String> {
     }
     all
 }
-fn memory() -> u64 {
+/// What this program has for itself, in bytes.
+pub fn memory() -> u64 {
     let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
     let n = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
     unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut c as *mut _ as _, n) }.map_or(0, |_| c.PrivateUsage as u64)

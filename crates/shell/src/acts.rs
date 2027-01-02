@@ -72,6 +72,19 @@ impl App {
         let done = chosen && brings_nothing(&a);
         match a {
             Act::None | Act::Slide(_) => {}
+            Act::Toolbox => self.toolbox(at.monitor),
+            Act::Use(t) => self.use_tool(t, at.monitor),
+            Act::Hear(t) => self.choose_key((self.st.toolbox.hears != Some(t)).then_some(t)),
+            Act::ShotFolder => {
+                let link = self.link.clone();
+                util::thread("folder", move || {
+                    if let Some(f) = crate::pick::folder() {
+                        link.send(crate::jobs::Msg::Then(Box::new(move |a: &mut App| a.set(|c| c.tools.folder = f))));
+                    }
+                });
+            }
+            Act::Shoot(s) => self.shoot(s, at.monitor),
+            Act::Speak(s) => self.speak(s, at.monitor),
             Act::Wear(i) => self.wear(i, None),
             Act::Unfold(what) => {
                 let open = !self.st.unfolded.contains(&what);
@@ -127,8 +140,6 @@ impl App {
                     p.from = at.from;
                 }
             }
-            // It must not take the keyboard from whatever the screenshot is for.
-            Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
             Act::Open(w) => {
                 let from = matches!(w, What::Windows(_)).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
@@ -381,7 +392,7 @@ impl App {
                         }
                     }
                     // The program itself knows what it was about.
-                    Some(n) if n.launch.is_some() && !n.aumid.is_empty() => self.answer(&n, n.launch.clone().unwrap_or_default()),
+                    Some(n) if n.launch.is_some() && !n.aumid.is_empty() => n.launch.clone().into_iter().for_each(|what| self.answer(&n, what)),
                     Some(n) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
                     _ => {}
                 }
@@ -394,8 +405,10 @@ impl App {
                 self.dirty |= topic::NOTES;
             }
             Act::Noting(n) => self.noting(n),
+            Act::Follow => self.follow_offer(),
             Act::CopyCode => {
-                if let Some(c) = self.st.code.clone() {
+                // A link may have taken its place just now, and that has nothing to copy.
+                if let Some(c) = self.st.code.clone().filter(|c| c.way.is_none()) {
                     if self.copy_code(&c.digits) {
                         self.code_copied(&c.digits);
                     }
@@ -571,6 +584,8 @@ impl App {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
             }
+            // With the tools on the bar it is that one everywhere.
+            Act::Url(u) if u.starts_with("ms-screenclip:") && self.st.anywhere(smooth_core::config::Island::Toolbox) && self.may_shoot() => self.begin_shot(crate::shoot::Aim::Area, at.monitor),
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
@@ -886,7 +901,7 @@ impl App {
             Field::Space => self.save_space(),
             Field::Preset => self.save_preset(),
             Field::Folder => self.folder_named(),
-            Field::Lists | Field::Search | Field::Clips | Field::Chat | Field::ChatFind | Field::ChatName | Field::BugWhat | Field::BugDoing => {}
+            Field::Lists | Field::Search | Field::Clips | Field::Chat | Field::ChatFind | Field::ChatName | Field::BugWhat | Field::BugDoing | Field::Caption => {}
             Field::Add => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.

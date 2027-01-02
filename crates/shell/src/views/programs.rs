@@ -163,7 +163,7 @@ mod tests {
         let _ = unsafe { RoInitialize(RO_INIT_SINGLETHREADED) };
         let _queue = unsafe { CreateDispatcherQueueController(options) }.unwrap();
         let mut out = vec![];
-        let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+        let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         let draw = |p: &mut smooth_compose::Painter| {
             let mut ui = Ui::new(p, &st, ctx);
             rows(&mut ui, true);

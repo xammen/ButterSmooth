@@ -587,7 +587,7 @@ mod tests {
     #[test]
     fn preview_reserves_one_row_per_app_and_respects_screen_height() {
         let mut st = example();
-        let mut ctx = Ctx { docked: false, w: 1366.0, h: 768.0, monitor: 1, apps: 1, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+        let mut ctx = Ctx { docked: false, w: 1366.0, h: 768.0, monitor: 1, apps: 1, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         let what = What::Windows("Player".into());
         let height = size(&st, ctx, &what).1;
         let players = std::mem::take(&mut st.players);
@@ -600,7 +600,7 @@ mod tests {
     /// What can be pressed for a call in the preview of an app: name, window, on or off, and whether it is on now.
     fn pressed(st: &State, id: &str) -> Vec<(String, isize, Switch, bool, Role)> {
         let gfx = smooth_compose::Gfx::new().unwrap();
-        let ctx = Ctx { docked: false, w: 1366.0, h: 768.0, monitor: 1, apps: 1, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+        let ctx = Ctx { docked: false, w: 1366.0, h: 768.0, monitor: 1, apps: 1, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         let what = What::Windows(id.into());
         let (w, h) = size(st, ctx, &what);
         let mut spots = vec![];
@@ -624,7 +624,7 @@ mod tests {
         crate::reel::on_stage();
         use smooth_core::voice::Voice;
         let mut st = example();
-        let ctx = Ctx { docked: false, w: 1366.0, h: 768.0, monitor: 1, apps: 1, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+        let ctx = Ctx { docked: false, w: 1366.0, h: 768.0, monitor: 1, apps: 1, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         st.owner.insert(3, "Discord".into());
         st.wins.push(Win { hwnd: 3, exe: r"C:\L\DiscordPhoenix\app\Discord.exe".into(), aumid: "Discord".into(), ..st.wins[0].clone() });
         let tall = |st: &State| size(st, ctx, &What::Windows("Discord".into())).1;

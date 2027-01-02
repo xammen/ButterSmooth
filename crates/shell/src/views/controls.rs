@@ -524,7 +524,7 @@ mod tests {
         let mut st = crate::render::demo(true, None, None);
         st.cfg.look.controls = Controls::Ruler;
         for h in [680.0, 720.0, 768.0, 1080.0] {
-            let ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1366.0, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+            let ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1366.0, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
             let all = height(&st, ctx) + 32.0 + 44.0;
             assert!(all <= h - 60.0, "{all} on {h}");
         }

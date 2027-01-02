@@ -18,6 +18,10 @@ const used = new Set(cargo('tree', '--locked', '-p', 'smooth-shell', '-e', 'norm
 const all = JSON.parse(cargo('metadata', '--locked', '--format-version', '1', '--filter-platform', TARGET)).packages;
 const crates = all.filter(p => p.source && used.has(`${p.name} ${p.version}`)).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : a.version < b.version ? -1 : 1);
 
+// What lies in vendor has no address of its own for Cargo. Its part is written by hand below, so nothing may come in there unseen.
+const beside = all.filter(p => !p.source && !p.name.startsWith('smooth-') && used.has(`${p.name} ${p.version}`)).map(p => p.name);
+if (beside.join() !== 'tinyasr') fail(`in vendor: "${beside}". Say what they ask for in tools/licences.mjs.`);
+
 // Where there is a choice we take the first of these.
 const TAKE = [['MIT', /^licen[cs]e-mit/i], ['Zlib', /^licen[cs]e(-zlib)?(\.(md|txt))?$/i]];
 const groups = new Map();
@@ -36,6 +40,7 @@ for (const p of crates) {
 const line = '='.repeat(100), part = (title, who, text) => `${line}\n${title}\n${who.map(w => `  ${w}\n`).join('')}${line}\n\n${text}\n`;
 const res = f => read(join(ROOT, 'crates/shell/res', f));
 // It comes with the compiler, so what belongs to it is written down beside this script.
+const ASR = read(join(ROOT, 'vendor/tinyasr/README.md')).match(/`([0-9a-f]{40})`/)?.[1] ?? fail('vendor/tinyasr/README.md does not say which revision it is');
 const RUST = read(join(ROOT, 'tools/rust-std.txt'));
 const parts = [
   `Notices of others in ButterSmooth
@@ -50,6 +55,13 @@ This file is written by tools/licences.mjs.
 `,
   ...[...groups.values()].map(g => part(`${g.name} licence, for the crate${g.who.length > 1 ? 's' : ''}`, g.who, g.text)),
   part('MIT licence and others, for the standard library of Rust', ['https://github.com/rust-lang/rust'], RUST),
+  part('Apache License 2.0, for the speech recognition behind dictation', [`tinyasr  https://github.com/dkaraush/tinyasr at ${ASR}`],
+    `Not changed. The files it needs for a language are not in ButterSmooth.exe: they are fetched from the same place when somebody asks for
+dictation, and are under the same licence. Their authors trained them for the most part on YODAS v3 by ESPnet, https://huggingface.co/datasets/espnet/yodas3,
+under CC BY 3.0, https://creativecommons.org/licenses/by/3.0/. The page of that collection names the sources.
+
+${read(join(ROOT, 'vendor/tinyasr/LICENSE'))}`),
+  part('MIT licence, for hearing whether somebody speaks', ['Silero VAD  https://github.com/snakers4/silero-vad'], res('dictation/LICENSE-silero-vad.txt')),
   part('SIL Open Font License 1.1, for the letters of our name', ['Departure Mono by Helena Zhang  https://departuremono.com'], res('pixel/DepartureMono-OFL.txt')),
   part('Unicode License v3, for the names, the words and the order of the emojis', ['Unicode Emoji and CLDR  https://cldr.unicode.org'], res('emoji/LICENSE-unicode.txt')),
   part('MIT licence, for the marks of OpenAI, Grok, Gemini and Antigravity', ['lobe-icons  https://github.com/lobehub/lobe-icons'], res('makers/LICENSE-lobe-icons.txt')),

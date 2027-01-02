@@ -127,7 +127,7 @@ mod tests {
     }
     #[test]
     fn what_comes_next_is_the_next_event_and_then_what_is_to_do() {
-        let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1000.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+        let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1000.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         let mut st = crate::render::demo(true, None, None);
         crate::render::pick(&mut st, "timer").unwrap();
         assert!(!next(&st).unwrap().1.is_empty(), "an event has a time");

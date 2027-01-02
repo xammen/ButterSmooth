@@ -110,6 +110,18 @@ pub(crate) fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32)
         Ok(Pixels { w, h, bgra })
     }
 }
+/// The same picture in another size.
+pub(crate) fn scaled(p: &Pixels, w: u32, h: u32, how: WICBitmapInterpolationMode) -> Result<Vec<u8>> {
+    unsafe {
+        let f = wic()?;
+        let all = f.CreateBitmapFromMemory(p.w, p.h, &GUID_WICPixelFormat32bppPBGRA, p.w * 4, &p.bgra)?;
+        let s = f.CreateBitmapScaler()?;
+        s.Initialize(&all, w, h, how)?;
+        let mut bgra = vec![0u8; w as usize * h as usize * 4];
+        s.CopyPixels(std::ptr::null(), w * 4, &mut bgra)?;
+        Ok(bgra)
+    }
+}
 /// More than any camera makes. A picture of a few kilobytes can claim to be larger than all the memory there is, and a program that
 /// asks for that much is ended.
 const MOST: u64 = 400_000_000;

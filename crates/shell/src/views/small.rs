@@ -278,7 +278,7 @@ mod tests {
         st.cfg.bar.order = vec![Island::Cpu, Island::Apps, Island::Status, Island::Music, Island::Memory];
         st.cfg.bar.resize(Island::Cpu, Width::Wide);
         st.cfg.bar.resize(Island::Memory, Width::Compact);
-        let ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+        let ctx = Ctx { docked: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         let all = shown(&st, &Gfx::fonts().unwrap(), ctx);
         assert_eq!(all.iter().map(|i| i.0).collect::<Vec<_>>(), st.cfg.bar.order);
         assert_eq!((all[0].1, all[2].1, all[4].1), (Width::Wide, Width::Normal, Width::Compact));

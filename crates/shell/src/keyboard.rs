@@ -144,7 +144,7 @@ mod tests {
         use crate::ui::Ctx;
         crate::reel::on_stage();
         let gfx = smooth_compose::Gfx::new().unwrap();
-        let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true };
+        let ctx = Ctx { docked: false, apps: 0, monitor: 1, w: 1920.0, h: 1080.0, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false };
         let mut st = crate::render::demo(true, None, None);
         st.cfg.bar.order.push(Keyboard);
         let wide = |st: &State| crate::views::bar::size(st, &gfx.shared, ctx, Keyboard).0;

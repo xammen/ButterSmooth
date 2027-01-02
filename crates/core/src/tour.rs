@@ -80,9 +80,9 @@ pub struct Download {
 pub const REMINDS: i64 = 3 * 86400;
 
 /// The widgets to choose from, in the order they come to stand in on the bar.
-pub const SHELF: [Island; 15] = {
+pub const SHELF: [Island; 16] = {
     use Island::*;
-    [Music, Mail, Chat, Clips, Discord, Ai, Github, Cpu, Memory, Disk, Network, ScreenTime, Spaces, Wallpaper, ShowDesktop]
+    [Music, Mail, Chat, Clips, Toolbox, Discord, Ai, Github, Cpu, Memory, Disk, Network, ScreenTime, Spaces, Wallpaper, ShowDesktop]
 };
 /// Those that are seen first. The last one is for whoever has Discord, or else the screen time.
 pub fn first(discord: bool) -> [Island; 5] {
@@ -227,7 +227,7 @@ mod tests {
     fn a_few_are_seen_first_and_none_is_missing_then() {
         for discord in [true, false] {
             let all = widgets(discord);
-            assert_eq!((all.len(), &all[..5]), (14 + discord as usize, &first(discord)[..]));
+            assert_eq!((all.len(), &all[..5]), (15 + discord as usize, &first(discord)[..]));
             assert!(all.iter().all(|i| all.iter().filter(|o| *o == i).count() == 1));
         }
     }

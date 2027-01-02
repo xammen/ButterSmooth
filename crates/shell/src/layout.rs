@@ -77,6 +77,35 @@ pub fn dock(st: &State, ctx: Ctx, row: &[(Island, Rect)]) -> Option<(Rect, f32)>
     let (a, b) = if st.bar(ctx.monitor).spread() { (off, ctx.w - off) } else { (piece.x.min(far).max(off), piece.right().max(ctx.w - far).min(ctx.w - off)) };
     Some((rect(a, piece.y, b - a, piece.h), DOCK_ROUND))
 }
+/// Where the bar is while it is something else, as wide as that: in the middle of where it was, or at the same side of the screen.
+pub fn guise(st: &State, ctx: Ctx, row: &[(Island, Rect)], (w, h): (f32, f32)) -> Rect {
+    let all = || row.iter().filter(|p| p.0 != Island::Tools).map(|p| p.1).reduce(|a, b| rect(a.x.min(b.x), a.y, a.right().max(b.right()) - a.x.min(b.x), a.h));
+    let base = piece(st, ctx, row, main(st, ctx)).or_else(all).unwrap_or(across(st, ctx, ctx.w / 2.0, ctx.w / 2.0));
+    let y = row.first().map_or(base.y, |p| p.1.y);
+    let x = match main(st, ctx) {
+        Zone::Left => base.x + DOCK_SIDE,
+        Zone::Right => base.right() - DOCK_SIDE - w,
+        Zone::Centre => base.cx() - w / 2.0,
+    };
+    rect(x.min(ctx.w - MARGIN - w).max(MARGIN), y, w, h)
+}
+/// Between the picture somebody draws on and its tools, and what is left free below them: what one of them is called is read there.
+pub const BELOW: f32 = 12.0;
+pub const WORDS: f32 = 40.0;
+/// What the bar leaves of the screen.
+pub fn free(st: &State, ctx: Ctx) -> Rect {
+    let tall = strip(st) + if ctx.docked { 0.0 } else { MARGIN };
+    rect(0.0, if st.cfg.bar.edge == Edge::Top { tall } else { 0.0 }, ctx.w, ctx.h - tall)
+}
+/// The tools, right below the picture, and never beyond the screen or on the bar. `pic`: all that can be seen of it.
+pub fn below(st: &State, ctx: Ctx, pic: Rect, (w, h): (f32, f32)) -> Rect {
+    let free = free(st, ctx);
+    rect((pic.cx() - w / 2.0).min(ctx.w - MARGIN - w).max(MARGIN), (pic.bottom() + BELOW).min(free.bottom() - MARGIN - h).max(free.y), w, h)
+}
+/// The ground of the dock under that.
+pub fn under(st: &State, ctx: Ctx, r: Rect) -> Rect {
+    across(st, ctx, r.x - DOCK_SIDE, r.right() + DOCK_SIDE)
+}
 /// How far what lies along the edge reaches over it.
 const OVER: f32 = 16.0;
 /// The group the block belongs to.
@@ -120,7 +149,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let few = if st.arranges(ctx.monitor) { 1 } else { 4 };
     let with = |parcel, few| {
         let mut c = *ctx;
-        let v = in_a_row(st, sh, &mut c, grown, parcel, few);
+        let v = in_a_row(st, sh, &mut c, grown, parcel, few, false);
         (v, c)
     };
     let (mut v, mut c) = with(None, few);
@@ -142,11 +171,34 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         let by = (x - now).round().min(ctx.w - MARGIN - DOCK_SIDE - last).max(MARGIN + DOCK_SIDE - first);
         mine.iter_mut().for_each(|r| r.x += by);
     }
+    if grown.is_none() && crate::views::toolbox::more(st, ctx.monitor) > 0.0 {
+        still(st, sh, *ctx, &mut v, few);
+    }
     *ctx = c;
     v
 }
+/// The tools have come out beside their button, or the picture of a screenshot has. That and the apps stay where they were before, to the pixel, and only what is on the
+/// other side of the tools goes aside; as far as the screen has room for it.
+fn still(st: &State, sh: &Shared, mut ctx: Ctx, v: &mut [(Island, Rect)], few: usize) {
+    let of = |v: &[(Island, Rect)]| v.iter().find(|i| i.0 == Island::Toolbox).map(|i| i.1);
+    let was = of(&in_a_row(st, sh, &mut ctx, None, None, few, true));
+    let (Some(was), Some(now)) = (was, of(v)) else { return };
+    let bar = st.bar(ctx.monitor);
+    let by = if crate::views::toolbox::before(st, ctx.monitor) { was.right() - now.right() } else { was.x - now.x };
+    let z = bar.zone(Island::Toolbox);
+    // The next group is as good as the end of the screen.
+    let wall = v
+        .iter()
+        .filter(|i| i.0 != Island::Tools && Zone::ALL.iter().position(|a| *a == bar.zone(i.0)) > Zone::ALL.iter().position(|a| *a == z))
+        .map(|i| i.1.x - between(st))
+        .fold(ctx.w - MARGIN - DOCK_SIDE, f32::min);
+    let mut mine: Vec<&mut Rect> = v.iter_mut().filter(|i| i.0 != Island::Tools && bar.zone(i.0) == z).map(|i| &mut i.1).collect();
+    let last = mine.last().map_or(0.0, |r| r.right());
+    let by = by.min((wall - last).max(0.0));
+    mine.iter_mut().for_each(|r| r.x += by);
+}
 /// `parcel`: how wide that is, if there is one. `few`: so many apps have their place whatever becomes of the widgets.
-fn in_a_row(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>, parcel: Option<Width>, few: usize) -> Vec<(Island, Rect)> {
+fn in_a_row(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>, parcel: Option<Width>, few: usize, folded: bool) -> Vec<(Island, Rect)> {
     let bar = st.bar(ctx.monitor);
     let mut order = bar.order.clone();
     if parcel.is_some() {
@@ -158,7 +210,7 @@ fn in_a_row(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32,
     let as_wide = |i: Island, w: Width, room: Room| {
         let mut c = *ctx;
         (c.widths[i as usize], c.room, c.mail) = (w, room, mail.get());
-        bar::size(st, sh, c, i).0
+        bar::size(st, sh, c, i).0 - if i == Island::Toolbox && folded { crate::views::toolbox::more(st, c.monitor) } else { 0.0 }
     };
     let want = |i: &Island, room: Room| {
         if let (Island::Parcel, Some(w)) = (*i, parcel) {
@@ -439,7 +491,7 @@ mod tests {
     use smooth_compose::Gfx;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None, text: 1.0 };
-        (Ctx { docked: false, apps: 0, monitor: 0, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true }, State::new(Default::default(), look))
+        (Ctx { docked: false, apps: 0, monitor: 0, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false }, State::new(Default::default(), look))
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
@@ -476,6 +528,46 @@ mod tests {
         assert!(width > 42.0 && width <= ctx.w * 0.2);
     }
 
+    /// The button is under the pointer, and the apps are where the hand knows them to be.
+    #[test]
+    fn the_tools_come_out_and_the_button_stays() {
+        use smooth_core::zones::Ready;
+        let sh = shared();
+        for (w, h) in [(1920.0, 1080.0), (2560.0, 1440.0), (1706.7, 960.0)] {
+            for ready in Ready::ALL {
+                let (mut ctx, mut st) = screen(w, h);
+                st.cfg.bar.order = vec![Island::Apps, Island::Cpu, Island::Toolbox, Island::System, Island::Status];
+                st.cfg.bar.row.ready(ready);
+                let was = islands(&st, &sh, &mut ctx, None);
+                st.toolbox.open = Some(0);
+                let now = islands(&st, &sh, &mut ctx, None);
+                let at = |v: &[(Island, Rect)], i| v.iter().find(|p| p.0 == i).unwrap().1;
+                let before = crate::views::toolbox::before(&st, 0);
+                let (a, b) = (at(&was, Island::Toolbox), at(&now, Island::Toolbox));
+                assert_eq!(b.w - a.w, crate::views::toolbox::more(&st, 0));
+                assert!(b.w > a.w);
+                for (i, r) in &was {
+                    let left = r.x < a.x;
+                    let stays = *i != Island::Toolbox && left != before || st.bar(0).zone(*i) != st.bar(0).zone(Island::Toolbox);
+                    let by = if stays {
+                        0.0
+                    } else if *i == Island::Toolbox {
+                        if before {
+                            b.w - a.w
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        a.w - b.w
+                    };
+                    let by = if *i != Island::Toolbox && !before { -by } else { by };
+                    let to = at(&now, *i).x;
+                    assert!((to - r.x - if before { -by.abs() } else { by }).abs() < 0.001, "{i:?} went from {} to {to}, {ready:?} on {w}", r.x);
+                }
+                assert!(now.iter().all(|i| i.1.x >= MARGIN && i.1.right() <= w - MARGIN));
+            }
+        }
+    }
     #[test]
     fn neighbours_make_room_for_an_open_panel() {
         let sh = shared();

@@ -4,11 +4,12 @@ use crate::acts::At;
 use crate::app::{App, Tick};
 use crate::cards::{self, Row, Swipe};
 use crate::fold::Gone;
-use crate::icons::{BIG, CARD_PICTURE, LARGE};
+use crate::icons::{CARD_PICTURE, LARGE};
 use crate::input::Grab;
 use crate::jobs::{self, Copied};
 use crate::overlay::Slot;
 use crate::pictures;
+use crate::shoot::Shot;
 use crate::state::*;
 use crate::surface::{Cx, Place};
 use crate::take::{self, Load};
@@ -23,7 +24,6 @@ use smooth_core::rect;
 use smooth_core::secret;
 use smooth_core::stash::{is_far, is_shot, Picture, Sort, Source, StashKind};
 use smooth_core::tips::Tip;
-use smooth_platform::image::Pixels;
 use smooth_platform::ocr::Failed;
 use smooth_platform::{apps, clipboard, keys, util, wins};
 use std::rc::Rc;
@@ -60,7 +60,6 @@ pub struct Taking {
     look: Rc<Bitmap>,
     pub size: (f32, f32),
     /// The picture itself, if it is one.
-    face: Option<Rc<Bitmap>>,
     pub at: (i32, i32),
     when: Instant,
     /// How fast it goes to the right, in pixels a second, and how far it leans for that.
@@ -69,20 +68,11 @@ pub struct Taking {
 }
 impl Taking {
     pub fn new(id: u64, look: Rc<Bitmap>, size: (f32, f32), at: (i32, i32)) -> Taking {
-        Taking { id, look, size, face: None, at, when: Instant::now(), speed: 0.0, lean: 0.0 }
+        Taking { id, look, size, at, when: Instant::now(), speed: 0.0, lean: 0.0 }
     }
 }
-/// A picture that is about to fly into the bar, and from where.
-pub struct Flight {
-    pub picture: Rc<Bitmap>,
-    pub at: (i32, i32),
-    pub width: f32,
-    /// It has not been seen yet.
-    pub fresh: bool,
-}
-/// How long a screenshot stays after somebody looked at it, and after a drag that came to nothing.
+/// How long what the bar says stays after somebody looked at it.
 pub const LINGER: Duration = Duration::from_millis(2500);
-const AGAIN: Duration = Duration::from_secs(5);
 /// The Snipping Tool tells about its screenshot too.
 const SNIPPING: &str = "Microsoft.ScreenSketch_";
 /// How long what was deleted can be brought back.
@@ -121,8 +111,7 @@ impl App {
         }
         let shot = c.picture.is_some_and(|p| p.shot);
         // Its editor copies after every stroke. Only the last version is worth keeping.
-        let front = wins::foreground();
-        let editing = shot && self.st.wins.iter().any(|w| w.hwnd == front && is_shot(&w.exe, None));
+        let editing = shot && self.edits_a_shot();
         if let Some(old) = self.sketch.take().filter(|_| editing) {
             if self.st.stash.items.first().is_some_and(|i| i.id == old && !i.pinned && i.kind != c.kind) {
                 let gone = self.st.stash.remove(old);
@@ -142,8 +131,68 @@ impl App {
         let Some(id) = self.st.stash.items.first().map(|i| i.id) else { return };
         if editing {
             self.sketch = Some(id);
-        } else if let Some(p) = c.small.filter(|_| shot) {
-            self.offer(id, p);
+        }
+    }
+    fn edits_a_shot(&self) -> bool {
+        let front = wins::foreground();
+        self.st.wins.iter().any(|w| w.hwnd == front && is_shot(&w.exe, None))
+    }
+    /// Another program has taken a screenshot. Whether it is shown is decided here and once, so that it never goes again by itself. Says
+    /// which picture it is then.
+    pub fn snip_comes(&mut self, s: Shot) -> Option<u64> {
+        if !self.st.cfg.feeds.clipboard || self.edits_a_shot() {
+            return None;
+        }
+        self.offer(s)
+    }
+    /// A screenshot of our own, in the place of what is there of it from before somebody touched it up. `covers`: something on those is not
+    /// to be seen any more, so none of them stays, whether it is kept, was deleted a moment ago, or there is nothing to take its place.
+    /// Says which files there are of it now.
+    pub fn list_shot(&mut self, c: Option<Copied>, was: Vec<String>, covers: bool) -> Vec<String> {
+        let new = c.as_ref().and_then(|c| if let StashKind::Image(f) = &c.kind { Some(f.clone()) } else { None });
+        let (mut gone, mut there, mut placed) = (vec![], vec![], false);
+        for f in was.into_iter().filter(|f| new.as_ref() != Some(f)) {
+            if covers {
+                placed |= self.st.stash.banish(&f, &mut self.st.deleted, c.as_ref().map(|c| (&c.kind, c.picture))).is_some();
+                gone.push(f);
+            } else if let Some(i) = self.st.stash.items.iter().find(|i| !i.pinned && matches!(&i.kind, StashKind::Image(p) if *p == f)).map(|i| i.id).filter(|_| new.is_some()) {
+                gone.extend(self.st.stash.remove(i));
+            } else {
+                there.push(f);
+            }
+        }
+        self.st.settled = true;
+        if !gone.is_empty() {
+            self.wipe_pictures(gone);
+        }
+        let Some((c, new)) = c.zip(new) else { return there };
+        if self.st.cfg.feeds.clipboard && !placed {
+            self.keep_as(c.kind, c.picture, c.source);
+            for s in &self.screens {
+                s.land(Island::Clips, self.motion);
+            }
+        }
+        self.drop_unlisted(vec![new.clone()]);
+        there.push(new);
+        there
+    }
+    /// Pictures that were made for the list, but are not in it.
+    pub fn drop_unlisted(&mut self, mut files: Vec<String>) {
+        files.retain(|f| !self.st.stash.items.iter().any(|i| matches!(&i.kind, StashKind::Image(p) if p == f)));
+        if !files.is_empty() {
+            self.wipe_pictures(files);
+        }
+    }
+    /// These are in no list any more. One that another program has open goes later, at the latest when this program starts again.
+    fn wipe_pictures(&mut self, files: Vec<String>) {
+        self.forget_pictures(files.clone());
+        let ours = pictures::ours();
+        let left: Vec<String> = files.into_iter().filter(|f| ours.has(f) && ours.exists(std::path::Path::new(f))).collect();
+        if !left.is_empty() {
+            self.st.stash.throw(left);
+            if !self.waiting(Tick::Forget) {
+                self.after(Tick::Forget, UNDO.as_millis() as u64);
+            }
         }
     }
     pub fn keep(&mut self, k: StashKind) {
@@ -159,14 +208,11 @@ impl App {
         for p in gone {
             if ours.has(&p) {
                 let mut icons = self.st.icons.borrow_mut();
-                for k in ["preview:", BIG, CARD_PICTURE, LARGE] {
+                for k in ["preview:", CARD_PICTURE, LARGE] {
                     icons.remove(&format!("{k}{p}"));
                 }
                 ours.forget(std::path::Path::new(&p));
             }
-        }
-        if self.st.shot.is_some_and(|s| self.st.stash.get(s.id).is_none()) {
-            self.drop_shot();
         }
         if self.panel() == Some(&What::Clips) {
             self.list_clips();
@@ -175,6 +221,7 @@ impl App {
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
         self.plan_secrets();
+        self.look_at_drafts();
     }
 
     // Passwords.
@@ -226,12 +273,6 @@ impl App {
             if !open || many(&icons, LARGE) > SPARE.1 {
                 icons.retain(|k, _| k.strip_prefix(LARGE).is_none_or(|p| open && on == Some(p)));
             }
-        }
-        let shot = self.st.shot.and_then(|s| Some(format!("{BIG}{}", self.st.stash.get(s.id)?.face()?)));
-        let open = self.panel() == Some(&What::Shot);
-        let mut icons = self.st.icons.borrow_mut();
-        if !open && icons.keys().any(|k| k.starts_with(BIG)) {
-            icons.retain(|k, _| !k.starts_with(BIG) || shot.as_ref() == Some(k));
         }
     }
 
@@ -594,13 +635,16 @@ impl App {
             return;
         }
         self.st.settled = true;
-        self.forget_pictures(gone);
+        self.forget_pictures(gone.clone());
+        let ours = pictures::ours();
+        self.st.stash.throw(gone.into_iter().filter(|f| ours.has(f) && ours.exists(std::path::Path::new(f))));
     }
 
     // Using it.
 
     /// Put it on the clipboard, if it is still there.
     fn put(&mut self, k: &StashKind, private: bool) -> Option<clipboard::Writing> {
+        let shot = self.st.stash.items.iter().any(|i| i.shot() && i.kind == *k);
         let clip = match k {
             StashKind::Code { code, .. } => return Some(clipboard::write_secret(self.link_host(), code)),
             StashKind::Text(t) if private => return Some(clipboard::write_secret(self.link_host(), t)),
@@ -609,6 +653,10 @@ impl App {
             StashKind::Image(p) => pictures::ours().read(p).ok().map(clipboard::Clip::Png),
         };
         match clip {
+            Some(clipboard::Clip::Png(b)) if shot => {
+                let look = if let StashKind::Image(f) = k { self.look_of(f) } else { None };
+                Some(clipboard::write_shot(self.link_host(), b, look.unwrap_or_else(|| std::sync::Arc::new(true.into()))))
+            }
             Some(c) => Some(clipboard::write(self.link_host(), c)),
             None => {
                 self.say(tr("It is no longer there"), tr("The file was moved or deleted"));
@@ -660,7 +708,7 @@ impl App {
                 // The beginning of it, to see that it is the right one.
                 let seen = self.st.stash.items.first().and_then(|i| i.text()).unwrap_or_default();
                 let start: String = seen.lines().collect::<Vec<_>>().join(" · ").chars().take(160).collect();
-                if matches!(self.panel(), Some(What::Clips | What::Shot)) {
+                if matches!(self.panel(), Some(What::Clips)) {
                     self.close(true);
                 }
                 return self.say(tr("Text copied"), &start);
@@ -747,82 +795,26 @@ impl App {
         self.after(Tick::Paste, 12);
     }
 
-    // A screenshot on offer.
+    // A screenshot of Windows.
 
-    fn offer(&mut self, id: u64, p: Pixels) {
+    /// It opens as those that are taken with the toolbox do, in all its size. Says which picture it is, if it does.
+    fn offer(&mut self, s: Shot) -> Option<u64> {
         if !self.st.cfg.alerts.shots || self.game {
-            return;
+            return None;
         }
-        let Some(path) = self.st.stash.get(id).and_then(|i| i.face()).map(str::to_string) else { return };
-        let now = Instant::now();
-        if !self.shots.accept(id, now) {
-            return;
+        let (at, all) = (self.pointer(), self.displays());
+        let here = all.iter().find(|m| smooth_platform::screen::area(m).contains(at.0, at.1)).or(all.first());
+        let m = here.filter(|m| !self.has_screen_full(m.id)).cloned()?;
+        if !self.shots.accept(s.snip.number(), Instant::now()) {
+            return None;
         }
-        self.stop_flight();
-        let b = Bitmap::new(p.w, p.h, p.bgra);
-        self.st.icons.borrow_mut().insert(format!("{BIG}{path}"), Some(b.clone()));
         if self.st.toast.as_ref().is_some_and(|t| t.note.aumid.starts_with(SNIPPING)) {
             self.st.toast = None;
-        }
-        // The old one makes room.
-        if self.panel() == Some(&What::Shot) {
-            self.close(false);
-        }
-        let away = !self.motion.flight().is_zero();
-        let until = now + Duration::from_secs(self.st.cfg.alerts.seconds as u64) + self.motion.flight();
-        self.st.shot = Some(Shot { id, until, away });
-        self.flight = away.then(|| Flight { picture: b, at: self.pointer(), width: 230.0, fresh: true });
-        self.dirty |= topic::PILL | topic::NOTES;
-    }
-    /// The bar knows where the picture goes, so off it flies.
-    pub fn take_off(&mut self) {
-        let Some(f) = self.flight.take() else { return };
-        let m = util::monitor_at(f.at.0, f.at.1);
-        let (st, motion) = (&self.st, self.motion);
-        let time = self.screens.iter_mut().find(|s| s.m.id == m).and_then(|s| s.fly(st, motion, &f));
-        // Switch from the moving picture to the thumbnail in the same compositor update.
-        self.at(Tick::Land, Instant::now() + time.unwrap_or_default());
-    }
-    pub fn land(&mut self) {
-        let Some(s) = self.st.shot.as_mut().filter(|s| s.away) else { return };
-        s.away = false;
-        self.dirty |= topic::PILL;
-        for screen in &mut self.screens {
-            if screen.end_flight() {
-                screen.land(Island::Status, self.motion);
-            }
-        }
-    }
-
-    fn stop_flight(&mut self) {
-        self.cancel(Tick::Land);
-        self.flight = None;
-        for screen in &mut self.screens {
-            screen.end_flight();
-        }
-    }
-
-    /// Its time is up, unless somebody is busy with it.
-    pub fn shot_expires(&mut self) {
-        let now = Instant::now();
-        let Some(s) = self.st.shot.filter(|s| s.until <= now) else { return };
-        let looking = self.panel() == Some(&What::Shot) || self.taking.is_some() || self.st.on_chip == Some(smooth_core::centre::Thing::Shot);
-        if looking {
-            self.st.shot = Some(Shot { until: now + LINGER, ..s });
-        } else {
-            self.drop_shot();
-        }
-    }
-    pub fn drop_shot(&mut self) {
-        if self.st.shot.take().is_some() {
-            self.stop_flight();
-            if self.panel() == Some(&What::Shot) {
-                self.close(false);
-            }
             self.dirty |= topic::PILL | topic::NOTES;
-            self.thin_out();
         }
+        Some(self.snipped(s, m))
     }
+
     /// Is this the Snipping Tool telling what is shown already?
     pub fn told_by_shot(&self, aumid: &str) -> bool {
         aumid.starts_with(SNIPPING) && self.shots.recent(Instant::now())
@@ -830,7 +822,6 @@ impl App {
     pub fn draw_on(&mut self, path: String) {
         self.expect();
         self.close(false);
-        self.drop_shot();
         util::thread("edit", move || {
             // A program can do nothing with a locked one.
             pictures::ours().lend(&path).map(|p| apps::draw_on(&p));
@@ -858,7 +849,7 @@ impl App {
         // Whoever stands around sees it too.
         let item = item.covered();
         // What hangs on the pointer: the picture, or a scrap with the text or the name on it.
-        let face = item.face().and_then(|p| [BIG, CARD_PICTURE, "preview:"].iter().find_map(|k| self.st.icons.borrow().get(&format!("{k}{p}")).cloned().flatten()));
+        let face = item.face().and_then(|p| [CARD_PICTURE, "preview:"].iter().find_map(|k| self.st.icons.borrow().get(&format!("{k}{p}")).cloned().flatten()));
         let (w, h) = match &face {
             Some(b) => {
                 let k = (200.0 / b.w as f32).min(150.0 / b.h as f32).min(1.0);
@@ -876,7 +867,8 @@ impl App {
                     p.stroke(a, 12.0, 1.0, st.pal.line);
                 }
                 None => {
-                    let mut ui = Ui::new(p, st, crate::ui::Ctx { docked: false, apps: 0, monitor, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true });
+                    let mut ui =
+                        Ui::new(p, st, crate::ui::Ctx { docked: false, apps: 0, monitor, w, h, widths: Default::default(), room: Default::default(), lines: 0, runs: 0, mail: true, night: false });
                     let c = ui.c;
                     ui.p.fill(a, 13.0, smooth_core::theme::over(c.card, c.solid));
                     let mut r = a.inset(7.0, 7.0);
@@ -891,13 +883,7 @@ impl App {
         win::capture(None);
         // Back to the program the user came from, which is often where it goes.
         self.close(true);
-        // It is on the pointer now, and no longer in the bar.
-        if let Some(s) = self.st.shot.as_mut().filter(|s| s.id == id) {
-            s.away = true;
-            self.stop_flight();
-            self.dirty |= topic::PILL;
-        }
-        self.taking = Some(Taking { face, ..Taking::new(id, Bitmap::new(pw, ph, bgra), (w, h), self.pointer()) });
+        self.taking = Some(Taking::new(id, Bitmap::new(pw, ph, bgra), (w, h), self.pointer()));
         self.aside();
         self.hang();
         if self.run.hands_off || !take::start(&self.link, load) {
@@ -941,22 +927,10 @@ impl App {
     pub fn taken(&mut self, yes: bool) {
         let Some(t) = self.taking.take() else { return };
         self.cancel(Tick::Level);
-        let shot = self.st.shot.filter(|s| s.id == t.id);
-        // A screenshot nobody wanted returns to the bar.
-        let back = t.face.filter(|_| shot.is_some() && !yes && !self.motion.flight().is_zero());
         // A download nobody took goes back as the card it is, and that is there with the next picture.
         let card = self.arrival_taken(t.id, yes) && !yes;
         for s in &mut self.screens {
-            s.let_go(self.motion, back.is_none() && !card);
-        }
-        if let Some(s) = shot {
-            if yes {
-                self.drop_shot();
-            } else {
-                self.st.shot = Some(Shot { until: Instant::now() + AGAIN, away: back.is_some(), ..s });
-                self.flight = back.map(|picture| Flight { picture, at: self.pointer(), width: t.size.0, fresh: false });
-                self.dirty |= topic::PILL | topic::NOTES;
-            }
+            s.let_go(self.motion, !card);
         }
         self.aside();
         if t.id == crate::adding::BLOCK {

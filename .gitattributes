@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.ico binary
+vendor/tinyasr/src/** -text
+vendor/tinyasr/LICENSE -text

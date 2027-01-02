@@ -33,11 +33,13 @@ pub fn found() -> Vec<Asked> {
 #[cfg(all(debug_assertions, target_arch = "x86_64"))]
 mod real {
     use super::{Asked, SERVICE};
+    use std::backtrace::Backtrace;
     use std::cell::Cell;
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
-    use std::sync::{Mutex, Once};
+    use std::sync::mpsc::{channel, Sender};
+    use std::sync::{Mutex, MutexGuard, Once, OnceLock};
     use std::time::Instant;
     use windows::core::{s, w, PCSTR};
     use windows::Win32::Foundation::HWND;
@@ -53,7 +55,19 @@ mod real {
     const DOORS: usize = 7;
     static BEHIND: [AtomicUsize; DOORS] = [const { AtomicUsize::new(0) }; DOORS];
     static THREAD: AtomicU32 = AtomicU32::new(0);
-    static FOUND: Mutex<Option<HashMap<u32, Asked>>> = Mutex::new(None);
+    /// What went through, by its stack. Nobody holds this for longer than a moment.
+    static SEEN: Mutex<Option<HashMap<u32, Seen>>> = Mutex::new(None);
+    struct Seen {
+        door: &'static str,
+        whom: u32,
+        times: u32,
+        longest: f64,
+        /// Until somebody has looked up the names.
+        stack: Option<Backtrace>,
+    }
+    /// Who had to answer, and the way there.
+    static NAMED: Mutex<Option<HashMap<u32, (String, String)>>> = Mutex::new(None);
+    static NEWS: OnceLock<Sender<()>> = OnceLock::new();
     thread_local!(static INSIDE: Cell<bool> = const { Cell::new(false) });
 
     /// Is this window somebody else's?
@@ -102,28 +116,51 @@ mod real {
         unsafe { NtAlpcQueryInformation(port, SERVER, &mut said, size_of_val(&said) as u32, std::ptr::null_mut()) };
         said[1]
     }
+    fn open<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// This is in the middle of a call, and Windows may hold a lock of its own around it. Looking up names waits for the one of all loaded
+    /// files, and whoever has that may wait for the first: then nothing went on any more. So only the bare stack is taken here.
     fn note(door: &'static str, took: f64, whom: u32) {
         let (mut frames, mut hash) = ([std::ptr::null_mut(); 60], 0);
         let n = unsafe { RtlCaptureStackBackTrace(2, frames.len() as u32, frames.as_mut_ptr(), &mut hash) };
         debug_assert!(n > 0);
-        let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
-        let found = found.get_or_insert_default();
-        if let Some(f) = found.get_mut(&hash) {
-            f.times += 1;
-            f.longest = f.longest.max(took);
+        let mut seen = open(&SEEN);
+        let seen = seen.get_or_insert_default();
+        if let Some(s) = seen.get_mut(&hash) {
+            s.times += 1;
+            s.longest = s.longest.max(took);
             return;
         }
-        let way = way(&std::backtrace::Backtrace::force_capture().to_string());
-        // Those of Windows that belong to nobody who works here do not let themselves be looked at.
-        let whom = crate::util::process_path(whom).map_or_else(|| SERVICE.into(), |p| crate::util::file_stem(&p).to_lowercase());
-        // The same place by another way is not worth another line. With `SMOOTH_ASKS` any test that is tried out by hand says it.
-        if !found.values().any(|f| f.way == way) {
-            if std::env::var_os("SMOOTH_ASKS").is_some() {
-                eprintln!("asks {whom} by {door}, {took:.1} ms: {way}");
-            }
-            crate::trace::late(&format!("asked another process on the thread of the interface ({whom}, {door}, {took:.1} ms): {way}"));
+        seen.insert(hash, Seen { door, whom, times: 1, longest: took, stack: Some(Backtrace::force_capture()) });
+        if let Some(n) = NEWS.get() {
+            let _ = n.send(());
         }
-        found.insert(hash, Asked { whom, door, way, times: 1, longest: took });
+    }
+    /// Looks up all names that are still missing. Not from within a call.
+    fn name_them() {
+        // One after the other, so that whoever comes second finds all of them.
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = open(&ONE);
+        let was = INSIDE.replace(true);
+        loop {
+            let next = open(&SEEN).iter_mut().flat_map(|s| s.iter_mut()).find_map(|(hash, s)| Some((*hash, s.stack.take()?, s.door, s.whom, s.longest)));
+            let Some((hash, stack, door, whom, took)) = next else { break };
+            let way = way(&stack.to_string());
+            // Those of Windows that belong to nobody who works here do not let themselves be looked at.
+            let whom = crate::util::process_path(whom).map_or_else(|| SERVICE.into(), |p| crate::util::file_stem(&p).to_lowercase());
+            let mut named = open(&NAMED);
+            let named = named.get_or_insert_default();
+            // The same place by another way is not worth another line. With `SMOOTH_ASKS` any test that is tried out by hand says it.
+            if !named.values().any(|n| n.1 == way) {
+                if std::env::var_os("SMOOTH_ASKS").is_some() {
+                    eprintln!("asks {whom} by {door}, {took:.1} ms: {way}");
+                }
+                crate::trace::late(&format!("asked another process on the thread of the interface ({whom}, {door}, {took:.1} ms): {way}"));
+            }
+            named.insert(hash, (whom, way));
+        }
+        INSIDE.set(was);
     }
     /// Our functions in a stack, and the last one that is not ours before them.
     fn way(stack: &str) -> String {
@@ -150,6 +187,9 @@ mod real {
         static ONCE: Once = Once::new();
         THREAD.store(unsafe { GetCurrentThreadId() }, Relaxed);
         ONCE.call_once(|| unsafe {
+            let (tx, rx) = channel();
+            let _ = NEWS.set(tx);
+            crate::util::thread("asks", move || rx.iter().for_each(|()| name_them()));
             let _ = LoadLibraryW(w!("win32u.dll"));
             put(0, "ntdll", s!("NtAlpcSendWaitReceivePort"), through::<0>);
             put(1, "win32u", s!("NtUserMessageCall"), through::<1>);
@@ -162,11 +202,14 @@ mod real {
     }
     /// All that was found so far, the slowest first. What goes the same way is one.
     pub fn found() -> Vec<Asked> {
+        name_them();
         let mut all: Vec<Asked> = vec![];
-        for f in FOUND.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|f| f.values()) {
-            match all.iter_mut().find(|a| a.way == f.way && a.door == f.door) {
-                Some(a) => (a.times, a.longest) = (a.times + f.times, a.longest.max(f.longest)),
-                None => all.push(f.clone()),
+        let named = open(&NAMED).clone().unwrap_or_default();
+        for (hash, s) in open(&SEEN).iter().flat_map(|s| s.iter()) {
+            let Some((whom, way)) = named.get(hash) else { continue };
+            match all.iter_mut().find(|a| a.way == *way && a.door == s.door) {
+                Some(a) => (a.times, a.longest) = (a.times + s.times, a.longest.max(s.longest)),
+                None => all.push(Asked { whom: whom.clone(), door: s.door, way: way.clone(), times: s.times, longest: s.longest }),
             }
         }
         all.sort_by(|a, b| b.longest.total_cmp(&a.longest));

@@ -3,6 +3,7 @@
 mod doubt;
 use crate::Post;
 pub use doubt::doubt;
+use smooth_core::hotkey::Combo;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use windows::Win32::Foundation::*;
@@ -47,6 +48,8 @@ pub enum Key {
     SwitchDone,
     /// Escape: stay here.
     SwitchCancel,
+    /// Escape, pressed on its own while the bar dictates.
+    Leave,
     /// A key pressed while the switcher is open.
     SwitchKey(u16),
     VolumeUp,
@@ -56,6 +59,8 @@ pub enum Key {
     Language,
     /// A shortcut that belongs to Windows, but Windows did not get to see it. With Shift?
     Native(u16, bool),
+    /// Win+Shift+S, for somebody who wants a screenshot from us and not from Windows.
+    Snip,
 }
 
 /// What is held besides Win when a number asks for an app.
@@ -90,9 +95,13 @@ pub static WIN: AtomicBool = AtomicBool::new(false);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
+/// Escape is ours, whoever has the keyboard: the bar dictates.
+pub static ESCAPE: AtomicBool = AtomicBool::new(false);
 /// The letter that opens the chat together with Win, or 0.
 pub static CHAT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 pub static NOTES: AtomicBool = AtomicBool::new(false);
+/// Win+Shift+S is ours.
+pub static SNIPS: AtomicBool = AtomicBool::new(false);
 /// Whether anybody wants to know of `Key::Language`: 1 for another language, 2 also for another way to write the same one.
 pub static LANGUAGE: AtomicU8 = AtomicU8::new(0);
 /// Between the first Tab and the release of Alt. The hook sets and clears it, so that it is right for the next key even
@@ -103,10 +112,17 @@ static THREAD: AtomicU32 = AtomicU32::new(0);
 /// When keys for a screenshot were pressed last, in milliseconds since the start of Windows; 0 for never.
 static SNIP: AtomicU64 = AtomicU64::new(0);
 
-/// Seconds since keys for a screenshot were pressed: Print Screen or Win+Shift+S.
+/// Seconds since Windows was asked for a screenshot: with Print Screen or Win+Shift+S, or by us.
 pub fn since_snip() -> Option<u64> {
+    snip_ms().map(|ms| ms / 1000)
+}
+pub fn snip_ms() -> Option<u64> {
     let t = SNIP.load(Relaxed);
-    (t != 0).then(|| unsafe { GetTickCount64() }.saturating_sub(t) / 1000)
+    (t != 0).then(|| unsafe { GetTickCount64() }.saturating_sub(t))
+}
+/// Windows is asked for one now.
+pub fn snip_begins() {
+    SNIP.store(unsafe { GetTickCount64() }, Relaxed);
 }
 
 const SHIFTS: [VIRTUAL_KEY; 3] = [VK_LSHIFT, VK_RSHIFT, VK_SHIFT];
@@ -179,7 +195,9 @@ struct On {
     /// With this letter Win opens the chat.
     chat: u16,
     notes: bool,
+    snips: bool,
     switching: bool,
+    escape: bool,
     /// Windows refuses the keys we would slip in. Some games see to that, even while they are minimised. Then the only
     /// way to keep its Start menu closed is not to tell it about Win at all.
     deaf: bool,
@@ -283,8 +301,9 @@ impl Machine {
         }
         let was = std::mem::replace(&mut self.down[i], down);
         let mut out = self.decide(vk, down, was, injected, on, now);
-        // Escape or Enter ended the choice and is still held: Alt+Escape and Alt+Enter mean something to Windows.
-        out.swallow |= down && was && self.alt && self.eaten[i];
+        // Escape or Enter ended the choice and is still held: Alt+Escape and Alt+Enter mean something to Windows. And the Escape that
+        // has ended a dictation is none for the program behind it.
+        out.swallow |= down && was && (self.alt || vk == VK_ESCAPE.0) && self.eaten[i];
         if !down {
             out.swallow = std::mem::take(&mut self.eaten[i]);
         } else if !out.swallow {
@@ -373,6 +392,9 @@ impl Machine {
         if (on.win || on.win_only) && v == VK_ESCAPE && !self.win && !self.alt && !self.shift && (self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]) {
             return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Win) };
         }
+        if on.escape && v == VK_ESCAPE && !self.win && !self.alt && !self.shift && !self.down[VK_LCONTROL.0 as usize] && !self.down[VK_RCONTROL.0 as usize] {
+            return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Leave) };
+        }
         if on.switching && self.alt {
             self.alt_kept = true;
             let k = match v {
@@ -409,6 +431,7 @@ impl Machine {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
                     k if k == on.chat && !self.shift => Some(Key::Chat),
+                    0x53 if on.snips && self.shift => Some(Key::Snip),
                     _ if !on.win => None,
                     0x30..=0x39 => Some(Key::App(numbered(vk), if self.shift { With::Shift } else { With::None })),
                     0x54 => Some(Key::Bar(self.shift)),
@@ -416,7 +439,7 @@ impl Machine {
                     0x42 if !self.shift => Some(Key::Tray),
                     0x58 if !self.shift => Some(Key::Tools),
                     0x4E if on.notes && !self.shift => Some(Key::Notifications),
-                    // Win+Shift+S is a screenshot and stays with Windows.
+                    // Win+Shift+S is a screenshot and stays with Windows, unless somebody has given it to us.
                     0x53 | 0x51 if !self.shift => Some(Key::Search),
                     _ => None,
                 };
@@ -516,6 +539,50 @@ pub fn paste() {
         SendInput(&[press(VK_CONTROL, false), press(VK_V, false), press(VK_V, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
     }
 }
+/// How a program is told to paste.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paste {
+    Usual,
+    /// Windows Terminal: Ctrl+V may be the business of what runs in it.
+    Terminal,
+    /// Git Bash and the like.
+    Insert,
+}
+/// Whether Windows has taken any of the keys. If only some, nobody knows what became of them.
+pub fn paste_as(how: Paste) -> bool {
+    let insert = |up| {
+        let mut i = press(VK_INSERT, up);
+        // The one of its own, and not the zero of the number pad.
+        unsafe { i.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY };
+        i
+    };
+    let (c, s, v) = ([VK_CONTROL].map(|k| [press(k, false), press(k, true)])[0], [press(VK_SHIFT, false), press(VK_SHIFT, true)], [press(VK_V, false), press(VK_V, true)]);
+    let all = match how {
+        Paste::Usual => vec![c[0], v[0], v[1], c[1]],
+        Paste::Terminal => vec![c[0], s[0], v[0], v[1], s[1], c[1]],
+        Paste::Insert => vec![s[0], insert(false), insert(true), s[1]],
+    };
+    unsafe { SendInput(&all, size_of::<INPUT>() as i32) != 0 }
+}
+/// Type a text for the user, whatever is on their keyboard. All of it at once, so that nothing gets in between. How many characters of it
+/// Windows has taken: it may stop in the middle.
+pub fn write(text: &str) -> usize {
+    let all = typed(text);
+    whole(text, if all.is_empty() { 0 } else { unsafe { SendInput(&all, size_of::<INPUT>() as i32) as usize } })
+}
+/// So many characters are there after so many inputs. A key that is only down has written its letter already; half a character has not.
+fn whole(text: &str, inputs: usize) -> usize {
+    let mut units = inputs.div_ceil(2);
+    text.chars().take_while(|c| units.checked_sub(c.len_utf16()).map(|n| units = n).is_some()).count()
+}
+fn typed(text: &str) -> Vec<INPUT> {
+    let letter = |c: u16, up: bool| {
+        let flags = KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { Default::default() };
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wScan: c, dwFlags: flags, dwExtraInfo: OURS, ..Default::default() } } }
+    };
+    // Enter would send a message. Nobody hands us one, and if somebody does, it is a space.
+    text.encode_utf16().map(|c| if c == b'\n' as u16 || c == b'\r' as u16 { b' ' as u16 } else { c }).flat_map(|c| [letter(c, false), letter(c, true)]).collect()
+}
 /// The right to come to the front a moment later, when a program that runs as administrator may be there: Windows takes no
 /// input from us then. It lets whoever's hotkey is pressed come forward, so one is pressed that is on no keyboard.
 pub struct Right;
@@ -536,6 +603,55 @@ impl Drop for Right {
     fn drop(&mut self) {
         for id in [1, 2] {
             let _ = unsafe { UnregisterHotKey(None, id) };
+        }
+    }
+}
+/// A key of somebody's own, which is Windows' own way of doing this: no hook, and nobody hears of any other key. `false`: somebody else
+/// has it already.
+pub fn reserve(owner: isize, id: i32, c: Combo) -> bool {
+    let mut with = MOD_NOREPEAT;
+    for (on, m) in [(c.ctrl, MOD_CONTROL), (c.alt, MOD_ALT), (c.shift, MOD_SHIFT), (c.win, MOD_WIN)] {
+        if on {
+            with |= m;
+        }
+    }
+    unsafe { RegisterHotKey(Some(crate::util::hwnd(owner)), id, with, c.vk as u32) }.is_ok()
+}
+pub fn release(owner: isize, id: i32) {
+    let _ = unsafe { UnregisterHotKey(Some(crate::util::hwnd(owner)), id) };
+}
+/// This key together with what is held just now.
+pub fn with_held(vk: u16) -> Combo {
+    let held = |v: VIRTUAL_KEY| unsafe { GetAsyncKeyState(v.0 as i32) } < 0;
+    Combo { ctrl: held(VK_CONTROL), alt: held(VK_MENU), shift: held(VK_SHIFT), win: held(VK_LWIN) || held(VK_RWIN), vk }
+}
+/// What these keys write on the keyboard that is in use, if they write anything.
+pub fn types(c: Combo) -> Option<char> {
+    let mut held = [0u8; 256];
+    for (on, v) in [(c.ctrl, VK_CONTROL), (c.alt, VK_MENU), (c.shift, VK_SHIFT)] {
+        held[v.0 as usize] = if on { 0x80 } else { 0 };
+    }
+    let mut out = [0u16; 8];
+    // The 4 leaves alone what an accent is waiting for.
+    let n = unsafe { ToUnicodeEx(c.vk as u32, MapVirtualKeyW(c.vk as u32, MAPVK_VK_TO_VSC), &held, &mut out, 4, Some(GetKeyboardLayout(0))) };
+    char::decode_utf16(out[..n.clamp(0, 1) as usize].iter().copied()).next()?.ok().filter(|t| !t.is_control())
+}
+/// What is written on that key.
+pub fn name(vk: u16) -> String {
+    let c = Combo { ctrl: false, alt: false, shift: false, win: false, vk };
+    if let Some(t) = types(c).filter(|t| !t.is_whitespace()) {
+        return t.to_uppercase().collect();
+    }
+    unsafe {
+        let scan = MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC_EX);
+        // Those beside the numbers share their place with some of them.
+        let beside = matches!(vk, 0x21..=0x28 | 0x2C..=0x2E) || scan >> 8 == 0xE0;
+        let mut out = [0u16; 40];
+        let n = GetKeyNameTextW(((scan & 0xff) << 16 | (beside as u32) << 24) as i32, &mut out);
+        if n > 0 {
+            String::from_utf16_lossy(&out[..n as usize])
+        } else {
+            c.write()
         }
     }
 }
@@ -575,14 +691,16 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     clips: CLIPS.load(Relaxed),
                     chat: CHAT.load(Relaxed),
                     notes: NOTES.load(Relaxed),
+                    snips: SNIPS.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
+                    escape: ESCAPE.load(Relaxed),
                     deaf: false,
                 };
                 let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                 let vk = k.vkCode as u16;
                 let v = VIRTUAL_KEY(vk);
-                if v == VK_SNAPSHOT || down && v == VK_S && held(VK_SHIFT) && (held(VK_LWIN) || held(VK_RWIN)) {
-                    SNIP.store(GetTickCount64(), Relaxed);
+                if v == VK_SNAPSHOT || !on.snips && down && v == VK_S && held(VK_SHIFT) && (held(VK_LWIN) || held(VK_RWIN)) {
+                    snip_begins();
                 }
                 let h = Held { win: held(VK_LWIN) || held(VK_RWIN), alt: held(VK_MENU), shift: held(VK_SHIFT), ctrl: held(VK_CONTROL) };
                 let language = LANGUAGE.load(Relaxed);
@@ -608,7 +726,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 };
                 let (ready, v) = STATE.with_borrow_mut(|(m, _)| (m.may_switch(vk, down, &on), m.step(vk, down, &on, k.time, injected)));
                 if v.key == Some(Key::Native(VK_S.0, true)) {
-                    SNIP.store(GetTickCount64(), Relaxed);
+                    snip_begins();
                 }
                 // First of all: what the shell does with the key may bring a program to the front that runs as administrator,
                 // and with that in front Windows takes no keys from us.
@@ -683,7 +801,21 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, chat: 0x59, notes: true, switching: false, deaf: false };
+
+    #[test]
+    fn every_character_is_typed_and_a_new_line_sends_nothing() {
+        let keys: Vec<_> = typed("é😀\n.").iter().map(|i| unsafe { i.Anonymous.ki }).map(|k| (k.wVk.0, k.wScan, k.dwFlags.contains(KEYEVENTF_KEYUP))).collect();
+        let of = |c: u16| [(0, c, false), (0, c, true)];
+        assert_eq!(keys, [of(0xe9).as_slice(), &of(0xd83d), &of(0xde00), &of(32), &of(46)].concat());
+        assert!(typed("a\n").iter().all(|i| unsafe { i.Anonymous.ki }.dwExtraInfo == OURS));
+    }
+    #[test]
+    fn what_windows_took_is_counted_in_whole_characters() {
+        // Two inputs for a letter, four for a character of two halves.
+        let at = |n| whole("é😀.", n);
+        assert_eq!([0, 1, 2, 3, 4, 5, 6, 7, 8].map(at), [0, 1, 1, 1, 1, 2, 2, 3, 3]);
+    }
+    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, chat: 0x59, notes: true, snips: false, switching: false, escape: false, deaf: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }
@@ -746,6 +878,28 @@ mod tests {
         }
     }
     #[test]
+    fn a_screenshot_is_ours_only_for_whoever_wants_it() {
+        let (shift, s) = (VK_LSHIFT.0, VK_S.0);
+        let press = [(LWIN, true), (shift, true), (s, true), (s, true), (s, false), (shift, false), (LWIN, false)];
+        let ours = On { snips: true, ..ALL };
+        // Also without the other keys with Win, and where Windows refuses what we slip in.
+        for on in [On { snips: true, ..ALL }, On { snips: true, win: false, ..ALL }, On { snips: true, deaf: true, ..ALL }] {
+            let v = run(&mut Machine::default(), &on, &press);
+            assert_eq!(v.iter().filter_map(|v| v.key).collect::<Vec<_>>(), [Key::Snip], "once, and Start does not open after it");
+            assert!(v[2..5].iter().all(|v| v.swallow), "Windows would take one as well");
+            assert!(v[2].mask && v[6].mask, "Windows would open its Start");
+        }
+        // Nobody has asked for it, or a game has the keys: then all of it is for Windows.
+        for on in [ALL, On { win_only: true, win: false, ..ALL }] {
+            assert!(run(&mut Machine::default(), &on, &press).iter().all(|v| *v == Verdict::default()));
+        }
+        // The search, a program's own Ctrl+Shift+S, and with one key more it is another shortcut.
+        assert_eq!(run(&mut Machine::default(), &ours, &[(LWIN, true), (s, true)])[1].key, Some(Key::Search));
+        for keys in [&[(VK_LCONTROL.0, true), (shift, true), (s, true)][..], &[(LWIN, true), (VK_LCONTROL.0, true), (shift, true), (s, true)], &[(LWIN, true), (ALT, true), (shift, true), (s, true)]] {
+            assert!(run(&mut Machine::default(), &ours, keys).iter().all(|v| *v == Verdict::default()));
+        }
+    }
+    #[test]
     fn workspaces_by_their_number() {
         const CTRL: u16 = VK_LCONTROL.0;
         for (vk, want) in [(VK_1.0, Some(0)), (VK_9.0, Some(8)), (VK_0.0, None)] {
@@ -762,7 +916,7 @@ mod tests {
     }
     #[test]
     fn game_mode_keeps_win_combinations_native() {
-        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, chat: 0, notes: false, switching: false, deaf: false };
+        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, chat: 0, notes: false, snips: false, switching: false, escape: false, deaf: false };
         for win in [LWIN, VK_RWIN.0] {
             let press = [(win, true), (win, false)];
             assert_eq!(run(&mut Machine::default(), &on, &press)[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
@@ -811,7 +965,7 @@ mod tests {
     #[test]
     fn game_switcher_works_with_or_without_start() {
         for win_only in [false, true] {
-            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, chat: 0, notes: false, switching: false, deaf: false };
+            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, chat: 0, notes: false, snips: false, switching: false, escape: false, deaf: false };
             let mut m = Machine::default();
             let start = run(&mut m, &on, &[(ALT, true), (TAB, true)]);
             assert_eq!(start[1], Verdict { swallow: true, mask: false, key: Some(Key::Switch { back: false, new: true }) });
@@ -994,6 +1148,20 @@ mod tests {
         assert!(v[3].swallow && v[7].swallow, "Windows never saw Tab go down");
     }
     /// With Ctrl the windows stay, and with that the hook has done its part: what comes next goes to whoever has the keyboard.
+    #[test]
+    fn escape_ends_a_dictation_and_nothing_else_hears_of_it() {
+        let on = On { win_only: false, win: false, alt_tab: false, volume: false, clips: false, chat: 0, notes: false, escape: true, ..ALL };
+        let mut m = Machine::default();
+        let first = run(&mut m, &on, &[(VK_ESCAPE.0, true)]);
+        assert!(first[0].swallow && first[0].key == Some(Key::Leave));
+        // The bar is itself again, and the finger is still on the key.
+        let off = On { escape: false, ..on };
+        assert!(run(&mut m, &off, &[(VK_ESCAPE.0, true), (VK_ESCAPE.0, false)]).iter().all(|v| v.swallow && v.key.is_none()));
+        assert!(run(&mut m, &off, &[(VK_ESCAPE.0, true), (VK_ESCAPE.0, false)]).iter().all(|v| !v.swallow));
+        // With another key it means something else, and all others are for writing.
+        let on = On { escape: true, ..off };
+        assert!(run(&mut m, &on, &[(VK_LSHIFT.0, true), (VK_ESCAPE.0, true), (VK_ESCAPE.0, false), (VK_LSHIFT.0, false), (0x41, true), (0x41, false)]).iter().all(|v| !v.swallow));
+    }
     #[test]
     fn with_ctrl_the_windows_stay() {
         const CTRL: u16 = VK_LCONTROL.0;
@@ -1211,7 +1379,7 @@ mod tests {
         assert_eq!(v[2], Verdict { swallow: true, ..Default::default() }, "holding the key does not repeat");
         assert!(v[3].swallow && !v[4].swallow);
         // During a game too, where only Win alone is ours.
-        let game = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, chat: 0, notes: false, switching: false, deaf: false };
+        let game = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, chat: 0, notes: false, snips: false, switching: false, escape: false, deaf: false };
         let v = run(&mut Machine::default(), &game, &[(CTRL, true), (ESC, true), (ESC, false), (CTRL, false)]);
         assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Win) });
         assert!(v[2].swallow && !v[3].swallow);

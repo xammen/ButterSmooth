@@ -24,6 +24,18 @@ pub fn file(kind: &str, pattern: PCWSTR) -> Option<String> {
     }
 }
 
+/// The same for a folder.
+pub fn folder() -> Option<String> {
+    unsafe {
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        d.SetOptions(d.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+        d.Show(None).ok()?;
+        d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take)
+    }
+}
+
 /// The same, and as many as somebody likes.
 pub fn files(kind: &str, pattern: PCWSTR) -> Vec<String> {
     unsafe {

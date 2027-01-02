@@ -656,6 +656,7 @@ mod tests {
             lines: 0,
             runs: 0,
             mail: true,
+            night: false,
         };
         let tall_on = |st: &State, w: f32, h: f32| crate::views::size(st, &gfx.shared, ctx(w, h), &What::Start).1;
         // As on a PC: far more apps than fit.
@@ -722,6 +723,7 @@ mod tests {
             lines: 0,
             runs: 0,
             mail: true,
+            night: false,
         };
         let see = |st: &State| {
             let mut out = Out::default();

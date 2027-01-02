@@ -14,6 +14,7 @@ use smooth_core::i18n::tr;
 use smooth_core::ics::Event;
 use smooth_core::music::{self, Music};
 use smooth_core::paper::Paper;
+use smooth_core::pass::Pass;
 use smooth_core::progress::Load;
 use smooth_core::release::{Release, Version};
 use smooth_core::screens::{Plug, Reach};
@@ -55,7 +56,6 @@ pub enum What {
     /// What was copied, to choose from.
     Clips,
     /// The screenshot that was just taken.
-    Shot,
     /// The chat with Claude, ChatGPT and Gemini.
     Chat,
     /// A new version, and what is new in it.
@@ -83,6 +83,8 @@ pub enum What {
     Welcome(u8),
     /// What the package from the Microsoft Store asks before anything of Windows changes.
     Asked,
+    /// The bar while it is something else.
+    Guise(crate::guise::Guise),
     /// A finished download at the side of the screen, by its number; 0 is the line at the end of them.
     Arrival(u64),
 }
@@ -211,6 +213,8 @@ pub enum Field {
     Chat,
     ChatFind,
     ChatName,
+    /// What somebody writes on a screenshot. The field is the picture itself.
+    Caption,
     /// What went wrong, and what somebody was doing.
     BugWhat,
     BugDoing,
@@ -237,7 +241,7 @@ impl Field {
     }
     /// It has room for more than a line.
     pub fn tall(self) -> bool {
-        matches!(self, Self::Chat | Self::BugWhat | Self::BugDoing)
+        matches!(self, Self::Chat | Self::BugWhat | Self::BugDoing | Self::Caption)
     }
     pub fn secret(self) -> bool {
         matches!(self, Self::MailPassword | Self::WifiPassword | Self::ClaudeKey | Self::ChatGptKey | Self::GeminiKey)
@@ -460,6 +464,17 @@ pub enum Act {
     Toggle(What),
     WindowsStart,
     Close,
+    /// The tools come out beside their button, or go back; and one of them is used.
+    Toolbox,
+    Use(crate::toolbox::Tool),
+    /// Choose a key for it.
+    Hear(crate::toolbox::Tool),
+    /// Choose where screenshots are saved.
+    ShotFolder,
+    /// The tools of a screenshot, in the bar.
+    Shoot(crate::shoot::Shooting),
+    /// Dictation.
+    Speak(crate::dictation::Speak),
     /// Put the window of the settings away.
     Minimize,
     App(String),
@@ -542,6 +557,8 @@ pub enum Act {
     NotesClear,
     Noting(crate::notes::Noting),
     CopyCode,
+    /// Open the link that is offered. It is not in here: nothing may write it down.
+    Follow,
     Day(Date),
     Cal(crate::calendar::Diary),
     /// Something about the folders of Start.
@@ -885,6 +902,8 @@ pub enum To {
     Update,
     /// Somebody was muted, and a click takes it back.
     Unmute,
+    /// Several came while nobody was there, and a click opens the list.
+    List,
 }
 
 /// What is known about new versions.
@@ -987,15 +1006,17 @@ pub struct Code {
     pub until: Instant,
     /// It came with a mail.
     pub mail: bool,
+    /// No code, but the one link a mail was sent for. Then there are no digits, and "copied" means that it was opened.
+    pub way: Option<Way>,
 }
-
-/// A screenshot on offer beside the clock.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Shot {
-    pub id: u64,
-    pub until: Instant,
-    /// Its picture is still on the way there.
-    pub away: bool,
+/// Such a link, and the message it stands in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Way {
+    pub pass: Pass,
+    pub user: String,
+    pub uid: u32,
+    /// It came in the place of another offer, and is not opened before this.
+    pub calm: Option<Instant>,
 }
 
 /// The pointer rests on the music in the bar, so it shows its buttons.
@@ -1088,6 +1109,11 @@ pub struct State {
     /// The questions of the very first start, as long as they are not over.
     pub asked: Option<Asked>,
     pub tour: Option<Tour>,
+    pub toolbox: crate::toolbox::Toolbox,
+    /// The screen on which the bar is something else, and what.
+    pub guise: Option<(isize, crate::guise::Guise)>,
+    pub shoot: crate::shoot::Shoot,
+    pub voice: crate::dictation::Voice,
     /// Who asks or tells something in the place of the music.
     pub guests: crate::resume::Guests,
     pub arrivals: crate::arrivals::Arrivals,
@@ -1187,7 +1213,6 @@ pub struct State {
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
-    pub shot: Option<Shot>,
     /// The chip beside the clock that the pointer is on.
     pub on_chip: Option<centre::Thing>,
     /// The screen on whose bar the timer is pointed at, or has the keyboard: its words give way to its buttons there.
@@ -1379,6 +1404,13 @@ impl State {
         let windows = self.look.accent.map(|c| smooth_core::color::readable(smooth_core::color::rgb(c)));
         smooth_core::theme::palette(look, smooth_core::theme::dark(look, self.look.dark), self.accent, windows)
     }
+    /// The same on a plate that is always dark, as it lies over a screen that is dark as well.
+    pub fn night(&self) -> Palette {
+        let windows = self.look.accent.map(|c| smooth_core::color::readable(smooth_core::color::rgb(c)));
+        let dark = if self.pal.dark { self.pal } else { smooth_core::theme::palette(&self.cfg.look, true, self.accent, windows) };
+        // As the row of a picture that floats: see `DARK` in `floats.rs`.
+        Palette { solid: crate::shoot::DARK, rim: Color::WHITE.alpha(0.16), ..dark }
+    }
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = smooth_core::color::BUTTER;
         let now = os::util::local_now();
@@ -1416,6 +1448,10 @@ impl State {
             packaged: false,
             asked: None,
             tour: None,
+            toolbox: Default::default(),
+            guise: None,
+            shoot: Default::default(),
+            voice: Default::default(),
             guests: Default::default(),
             arrivals: Default::default(),
             spaces: Default::default(),
@@ -1477,7 +1513,6 @@ impl State {
             toast: None,
             reading: None,
             code: None,
-            shot: None,
             on_chip: None,
             on_timer: None,
             volume_until: None,
@@ -1728,10 +1763,10 @@ impl State {
     /// Let go of the pictures nobody has looked at for longest, until the large ones take no more than `most` bytes. Whatever is
     /// still in use will be asked for again; so that this is never seen, those in the bar stay.
     pub fn thin_pictures(&self, most: usize) {
-        use crate::icons::{BIG, COVER, FACE, PERSON};
+        use crate::icons::{COVER, FACE, PERSON};
         const MANY: usize = 500;
         let mut icons = self.icons.borrow_mut();
-        let large = |k: &str| [COVER, BIG, FACE, "preview:", "wall:"].iter().any(|p| k.starts_with(p));
+        let large = |k: &str| [COVER, FACE, "preview:", "wall:"].iter().any(|p| k.starts_with(p));
         let bytes = |i: &Option<Rc<Bitmap>>| i.as_ref().map_or(0, |i| i.bgra.len());
         let mut sum: usize = icons.iter().filter(|(k, _)| large(k)).map(|(_, i)| bytes(i)).sum();
         // By a good part at once, or the next picture would have to go through all of them again.
@@ -1760,8 +1795,12 @@ impl State {
     /// Is `filed` what Windows made of `balloon`, a message that came with a tray icon? Another app with the same words
     /// is not meant; a sender that is no app has no name to borrow.
     pub fn same_message(&self, balloon: &os::notify::Note, filed: &os::notify::Note) -> bool {
+        (&balloon.title, &balloon.body) == (&filed.title, &filed.body) && (balloon.at - filed.at).abs() <= 5 && self.may_be_from(&self.sender(balloon), filed)
+    }
+    /// Whether the sender of a balloon can be the one Windows filed a message under.
+    pub fn may_be_from(&self, balloon: &str, filed: &os::notify::Note) -> bool {
         let from = self.sender(filed);
-        (&balloon.title, &balloon.body) == (&filed.title, &filed.body) && (balloon.at - filed.at).abs() <= 5 && (from == self.sender(balloon) || self.app(&from).is_none())
+        from == balloon || self.app(&from).is_none()
     }
     /// The app a program is part of, or else the program itself.
     pub fn app_of(&self, exe: String) -> String {
@@ -1840,9 +1879,8 @@ impl State {
                 v.push(t)
             }
         };
-        add(centre::Thing::Code, self.code.as_ref().is_some_and(|c| c.until > now));
+        add(centre::Thing::Code, self.offer().is_some_and(|c| c.until > now));
         add(centre::Thing::Message, self.toast.as_ref().is_some_and(|t| t.until > now));
-        add(centre::Thing::Shot, self.shot.is_some_and(|s| s.until > now && self.stash.get(s.id).is_some()));
         add(centre::Thing::Timer, self.timer.is_some());
         add(centre::Thing::Event, self.near_event().is_some());
         add(centre::Thing::Agents, !self.busy_agents().is_empty() && !told);
@@ -1856,11 +1894,16 @@ impl State {
         }
         centre::chips(&self.things(), self.on_chip, centre::Room::Full)
     }
+    /// The code or the link that is offered. Of a code only dots are seen while somebody records the screen; a link cannot be used
+    /// unseen, as the browser shows all of it. So it is not there, and comes back if there is still time.
+    pub fn offer(&self) -> Option<&Code> {
+        self.code.as_ref().filter(|c| c.way.is_none() || !self.watched())
+    }
     /// A code has just come with a mail, and the widget of the mail is on the bar to say so. Beside the clock it would stand
     /// there a second time.
     pub fn code_by_mail(&self, monitor: isize) -> bool {
         let now = Instant::now();
-        self.code.as_ref().is_some_and(|c| c.mail && c.until > now) && self.row_on(monitor).has(Island::Mail) && !self.arranges(monitor)
+        self.offer().is_some_and(|c| c.mail && c.until > now) && self.row_on(monitor).has(Island::Mail) && !self.arranges(monitor)
     }
     /// There is more than one mailbox, so it matters which one a mail came to.
     pub fn several(&self) -> bool {

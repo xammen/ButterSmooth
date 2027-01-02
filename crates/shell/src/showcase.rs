@@ -25,6 +25,7 @@ use windows_numerics::{Vector2, Vector3};
 mod block;
 mod props;
 mod skit;
+mod tool;
 pub use block::{Block, Perch, Seat};
 #[cfg(test)]
 pub use props::Pane;
@@ -51,6 +52,14 @@ pub enum Sight {
     Volume,
     /// A gesture that the clock shows, and what it does.
     Tips,
+    /// The toolbox opens, an area is taken, and its picture says what can be done with it.
+    Shot,
+    /// Somebody draws on it.
+    Sketch,
+    /// It stays on the screen, and goes to another one.
+    Pinned,
+    /// Words that are said, and where they go.
+    Dictation,
 }
 impl Sight {
     pub fn find(word: &str) -> Option<Sight> {
@@ -66,6 +75,10 @@ impl Sight {
             "alt-tab" => Sight::Tabs,
             "volume" => Sight::Volume,
             "tips" => Sight::Tips,
+            "toolbox" => Sight::Shot,
+            "drawing" => Sight::Sketch,
+            "pinned" => Sight::Pinned,
+            "dictation" => Sight::Dictation,
             _ => return None,
         })
     }
@@ -83,6 +96,10 @@ impl Sight {
             Sight::Tabs => "Alt+Tab",
             Sight::Volume => tr("The volume"),
             Sight::Tips => tr("The tips"),
+            Sight::Shot => tr("Screenshots"),
+            Sight::Sketch => tr("Draw on it"),
+            Sight::Pinned => tr("Always on the screen"),
+            Sight::Dictation => tr("Dictation"),
         }
     }
     /// How long it is there before the next one comes by itself.
@@ -92,12 +109,20 @@ impl Sight {
             Sight::Tabs => 5400,
             Sight::Volume => 6800,
             Sight::Tips => 7400,
+            Sight::Shot => 8000,
+            Sight::Sketch => 7400,
+            Sight::Pinned => 6600,
+            Sight::Dictation => 9400,
             _ => 6200,
         })
     }
     /// More than one thing has its part in it; see `skit.rs`.
     pub fn plays(self) -> bool {
-        matches!(self, Sight::Mails | Sight::Tabs | Sight::Volume | Sight::Tips)
+        matches!(self, Sight::Mails | Sight::Tabs | Sight::Volume | Sight::Tips) || self.tools()
+    }
+    /// One of the tools of the bar; see `tool.rs`.
+    fn tools(self) -> bool {
+        matches!(self, Sight::Shot | Sight::Sketch | Sight::Pinned | Sight::Dictation)
     }
     /// It is wide, and its words go under it. The others are tall, and have them at their side.
     pub fn wide(self) -> bool {
@@ -109,6 +134,7 @@ impl Sight {
             Sight::Mails => What::Mail,
             Sight::Tabs => What::Overview,
             Sight::Volume => What::Player,
+            Sight::Shot | Sight::Sketch | Sight::Pinned | Sight::Dictation => What::Island(Island::Toolbox),
             Sight::Screens => What::Desk,
             Sight::Themes => What::Quick(Quick::Main),
             Sight::Clips => What::Clips,
@@ -221,7 +247,7 @@ fn made(st: &State, sight: Sight) -> State {
             crate::render::devices(&mut s, false);
         }
         Sight::Spaces => crate::sample::desks(&mut s),
-        Sight::Mails | Sight::Tabs | Sight::Volume | Sight::Tips => {
+        _ => {
             let by = st.today().days() - s.today().days();
             (s.now, s.day) = (st.now, st.today());
             s.events.iter_mut().for_each(|e| (e.start, e.end) = (e.start + by * 86_400, e.end + by * 86_400));

@@ -323,6 +323,11 @@ impl App {
         }
         self.tube_do(q);
     }
+    /// If this is the tab: our copy that its browser has started, by which the browser is found.
+    pub fn tab_browser(&self, t: &Track) -> Option<u32> {
+        let l = self.to.tube.as_ref().filter(|_| t.key == TAB)?;
+        l.listener.process(l.at?)
+    }
     /// Every line hears it, also one of a browser that plays nothing.
     pub fn tube_all(&self, what: &serde_json::Value) {
         let Some(l) = &self.to.tube else { return };

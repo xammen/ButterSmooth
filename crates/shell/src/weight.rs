@@ -177,7 +177,7 @@ fn config() -> Config {
     c.bar.order = vec![Apps, Memory, Cpu, Network, Music, System, Status];
     c
 }
-const PLACES: [&str; 45] = [
+const PLACES: [&str; 44] = [
     "themes",
     "arranging",
     "screens",
@@ -210,7 +210,6 @@ const PLACES: [&str; 45] = [
     "power",
     "weather",
     "menu",
-    "shot",
     "mail-inbox",
     "mail-letter",
     "mail-sorted",
@@ -660,14 +659,14 @@ fn quiet_at_rest() {
     }
 }
 
-/// What the notes of a version cost: each scene while it plays and once it is through, the question, and the last page. Whatever the page has
+/// What the notes of a version cost: each scene while it plays and once it is through, and the last page. Whatever the page has
 /// come to, it may stand there for an hour, and then nothing may wake anybody for it.
 #[test]
 #[ignore = "needs a desktop; takes a minute"]
 fn the_notes_at_rest() {
     let Some(_) = std::env::var_os("SMOOTH_HOME") else { return };
     let (_queue, mut a) = begin();
-    let md = include_str!("../../../CHANGELOG.md").split("\n## ").nth(1).and_then(|t| t.split_once('\n')).unwrap().1;
+    let md = include_str!("../../../CHANGELOG.md").split("\n## ").find(|t| t.starts_with("0.3.0")).and_then(|t| t.split_once('\n')).unwrap().1;
     a.st.update.papers = vec![smooth_core::paper::read(smooth_core::release::Version::own(), None, md, "fr")];
     a.memory.unwelcomed = true;
     a.run_for(4000);
@@ -676,18 +675,25 @@ fn the_notes_at_rest() {
     a.run_for(200);
     a.notes_held();
     let mut all = vec![];
-    for (i, name) in ["mails", "alt-tab", "volume", "tips", "the question", "the last page"].into_iter().enumerate() {
+    for (i, name) in ["toolbox", "drawing", "pinned", "dictation", "the last page"].into_iter().enumerate() {
         if i > 0 {
             a.turn_to(i, true);
         }
         if i < 4 {
             rest(&mut a, &format!("{name}, playing"), 6);
+            // Some take longer than that, and what they moved last has to come to rest as well.
+            let since = Instant::now();
+            while !a.screens.iter().any(|s| s.showcase().is_some_and(|c| c.over())) {
+                assert!(since.elapsed() < Duration::from_secs(6), "{name}: it does not end");
+                a.run_for(50);
+            }
             a.run_for(1600);
         } else {
             a.run_for(2500);
         }
         assert!(!a.waiting(Tick::Perform) && !a.waiting(Tick::Turn), "{name}: something is still due");
-        all.push((name, rest(&mut a, name, 4)));
+        // Of so many seconds, some are not disturbed by other programs.
+        all.push((name, rest(&mut a, name, 8)));
     }
     for (name, is) in all {
         assert!(is[2] <= nothing[2] + 1.0 && is[0] <= nothing[0] + 6.0, "{name}: {is:.1?} at rest, and {nothing:.1?} without the notes");
@@ -855,6 +861,42 @@ fn the_users_evening() {
     let sums: Vec<String> = names.iter().zip(smooth_compose::tally::sums()).zip(sums).map(|((n, a), b)| format!("{n} {:.1}", (a - b) as f64 / time)).collect();
     println!("  each second: {}; the window manager {:.0} ms/s", sums.join(", "), (now.1 - was.1) as f64 / per / time);
     over.into_iter().for_each(|o| o.store(true, Relaxed));
+}
+
+/// What a dictation costs: us, the thread that draws, and the window manager. A recording stands in for the microphone (`SMOOTH_VOICE`), and the
+/// files of the engine are those in `SMOOTH_MODELS`.
+#[test]
+#[ignore = "needs a desktop, the files of the engine and a recording"]
+fn what_talking_costs() {
+    if ["SMOOTH_HOME", "SMOOTH_MODELS", "SMOOTH_VOICE"].iter().any(|n| std::env::var_os(n).is_none()) {
+        return;
+    }
+    let (_queue, mut a) = begin();
+    crate::dictation::live::bring_files();
+    let per = crate::bench::per_ms();
+    let go = |a: &mut App, name: &str| {
+        let (own, all, was, begun) = (fluid::own(), fluid::all_threads(), cycles().1, Instant::now());
+        let is = rest(a, name, 8);
+        let time = begun.elapsed().as_secs_f64();
+        let costs = [fluid::own() - own, fluid::all_threads() - all, (cycles().1 - was) as f64 / per].map(|v| v / time);
+        println!("  {name}: the interface {:.1} ms/s, all our threads {:.1}, the window manager {:.1}", costs[0], costs[1], costs[2]);
+        (is, costs)
+    };
+    a.run_for(4000);
+    let (nothing, _) = go(&mut a, "nothing");
+    a.begin_dictation(1);
+    a.run_for(1000);
+    assert!(a.st.voice.live);
+    let (_, talking) = go(&mut a, "talking");
+    assert!(!a.st.voice.text.is_empty());
+    println!("  private memory while talking: {:.1} MB", weigh(&a).private);
+    a.end_dictation();
+    a.run_for(1500);
+    smooth_platform::dictate::let_go();
+    let (after, _) = go(&mut a, "nothing again");
+    println!("  private memory afterwards: {:.1} MB", weigh(&a).private);
+    assert!(talking[0] < 120.0, "drawing takes {:.1} ms of each second", talking[0]);
+    assert!(after[0] <= nothing[0] + 3.0 && after[2] <= nothing[2] + 3.0, "something goes on after a dictation");
 }
 
 /// Bars that differ cost no more than three that are alike, and what no screen shows costs nothing at all.

@@ -469,7 +469,7 @@ fn one_scene_after_the_other() {
     // The last page is only to be read, and nothing is done by itself there.
     key(&mut a, VK_END);
     a.run_for(900);
-    assert!(count(&a) == 0 && a.st.update.page == 4 && !a.waiting(Tick::Perform), "{}", a.st.update.page);
+    assert!(count(&a) == 0 && a.st.update.page == 3 && !a.waiting(Tick::Perform), "{}", a.st.update.page);
     key(&mut a, VK_ESCAPE);
     a.run_for(900);
     assert!(a.panel().is_none() && a.screens[0].showcase().is_none());
@@ -490,52 +490,39 @@ fn one_scene_after_the_other() {
     assert!(a.panel().is_none() && !a.waiting(Tick::Perform) && !a.waiting(Tick::Turn));
 }
 
-/// The notes of this version, by somebody who comes from the one before: they go through the scenes, stop at the question and wait there. A no
-/// leads on and is remembered, a yes opens the welcome, and without an answer it is there the next time.
+/// The notes of this version, by somebody who comes from the one before and never answered about the welcome: they go through the scenes, end
+/// at the last page and wait there. The question belonged to 0.2, so nobody is asked again.
 #[test]
 #[ignore = "needs a desktop"]
-fn the_notes_ask_once() {
+fn the_notes_play_through() {
     use crate::showcase::{Seat, Sight};
-    if !crate::bench::alone(module_path!(), "the_notes_ask_once") {
+    if !crate::bench::alone(module_path!(), "the_notes_play_through") {
         return;
     }
     let Some(_queue) = on_a_desk() else { return };
-    let mut a = begin(&Memory { ran: "0.1.0".into(), ..Default::default() });
-    let md = include_str!("../../../../CHANGELOG.md").split("\n## ").nth(1).and_then(|t| t.split_once('\n')).unwrap().1;
+    let mut a = begin(&Memory { ran: "0.2.0".into(), unwelcomed: true, ..Default::default() });
+    let md = include_str!("../../../../CHANGELOG.md").split("\n## ").find(|t| t.starts_with("0.3.0")).and_then(|t| t.split_once('\n')).unwrap().1;
     a.st.update.papers = vec![smooth_core::paper::read(Version::own(), None, md, "fr")];
-    let asks = || store::load::<Memory>(&update::memory_file()).unwelcomed;
     let seat = |a: &App| a.screens[0].showcase().and_then(|s| s.seat());
     a.run_for(500);
-    assert!(asks() && a.may_ask_again());
+    assert!(!a.may_ask_again());
     a.open(What::Update, Some(1), None);
-    a.run_for(1300);
+    a.run_for(500);
+    assert!(!a.st.update.asks && crate::views::update::pages(&a.st, a.screens[0].ctx) == 5, "somebody is asked");
+    a.run_for(800);
     assert_eq!(seat(&a), Some(Seat::Dot));
-    for (i, s) in [Sight::Mails, Sight::Tabs, Sight::Volume, Sight::Tips].into_iter().enumerate() {
-        until(&mut a, 9000, "it does not go on", |a| a.screens[0].showcase().and_then(|c| c.shows()) == Some(s));
+    for (i, s) in [Sight::Shot, Sight::Sketch, Sight::Pinned, Sight::Dictation].into_iter().enumerate() {
+        until(&mut a, 10_500, "it does not go on", |a| a.screens[0].showcase().and_then(|c| c.shows()) == Some(s));
         assert!(a.st.update.page == i && a.st.update.runs, "{s:?}");
         // All of it has been seen before the next one comes.
         until(&mut a, s.stays().as_millis() as u64 - 100, &format!("{s:?} is not through"), |a| a.screens[0].showcase().is_some_and(|c| c.over()));
     }
-    until(&mut a, 9000, "the question does not come", |a| a.st.update.page == 4);
-    a.run_for(4000);
-    assert!(a.st.update.page == 4 && !a.waiting(Tick::Turn) && !a.waiting(Tick::Perform) && asks());
-    assert_eq!(seat(&a), Some(Seat::Asks));
-    // Closed without a word.
-    a.close(false);
-    a.run_for(900);
-    assert!(asks() && a.panel().is_none());
-    a.open(What::Update, Some(1), None);
-    a.run_for(500);
-    assert!(a.st.update.asks);
-    a.turn_to(4, true);
-    a.run_for(1500);
-    let key = a.keyboard();
-    a.act(Act::Again(false), key);
-    a.run_for(2500);
-    assert!(a.st.update.page == 5 && a.panel() == Some(&What::Update) && !asks() && a.st.tour.is_none());
+    until(&mut a, 10_500, "the last page does not come", |a| a.st.update.page == 4);
+    a.run_for(3000);
+    assert!(a.st.update.page == 4 && !a.waiting(Tick::Turn) && !a.waiting(Tick::Perform) && a.st.tour.is_none());
     assert_eq!(seat(&a), Some(Seat::End));
     // There and back in a hurry: it ends where it belongs.
-    for i in [0, 4, 5, 4, 0, 5, 0] {
+    for i in [0, 3, 4, 2, 0, 4, 0] {
         a.turn_to(i, true);
         a.run_for(130);
     }
@@ -543,21 +530,5 @@ fn the_notes_ask_once() {
     assert_eq!(seat(&a), Some(Seat::Dot));
     a.close(false);
     a.run_for(900);
-    a.open(What::Update, Some(1), None);
-    a.run_for(500);
-    assert!(!a.st.update.asks && crate::views::update::pages(&a.st, a.screens[0].ctx) == 5, "it is asked again");
-    a.close(false);
-    a.run_for(600);
-    // And a yes.
-    a.memory.unwelcomed = true;
-    a.open(What::Update, Some(1), None);
-    a.run_for(500);
-    a.turn_to(4, true);
-    a.run_for(1200);
-    let key = a.keyboard();
-    a.act(Act::Again(true), key);
-    // The page closes, and the welcome does not keep anybody waiting.
-    until(&mut a, 700, "the welcome does not come", |a| matches!(a.panel(), Some(What::Welcome(_))));
-    a.run_for(2500);
-    assert_eq!((a.panel().filter(|p| **p == What::Update), a.st.tour.is_some_and(|t| t.again), asks()), (None, true, false));
+    assert!(a.panel().is_none() && a.screens[0].showcase().is_none());
 }

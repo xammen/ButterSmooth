@@ -2,10 +2,12 @@
 use super::bar::{limit, utc};
 use crate::block::Tile;
 use crate::chat::{Chatting, WAYS};
+use crate::dictation::Speak;
 use crate::logo;
 use crate::report::Reporting;
 use crate::services::{self, Mark};
 use crate::state::*;
+use crate::toolbox::Tool;
 use crate::ui::*;
 use smooth_core::accounts::Gate;
 use smooth_core::chat::Maker;
@@ -602,6 +604,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Chat => tr("Assistants"),
         Island::Keyboard => tr("Keyboard language"),
         Island::Clips => tr("Clipboard"),
+        Island::Toolbox => tr("Tools"),
         Island::Tools => tr("Arrange widgets"),
         Island::Parcel => tr("Finished downloads"),
     }
@@ -666,6 +669,17 @@ fn rows(l: &mut List, p: Page) {
                         l.fact(Mark::Sign(g::WINDOW), tr("Alt+Tab still shows your windows."));
                     }
                 });
+            }
+            l.section(tr("Dictation"));
+            l.says(tr("Dictate"), tr("You can speak instead of typing. Click Dictate in the toolbox on the bar."));
+            let now = &cfg.dictation.language;
+            let speaks = |code: &'static str, name: &str| (name.to_string(), now == code, Act::Set(Rc::new(move |c: &mut Config| c.dictation.language = code.into()) as Change));
+            let mut all = vec![speaks("", tr("Automatic"))];
+            all.extend(smooth_core::dictation::LANGS.iter().map(|l| speaks(l.0, l.1)));
+            l.choose(tr("Language you speak"), "", &all);
+            if st.voice.takes > 0 {
+                let much = tr("{} MB on this PC").replace("{}", &(st.voice.takes / 1_000_000).max(1).to_string());
+                l.button(tr("Files for dictation"), &much, tr("Delete"), Act::Speak(Speak::Delete));
             }
             l.section(tr("After a restart"));
             l.toggle(tr("Remember what is open"), tr("The bar then offers to open it again. Nothing leaves this PC"), cfg.resume.on, |c| c.resume.on ^= true);
@@ -806,6 +820,9 @@ fn rows(l: &mut List, p: Page) {
                 let k = id.clone();
                 l.button(&st.app_name(id), tr("Hidden from the bar"), tr("Show again"), Act::Set(Rc::new(move |c| c.bar.hidden_apps.retain(|x| *x != k))));
             }
+            if st.anywhere(Island::Toolbox) {
+                toolbox(l);
+            }
         }
         Page::Home => {
             l.section(tr("Clock"));
@@ -849,11 +866,11 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Show a bell beside the clock"), tr("Only when you have notifications to read"), cfg.home.notifications, |c| c.home.notifications ^= true);
             l.toggle(tr("Show notifications beside the clock"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
-            l.toggle(tr("Show the login codes you receive"), tr("One click copies them"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
+            l.toggle(tr("Show the login codes and links you receive"), tr("One click copies the code or opens the link"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             if cfg.alerts.codes {
                 l.toggle(tr("Copy codes as soon as they arrive"), tr("What you copied before stays in the clipboard list"), cfg.alerts.copy_codes, |c| c.alerts.copy_codes ^= true);
             }
-            l.toggle(tr("Screenshots"), tr("They stay beside the clock for a moment, and you can drag them anywhere"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+            l.toggle(tr("Screenshots"), tr("Those you take with Windows open on the screen too, so that you can edit, save or copy them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
             l.toggle(tr("Finished downloads"), tr("They wait at the end of the bar, and you can drag them anywhere"), cfg.alerts.downloads, |c| c.alerts.downloads ^= true);
             if cfg.alerts.downloads {
                 let min = |n: u32| format!("{n} {}", tr("min"));
@@ -917,6 +934,8 @@ fn rows(l: &mut List, p: Page) {
                 |c| c.general.clips_key ^= true,
             );
             assistants_key(l);
+            l.section(tr("Tools"));
+            tool_keys(l);
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),
@@ -1078,6 +1097,10 @@ fn rows(l: &mut List, p: Page) {
                 }
             }
             l.more("here", tr("Learn more"), |l| {
+                l.fact(
+                    Mark::Sign(g::MIC),
+                    tr("The microphone only opens when you click Dictate or press the key you chose for it, and closes when you are done. What you say is turned into text on this PC. Neither the sound nor the text is kept."),
+                );
                 l.fact(Mark::Sign(g::FOLDER), tr("Notes, clipboard and screen time live in that folder and are never sent anywhere."));
                 l.fact(Mark::Sign(g::BELL), tr("Notifications are only read when you want to see them here, and login codes are forgotten when ButterSmooth closes, unless you pin one."));
                 l.fact(Mark::Sign(g::KEY), tr("The passwords of your mailboxes and the key to Spotify are kept by Windows Credential Manager, not in the folder."));
@@ -1155,6 +1178,7 @@ fn online(l: &mut List) {
     let asked = Maker::ALL.iter().any(|m| st.chat.ready(&cfg.chat, *m));
     l.service(Mark::Sign(g::CHAT), tr("Assistants"), tr("What you ask them"), is(asked), Page::Chat);
     l.service(Mark::Sign(g::BOLT), tr("AI limits"), tr("Read from the addresses you add"), is(limits), Page::Ai);
+    l.service(Mark::Sign(g::MIC), tr("Dictation"), tr("Once, when you download it"), is(st.voice.takes > 0), Page::General);
     l.service(Mark::Sign(g::SEARCH), tr("Web searches"), engine_name(cfg.search.engine), (tr("Open in your browser"), true), Page::Search);
     l.more("online", tr("Who ButterSmooth asks, and when"), |l| {
         if l.ui.st.packaged {
@@ -1185,8 +1209,43 @@ fn online(l: &mut List) {
             tr("Your assistants get your question, what was said before in the same conversation and the pictures you add. Only the one you ask gets it, and only when you send it. With OpenRouter it goes through OpenRouter to the company of the model."),
         );
         l.fact(Mark::Sign(g::BOLT), tr("AI limits come from this PC. Only addresses you add yourself are asked, at most once a minute."));
+        l.fact(Mark::Sign(g::MIC), tr("Dictation is downloaded from GitHub once, when you agree to it. After that it needs no internet."));
         l.fact(Mark::Sign(g::SEARCH), tr("Web searches open in your browser, with the search engine you chose."));
     });
+}
+/// The keys of the tools: none, unless somebody wants one.
+fn tool_keys(l: &mut List) {
+    let st = l.ui.st;
+    for (t, k) in Tool::ALL.iter().zip(&st.toolbox.keys) {
+        let hears = st.toolbox.hears == Some(*t);
+        let sub = match &k.note {
+            _ if hears => tr("Press the keys together. Esc leaves it as it was, Del takes it away."),
+            Some(n) => n,
+            None if k.name.is_empty() => tr("It has no key yet"),
+            None => tr("No other program is known to use it"),
+        };
+        let label = if hears {
+            tr("Press the keys…")
+        } else if k.name.is_empty() {
+            tr("Choose a key")
+        } else {
+            &k.name
+        };
+        l.button(t.name(), sub, label, Act::Hear(*t));
+    }
+}
+/// Everything there is to choose about the toolbox.
+fn toolbox(l: &mut List) {
+    let st = l.ui.st;
+    l.section(tr("Tools"));
+    let on = st.cfg.tools.save;
+    l.toggle(tr("Save screenshots"), tr("One you leave alone is saved by itself after ten seconds. Without this it is only copied."), on, |c| c.tools.save ^= true);
+    // Also without that: the button that saves one puts it there.
+    let own = !st.cfg.tools.folder.is_empty();
+    let items = [(tr("The usual one").to_string(), !own, Act::Set(Rc::new(|c: &mut Config| c.tools.folder.clear()))), (tr("Another one…").to_string(), own, Act::ShotFolder)];
+    l.choose(tr("Folder"), &st.toolbox.folder, &items);
+    tool_keys(l);
+    l.toggle(tr("Win+Shift+S opens the bar’s tool"), tr("Instead of the Snipping Tool of Windows. While you play, it stays with Windows."), st.cfg.tools.snip_key, |c| c.tools.snip_key ^= true);
 }
 fn chat_key(k: ChatKey) -> &'static str {
     match k {

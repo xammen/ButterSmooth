@@ -120,6 +120,7 @@ impl App {
 
     /// Show this page, in front of everything else. There is only ever one window. `monitor`: the screen it was asked for on.
     pub fn open_settings(&mut self, page: Page, monitor: Option<isize>) {
+        self.voice_files();
         let monitor = monitor.filter(|m| self.screen(*m).is_some()).or(self.shown.panel.as_ref().map(|p| p.monitor)).unwrap_or_else(|| self.here());
         self.close(false);
         self.tour_aside();
@@ -145,6 +146,7 @@ impl App {
     }
     /// Have ready what the settings are going to show.
     fn fill_fields(&mut self) {
+        self.tool_folder();
         let c = &self.st.cfg;
         for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
             self.st.drafts.insert(f, TextBox::new(t));
@@ -245,6 +247,7 @@ impl App {
 
     /// It was closed: by its button, by Alt+F4, from the bar or by Windows.
     pub fn close_window(&mut self) {
+        self.choose_key(None);
         let Some(h) = self.screens.own.as_ref().map(|s| s.input) else { return };
         self.enter_window();
         self.set_field(None);
