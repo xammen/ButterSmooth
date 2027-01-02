@@ -269,6 +269,10 @@ mod tests {
         assert!(left.is_empty());
         done
     }
+    /// Its own name, as the folder may have a `~` too: that of ci is in `RUNNER~1`.
+    fn aside(m: &Mine) -> bool {
+        m.path.file_name().unwrap().to_string_lossy().contains('~')
+    }
     /// The disk does not delete, or gives no file its name back. Whatever is left is told, and the next try finds it.
     #[test]
     fn an_original_under_another_name_is_told_and_goes_with_the_next_try() {
@@ -283,11 +287,11 @@ mod tests {
             file::STAYS.set(false);
             file::NAMES.set(usize::MAX);
             assert_eq!((t, left.len()), (Some(Trouble::Held), 1));
-            assert!(left[0].path.exists() && left[0].path.to_string_lossy().contains('~'));
+            assert!(left[0].path.exists() && aside(&left[0]));
             assert_eq!(now.is_some(), names > 1);
             let (now, t) = super::filed(to, now, Some(b"covered"), true, true, &mut left);
             assert_eq!((t, left.len(), all(&d)), (None, 0, vec![b"covered".to_vec()]));
-            assert!(!now.unwrap().path.to_string_lossy().contains('~'));
+            assert!(!aside(&now.unwrap()));
         }
     }
     /// Another program has it open and shares nothing. The next try is about the same file, with saving and without.
