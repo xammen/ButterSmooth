@@ -7,7 +7,7 @@
 use crate::image::{self, Pixels};
 use crate::tube::End;
 use crate::{secret, util, web, Post};
-use smooth_core::company::{self as says, Ask, Frames, Held, News, Room, Said, Sound, Tokens, Trouble, ALWAYS, BROAD, NARROW, PEOPLE, READING, SPEECH};
+use smooth_core::company::{self as says, Ask, Frames, Held, News, Room, Said, Sound, Tokens, Trouble, ALWAYS, BROAD, PEOPLE, RPC, SPEECH};
 use smooth_core::line::MOVES;
 use smooth_core::spotify::base64url;
 use smooth_core::voice::{is_client, Voice};
@@ -814,14 +814,12 @@ impl Line {
     fn link(&mut self, client: &str, turn: u64) -> Result<(), Trouble> {
         self.close();
         let again = std::mem::take(&mut self.broad) && self.client == client;
-        let mut scopes = if again { BROAD } else { NARROW };
+        let mut scopes = if again { BROAD } else { RPC };
         // It reads already, and goes on with that if there is no more to be had.
         let reads = secret::read(&target(client), str::len).is_some();
         loop {
             match self.allow(client, scopes, turn) {
-                Err(Trouble::NotEnough) if scopes == NARROW => scopes = BROAD,
-                // Discord does not know our app as one that may choose. Who is there is worth it all the same.
-                Err(Trouble::Tester) if scopes == NARROW && !reads => scopes = READING,
+                Err(Trouble::NotEnough) if scopes == RPC => scopes = BROAD,
                 Err(Trouble::Tester) if reads => return Err(Trouble::NoChoice),
                 r => {
                     self.broad = r == Err(Trouble::NotEnough);
@@ -904,6 +902,8 @@ mod tests {
         grants: Option<&'static str>,
         given: String,
         reads_only: bool,
+        /// Unapproved personal app: `rpc` is allowed, `rpc.voice.*` is refused with `invalid_scope`.
+        personal: bool,
         /// It says no to these.
         no: Vec<(&'static str, i64, &'static str)>,
         /// The list of people takes more than reading.
@@ -1088,7 +1088,7 @@ mod tests {
                         let s = &v["args"]["scopes"];
                         let s = s.as_array().unwrap().iter().map(|s| s.as_str().unwrap()).collect::<Vec<_>>().join(" ");
                         p.scopes.push(s.clone());
-                        if p.reads_only && s.contains("write") {
+                        if (p.reads_only && s.split(' ').any(|s| s == "rpc" || s == "rpc.voice.write")) || (p.personal && s.contains("rpc.voice.")) {
                             no(5000, "OAuth2 Error: invalid_scope: The requested scope is invalid, unknown, or malformed.");
                             continue;
                         }
@@ -1109,7 +1109,7 @@ mod tests {
                     "GET_SELECTED_VOICE_CHANNEL" if p.strict && !p.scopes.last().unwrap().starts_with("rpc ") => no(4006, "Invalid Permissions"),
                     "GET_SELECTED_VOICE_CHANNEL" => answer(Value::Null, p.room.clone().unwrap_or_default()),
                     "GET_VOICE_SETTINGS" => answer(Value::Null, settings(&p)),
-                    "SET_VOICE_SETTINGS" if !grants(&p).contains("write") => no(4006, "Not authenticated or invalid scope"),
+                    "SET_VOICE_SETTINGS" if !grants(&p).split(' ').any(|s| s == "rpc" || s == "rpc.voice.write") => no(4006, "Not authenticated or invalid scope"),
                     "SET_VOICE_SETTINGS" => {
                         p.sent.push(v["args"].clone());
                         if p.cut {
@@ -1228,7 +1228,7 @@ mod tests {
     fn a_call_from_the_first_to_the_last() {
         let f = Fake::new(Play { public: true, room: room(9, &[person(1, "Me"), person(2, "Ada")]), piece: 7, ..Default::default() });
         let (c, told) = f.linked();
-        assert_eq!(f.play.lock().unwrap().scopes, ["rpc.voice.read rpc.voice.write"], "no more than is needed");
+        assert_eq!(f.play.lock().unwrap().scopes, ["rpc"], "what Discord grants to a personal app");
         until("everybody", || names(&told) == ["Me", "Ada"]);
         assert_eq!(last(&told).me.as_deref(), Some("1"));
         assert_eq!(last(&told).voice, Some(Voice { muted: false, deafened: false }));
@@ -1327,9 +1327,9 @@ mod tests {
                 s.spawn(move || assert_eq!(end(p, client).0, want, "{want:?}"));
             }
             s.spawn(move || {
-                // Reading alone does not do: everything is asked for, once.
+                // `rpc` alone does not do: the voice scopes are asked alongside it, once.
                 let (r, f) = end(Play { strict: true, ..good() }, None);
-                assert_eq!((r, f.play.lock().unwrap().scopes.join("|")), (Ok(()), "rpc.voice.read rpc.voice.write|rpc rpc.voice.read rpc.voice.write".into()));
+                assert_eq!((r, f.play.lock().unwrap().scopes.join("|")), (Ok(()), "rpc|rpc rpc.voice.read rpc.voice.write".into()));
             });
             s.spawn(|| {
                 let f = Fake::new(good());
@@ -1563,12 +1563,14 @@ mod tests {
                 until("ours", || taken(&told).last() == Some(&(true, true)));
             });
             s.spawn(|| {
-                // Never, and nobody was connected before: reading alone is worth it.
-                let f = Fake::new(Play { reads_only: true, ..in_a_call() });
-                let (_c, told) = f.linked();
-                assert!(told.lock().unwrap().iter().any(|e| matches!(e, Event::Signed(Ok((_, false))))));
-                assert_eq!(f.play.lock().unwrap().scopes, ["rpc.voice.read rpc.voice.write", "rpc.voice.read"]);
-                until("it may not", || last(&told).right == Some(false));
+                // A personal app without Discord's `rpc.voice.*` approval connects on the first try with `rpc`.
+                let f = Fake::new(Play { personal: true, ..in_a_call() });
+                let (c, told) = f.linked();
+                assert!(told.lock().unwrap().iter().any(|e| matches!(e, Event::Signed(Ok((_, true))))));
+                assert_eq!(f.play.lock().unwrap().scopes, ["rpc"]);
+                until("the list", || ticks(&told).is_some());
+                c.take(true, "b".into());
+                until("ours", || taken(&told) == [(true, true)]);
             });
         });
     }
