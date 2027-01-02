@@ -21,3 +21,6 @@ c-api = []
 
 [lints.rust]
 warnings = "allow"
+# Each by its name as well: ci says -Dwarnings to all of it, which wins over the line above.
+dead_code = "allow"
+unused_mut = "allow"

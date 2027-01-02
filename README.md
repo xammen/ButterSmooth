@@ -1,7 +1,7 @@
 <p align="center"><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/images/hero.jpg"><img src="docs/images/hero.webp" width="100%" alt="a very close look at the bar: the start button, a block of butter in pixels, half out of its blue paper"></picture></p>
 <h1 align="center">ButterSmooth</h1>
 <p align="center">a new bar for Windows 11, plus the start menu, alt+tab, your music, your mail and your day.<br>
-one 19 MB file, written in rust. the start button is a block of butter.</p>
+one 23 MB file, written in rust. the start button is a block of butter.</p>
 <!-- the film goes here, once it has an address:
 <p align="center"><a href="ADDRESS-OF-THE-FILM"><b>watch the film</b></a></p>
 -->
@@ -150,7 +150,7 @@ passwords and keys are in Windows Credential Manager or encrypted for your Windo
 
 ## what it costs
 
-- **disk:** 19 MB and nothing beside it. fits on fourteen floppy disks.
+- **disk:** 23 MB and nothing beside it. fits on sixteen floppy disks.
 - **memory:** about 25 MB, plus 3 MB for the process that waits for the other one to die.
 - **processor, at rest:** 0.1 % of one core.
 
